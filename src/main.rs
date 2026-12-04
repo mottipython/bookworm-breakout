@@ -1,20 +1,26 @@
 //! Command line front end.
-use bookworm_breakout::{Options, Result, activation_for, convert, inputs, is_book};
+use bookworm_breakout::{Meta, Options, Result, activation_for, convert, inputs, is_book};
 use std::{env, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "usage: bookworm-breakout [--mp3] [--split] <file | folder>... <output-folder>
-  --mp3    re-encode to MP3 (default: M4B, no re-encoding)
-  --split  one file per chapter
+const USAGE: &str = "usage: bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <output-folder>
+  --mp3              re-encode to MP3 (default: M4B, no re-encoding)
+  --split            one file per chapter
+  --folders PATTERN  folder layout, default {author}/{title}; also {series} {sequence} {narrator} {year}
 Reads .aax, and .aaxc with its .voucher file beside it.
 Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else `audible activation-bytes`.";
 
 fn main_inner() -> Result<bool> {
     let mut options = Options::default();
     let mut paths = Vec::new();
-    for arg in env::args_os().skip(1) {
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--mp3") => options.mp3 = true,
             Some("--split") => options.split = true,
+            Some("--folders") => {
+                let pattern = args.next().and_then(|p| p.into_string().ok());
+                options.template = pattern.ok_or(USAGE)?;
+            }
             Some(flag) if flag.starts_with('-') => return Err(USAGE.into()),
             _ => paths.push(PathBuf::from(arg)),
         }
@@ -30,7 +36,7 @@ fn main_inner() -> Result<bool> {
     let key = activation_for(&files)?;
     let mut ok = true;
     for file in &files {
-        match convert(file, &out, key.as_deref(), options, &|_| {}) {
+        match convert(file, &out, key.as_deref(), &options, &Meta::default(), &|_| true) {
             Ok(line) => println!("{line}"),
             Err(e) => {
                 eprintln!("fail  {}: {e}", file.display());

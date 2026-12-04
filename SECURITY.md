@@ -16,4 +16,7 @@ Only the latest release receives fixes.
 - Book tags are untrusted: they are reduced to a single safe path component.
 - External programs are run with argument lists, never through a shell.
 - The Audible sign-in is stored unencrypted in `~/.audible/`, readable only by you.
+- Cover thumbnails are fetched only over HTTPS, from the addresses Audible's library list gives, and cached in `~/.cache/bookworm-breakout/covers`.
+- Settings, play positions and the list of converted books live in `~/.config/bookworm-breakout`.
+- "Switch account" renames the old sign-in folder; it never deletes it.
 - The activation bytes are passed to `ffmpeg` as an argument, so other local users could see them in the process list.

@@ -27,9 +27,13 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
 - ✂️ **Chops them by chapter** if your player likes small bites.
 - ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
+- 🔁 **Grabs the new stuff** with one button, or by itself every time you open the app.
 - 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
-- 🗂️ **Files them neatly** as `Author/Title/`, ready for [Audiobookshelf](https://www.audiobookshelf.org/).
-- 🧙 **Walks you through sign-in** in your own browser. No terminal required.
+- 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
+- 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
+- 🎧 **Plays them too**: a built-in player with chapters, ±30 s, speed up to 2.5× without chipmunk voices, and it remembers where you left off.
+- 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
+- 🧙 **Walks you through sign-in** in your own browser, and lets you switch accounts. No terminal required.
 
 Your original downloads are never touched.
 
@@ -90,7 +94,15 @@ Already used `audible quickstart`? You're signed in; skip ahead.
 
 ![The convert tab](docs/convert.png)
 
-Pick the format and whether to chop by chapter. **Bust 'em all out!** converts everything in the *Locked up* folder, including files you downloaded some other way. Already-freed books are skipped.
+Pick the format, whether to chop by chapter, and the folder pattern (the preview shows where a book will land). **Bust 'em all out!** converts everything in the *Locked up* folder, including files you downloaded some other way. Already-freed books are skipped.
+
+Tokens: `{author}` `{title}` `{series}` `{sequence}` `{narrator}` `{year}`. A token with nothing in it, such as `{series}` for a stand-alone book, simply drops out.
+
+### 4. Have a listen
+
+![The player tab](docs/listen.png)
+
+Click a book to play it. It picks up where you stopped, shows the chapter you're in, and has chapter skips, ±30 s, speed and volume.
 
 ## Where your books land
 
@@ -99,18 +111,23 @@ Audiobooks/
 └── Mary Shelley/
     └── Frankenstein/
         ├── Frankenstein.m4b      # or .mp3
-        └── chapters-m4b/         # only if you chose chopping
-            ├── 001 - Letter 1.m4b
-            └── 002 - Letter 2.m4b
+        ├── chapters-m4b/         # instead, if you chose chopping
+        │   ├── 001 - Letter 1.m4b
+        │   └── 002 - Letter 2.m4b
+        ├── cover.jpg
+        ├── metadata.opf          # title, authors, narrators, series, year
+        ├── desc.txt
+        └── reader.txt
 ```
 
 ## For terminal goblins
 
 ```bash
-bookworm-breakout [--mp3] [--split] <file | folder>... <output-folder>
+bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <output-folder>
 
 bookworm-breakout ~/Downloads ~/Audiobooks
 bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
+bookworm-breakout --folders '{author}/{series}/{sequence} - {title}' ~/Downloads ~/Audiobooks
 ```
 
 An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from `audible activation-bytes`.
@@ -125,7 +142,9 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | `ensurepip is not available` | On Debian or Ubuntu: `sudo apt install python3-venv`. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
-| Switching accounts | The app will not overwrite a sign-in. Move `~/.audible` aside (Windows: `%LOCALAPPDATA%\Audible`). |
+| Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
+| Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
+| Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |
 | A book will not download | Some titles, such as podcasts or books gone from your subscription, are not downloadable. |
 
 ## Is this allowed?

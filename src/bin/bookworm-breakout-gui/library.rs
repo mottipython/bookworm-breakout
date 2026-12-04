@@ -1,15 +1,17 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
-use bookworm_breakout::{Result, clean, is_book, platform, run};
+use bookworm_breakout::{Meta, Result, book_dir, clean, is_book, platform, run, run_until};
 use eframe::egui;
-use std::{fs, path::Path, thread};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    thread,
+};
 
 pub struct Book {
     pub asin: String,
-    pub title: String,
-    pub author: String,
-    narrator: String,
-    series: String,
+    pub meta: Meta,
     minutes: u64,
     added: String,
     cover_url: String,
@@ -40,16 +42,17 @@ impl Sort {
 impl Book {
     pub fn from_json(v: &serde_json::Value) -> Self {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-        let series = match (text("series_title"), text("series_sequence")) {
-            (name, number) if !name.is_empty() && !number.is_empty() => format!("{name} #{number}"),
-            (name, _) => name,
-        };
         Self {
             asin: text("asin"),
-            title: text("title"),
-            author: text("authors"),
-            narrator: text("narrators"),
-            series,
+            meta: Meta {
+                title: text("title"),
+                author: text("authors"),
+                narrator: text("narrators"),
+                series: text("series_title"),
+                sequence: text("series_sequence"),
+                year: text("release_date").chars().take(4).collect(),
+                description: text("extended_product_description"),
+            },
             minutes: v["runtime_length_min"].as_u64().unwrap_or(0),
             added: text("purchase_date"),
             cover_url: text("cover_url"),
@@ -61,11 +64,21 @@ impl Book {
     }
 
     fn details(&self) -> String {
+        let m = &self.meta;
         let length = format!("{}h {:02}m", self.minutes / 60, self.minutes % 60);
-        let read_by = format!("read by {}", self.narrator);
-        [&self.author, &read_by, &length, &self.series]
+        let read_by = if m.narrator.is_empty() {
+            String::new()
+        } else {
+            format!("read by {}", m.narrator)
+        };
+        let series = match (m.series.as_str(), m.sequence.as_str()) {
+            ("", _) => String::new(),
+            (name, "") => name.into(),
+            (name, number) => format!("{name} #{number}"),
+        };
+        [&m.author, &read_by, &length, &series]
             .into_iter()
-            .filter(|s| !s.is_empty() && *s != "read by ")
+            .filter(|s| !s.is_empty())
             .cloned()
             .collect::<Vec<_>>()
             .join("  ·  ")
@@ -74,24 +87,59 @@ impl Book {
 
 pub fn sort(books: &mut [Book], by: Sort) {
     match by {
-        Sort::Author => books.sort_by_cached_key(|b| (b.author.to_lowercase(), b.series.clone(), b.title.clone())),
-        Sort::Title => books.sort_by_cached_key(|b| b.title.to_lowercase()),
+        Sort::Author => books.sort_by_cached_key(|b| {
+            let m = &b.meta;
+            (
+                m.author.to_lowercase(),
+                m.series.clone(),
+                m.sequence.clone(),
+                m.title.clone(),
+            )
+        }),
+        Sort::Title => books.sort_by_cached_key(|b| b.meta.title.to_lowercase()),
         Sort::Newest => books.sort_by(|a, b| b.added.cmp(&a.added)),
         Sort::Longest => books.sort_by_key(|b| std::cmp::Reverse(b.minutes)),
     }
 }
 
+/// Books already converted, by ASIN, so renamed folders still count.
+fn ledger_file() -> PathBuf {
+    crate::config_dir().join("freed")
+}
+
+pub fn remember(asin: &str) {
+    let mut known = fs::read_to_string(ledger_file()).unwrap_or_default();
+    if !known.lines().any(|l| l == asin) {
+        known.push_str(asin);
+        known.push('\n');
+        let _ = fs::write(ledger_file(), known);
+    }
+}
+
 /// Marks which books are already on disk.
-pub fn refresh(books: &mut [Book], source: &str, output: &str) {
+pub fn refresh(books: &mut [Book], source: &str, output: &str, template: &str) {
     let files = downloaded_files(Path::new(source));
+    let ledger = fs::read_to_string(ledger_file()).unwrap_or_default();
+    let ledger: HashSet<&str> = ledger.lines().collect();
     for book in books {
         let prefix = format!("{}_", book.asin);
         book.downloaded = files.iter().any(|name| name.starts_with(&prefix));
-        book.freed = Path::new(output)
-            .join(clean(&book.author))
-            .join(clean(&book.title))
-            .is_dir();
+        book.freed = ledger.contains(book.asin.as_str()) || book_dir(Path::new(output), template, &book.meta).is_dir();
     }
+}
+
+/// Picks every book that is neither downloaded nor converted, and says how many.
+pub fn pick_new(books: &mut [Book]) -> usize {
+    let mut count = 0;
+    for book in books {
+        book.picked = !book.downloaded && !book.freed;
+        count += usize::from(book.picked);
+    }
+    count
+}
+
+pub fn metas(books: &[Book]) -> HashMap<String, Meta> {
+    books.iter().map(|b| (b.asin.clone(), b.meta.clone())).collect()
 }
 
 fn downloaded_files(dir: &Path) -> Vec<String> {
@@ -144,12 +192,15 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
 }
 
 /// Downloads one book and returns the files that arrived.
-fn download(asin: &str, dir: &str) -> Result<Vec<std::path::PathBuf>> {
+fn download(asin: &str, dir: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
-    let log = run(platform::command(platform::audible())
-        .args(["download", "--aax-fallback", "-y", "--no-progress"])
-        .args(["-f", "asin_ascii", "-a", asin, "-o"])
-        .arg(dir))?;
+    let log = run_until(
+        platform::command(platform::audible())
+            .args(["download", "--aax-fallback", "-y", "--no-progress"])
+            .args(["-f", "asin_ascii", "-a", asin, "-o"])
+            .arg(dir),
+        cancelled,
+    )?;
     let prefix = format!("{asin}_");
     let files: Vec<_> = downloaded_files(Path::new(dir))
         .into_iter()
@@ -163,7 +214,7 @@ fn download(asin: &str, dir: &str) -> Result<Vec<std::path::PathBuf>> {
 }
 
 impl App {
-    fn load(&mut self, ctx: &egui::Context) {
+    pub fn load(&mut self, ctx: &egui::Context) {
         self.job(ctx, |send| {
             send.log("Peeking at your shelf...");
             match fetch_list() {
@@ -177,25 +228,27 @@ impl App {
         });
     }
 
-    fn grab(&mut self, ctx: &egui::Context, then_convert: bool) {
+    pub fn grab(&mut self, ctx: &egui::Context, then_convert: bool) {
         let picked: Vec<(String, String)> = self
             .books
             .iter()
             .filter(|b| b.picked)
-            .map(|b| (b.asin.clone(), b.title.clone()))
+            .map(|b| (b.asin.clone(), b.meta.title.clone()))
             .collect();
-        let (dir, out, options) = (self.source.clone(), self.output.clone(), self.options);
+        let (dir, out, options) = (self.source.clone(), self.output.clone(), self.options.clone());
+        let metas = metas(&self.books);
         self.job(ctx, move |send| {
             let mut files = Vec::new();
             for (i, (asin, title)) in picked.iter().enumerate() {
                 send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
-                match download(asin, &dir) {
+                match download(asin, &dir, &|| send.cancelled()) {
                     Ok(new) => files.extend(new),
+                    Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
                     Err(e) => send.log(format!("fail  {title}: {e}")),
                 }
             }
             if then_convert {
-                crate::convert_all(send, &files, Path::new(&out), options);
+                crate::convert_all(send, &files, Path::new(&out), &options, &metas);
             } else {
                 send.log("Grabbing finished.");
             }
@@ -217,8 +270,8 @@ impl App {
             let filter = self.filter.to_lowercase();
             let shown: Vec<usize> = (0..self.books.len())
                 .filter(|&i| {
-                    self.books[i].details().to_lowercase().contains(&filter)
-                        || self.books[i].title.to_lowercase().contains(&filter)
+                    let book = &self.books[i];
+                    book.details().to_lowercase().contains(&filter) || book.meta.title.to_lowercase().contains(&filter)
                 })
                 .collect();
             egui::ScrollArea::vertical()
@@ -241,6 +294,9 @@ impl App {
             if ui.button("Just grab").clicked() && picked > 0 {
                 self.grab(ui.ctx(), false);
             }
+            if ui.button("Grab the new stuff").clicked() {
+                self.sync(ui.ctx());
+            }
             let all = self.books.iter().all(|b| b.picked);
             if ui.button(if all { "Pick none" } else { "Pick all" }).clicked() {
                 self.books.iter_mut().for_each(|b| b.picked = !all);
@@ -262,11 +318,23 @@ impl App {
             if before != self.sort {
                 sort(&mut self.books, self.sort);
             }
+            ui.checkbox(&mut self.autosync, "Auto-grab new books on launch");
             let search = egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Hunting for something?")
                 .margin(8);
             ui.add(search.desired_width(f32::INFINITY));
         });
+    }
+
+    /// Downloads and converts everything new.
+    pub fn sync(&mut self, ctx: &egui::Context) {
+        match pick_new(&mut self.books) {
+            0 => self.log.push("Nothing new. You've freed them all, you menace.".into()),
+            n => {
+                self.log.push(format!("{n} new book(s) spotted."));
+                self.grab(ctx, true);
+            }
+        }
     }
 
     fn empty_shelf(&self, ui: &mut egui::Ui) {
@@ -313,7 +381,7 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
                     if let Some((text, color)) = badge {
                         ui.label(egui::RichText::new(text).small().color(color));
                     }
-                    ui.add(egui::Label::new(&book.title).truncate());
+                    ui.add(egui::Label::new(&book.meta.title).truncate());
                 });
                 let details = egui::RichText::new(book.details()).small().color(MUTED);
                 ui.add(egui::Label::new(details).truncate());

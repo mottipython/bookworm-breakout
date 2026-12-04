@@ -2,17 +2,23 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod library;
+mod player;
 mod theme;
 
-use bookworm_breakout::{Options, Result, activation_for, convert, inputs, platform, run};
+use bookworm_breakout::{CANCELLED, Meta, Options, Result, activation_for, book_dir, convert, inputs, platform, run};
 use eframe::egui;
 use library::{Book, Sort};
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 use theme::*;
@@ -33,12 +39,17 @@ pub enum Msg {
 pub struct Send {
     tx: mpsc::Sender<Msg>,
     ctx: egui::Context,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Send {
     pub fn send(&self, msg: Msg) {
         let _ = self.tx.send(msg);
         self.ctx.request_repaint();
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 
     pub fn log(&self, line: impl Into<String>) {
@@ -51,6 +62,7 @@ enum Tab {
     Setup,
     Library,
     Convert,
+    Listen,
 }
 
 pub struct App {
@@ -69,12 +81,22 @@ pub struct App {
     busy: bool,
     progress: Option<f32>,
     pub logo: Option<egui::TextureHandle>,
+    pub autosync: bool,
+    pending_sync: bool,
+    started: bool,
+    confirm_switch: bool,
+    cancel: Arc<AtomicBool>,
+    player: player::Player,
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
 }
 
+pub fn config_dir() -> PathBuf {
+    platform::home().join(".config/bookworm-breakout")
+}
+
 fn settings() -> PathBuf {
-    platform::home().join(".config/bookworm-breakout/folders")
+    config_dir().join("folders")
 }
 
 fn signed_in() -> bool {
@@ -89,7 +111,13 @@ fn install() -> Result<()> {
     Ok(())
 }
 
-pub fn convert_all(send: &Send, files: &[PathBuf], out: &Path, options: Options) {
+/// The ASIN that audible-cli puts at the start of a downloaded file's name.
+fn asin_of(file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    name.split('_').next().unwrap_or_default().to_owned()
+}
+
+pub fn convert_all(send: &Send, files: &[PathBuf], out: &Path, options: &Options, metas: &HashMap<String, Meta>) {
     let key = match activation_for(files) {
         Ok(key) => key,
         Err(e) => return send.log(e),
@@ -98,9 +126,20 @@ pub fn convert_all(send: &Send, files: &[PathBuf], out: &Path, options: Options)
     for (i, file) in files.iter().enumerate() {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         send.log(format!("Busting out {} of {}: {name}", i + 1, files.len()));
-        let progress = |p| send.send(Msg::Progress(p));
-        match convert(file, out, key.as_deref(), options, &progress) {
-            Ok(line) => send.log(line),
+        let asin = asin_of(file);
+        let known = metas.get(&asin).cloned().unwrap_or_default();
+        let progress = |p| {
+            send.send(Msg::Progress(p));
+            !send.cancelled()
+        };
+        match convert(file, out, key.as_deref(), options, &known, &progress) {
+            Ok(line) => {
+                if metas.contains_key(&asin) {
+                    library::remember(&asin);
+                }
+                send.log(line);
+            }
+            Err(e) if e == CANCELLED => return send.log("Chickened out. The half-done file was tidied away."),
             Err(e) => {
                 failed += 1;
                 send.log(format!("fail  {name}: {e}"));
@@ -142,9 +181,13 @@ impl App {
         let source = saved.next().unwrap_or_else(|| folder("Downloads"));
         let output = saved.next().unwrap_or_else(|| folder("Audiobooks"));
         let mut flag = || saved.next().is_some_and(|v| v == "true");
+        let (mp3, split) = (flag(), flag());
+        let template = saved.next().filter(|t| !t.trim().is_empty());
+        let autosync = saved.next().is_some_and(|v| v == "true");
         let options = Options {
-            mp3: flag(),
-            split: flag(),
+            mp3,
+            split,
+            template: template.unwrap_or_else(|| bookworm_breakout::DEFAULT_TEMPLATE.into()),
         };
         Self {
             tab: if signed_in() { Tab::Library } else { Tab::Setup },
@@ -162,6 +205,12 @@ impl App {
             busy: false,
             progress: None,
             logo: None,
+            autosync,
+            pending_sync: false,
+            started: false,
+            confirm_switch: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            player: player::Player::new(),
             tx,
             rx,
         }
@@ -171,17 +220,21 @@ impl App {
     fn save_settings(&self) {
         let file = settings();
         let _ = file.parent().map(fs::create_dir_all);
-        let Options { mp3, split } = self.options;
-        let _ = fs::write(file, format!("{}\n{}\n{mp3}\n{split}\n", self.source, self.output));
+        let Options { mp3, split, template } = &self.options;
+        let (source, output, autosync) = (&self.source, &self.output, self.autosync);
+        let text = format!("{source}\n{output}\n{mp3}\n{split}\n{template}\n{autosync}\n");
+        let _ = fs::write(file, text);
     }
 
     /// Runs one job at a time off the UI thread.
     pub fn job(&mut self, ctx: &egui::Context, work: impl FnOnce(&Send) + std::marker::Send + 'static) {
         self.save_settings();
         self.busy = true;
+        self.cancel.store(false, Ordering::Relaxed);
         let send = Send {
             tx: self.tx.clone(),
             ctx: ctx.clone(),
+            cancel: self.cancel.clone(),
         };
         thread::spawn(move || {
             work(&send);
@@ -197,14 +250,18 @@ impl App {
                     self.log.push(format!("{} titles.", books.len()));
                     self.books = books;
                     library::sort(&mut self.books, self.sort);
-                    library::refresh(&mut self.books, &self.source, &self.output);
+                    library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                 }
                 Msg::Cover(asin, image) => library::set_cover(&mut self.books, ctx, &asin, image),
                 Msg::Progress(p) => self.progress = Some(p),
                 Msg::Idle => {
                     self.busy = false;
                     self.progress = None;
-                    library::refresh(&mut self.books, &self.source, &self.output);
+                    library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+                    if self.pending_sync && !self.books.is_empty() {
+                        self.pending_sync = false;
+                        self.sync(ctx);
+                    }
                 }
             }
         }
@@ -282,9 +339,40 @@ impl App {
             step(ui, 2, "Show your library card", signed_in());
             if signed_in() {
                 ui.colored_label(MUTED, "Signed in to Audible. Go raid your shelf.");
+                self.switch_account(ui);
                 return;
             }
             ui.add_enabled_ui(installed, |ui| self.sign_in(ui));
+        });
+    }
+
+    /// Moves the sign-in aside, never deleting it, so another account can sign in.
+    fn switch_account(&mut self, ui: &mut egui::Ui) {
+        if !self.confirm_switch {
+            self.confirm_switch = ui.button("Switch account").clicked();
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.colored_label(PINK, "Sign out here? Your old sign-in is kept as a backup folder.");
+            if ui.button("Yes, swap me").clicked() {
+                let dir = platform::audible_dir();
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let backup = dir.with_file_name(format!("Audible-signed-out-{stamp}"));
+                match fs::rename(&dir, &backup) {
+                    Ok(()) => {
+                        self.books.clear();
+                        self.log
+                            .push(format!("Signed out. Old sign-in kept in {}", backup.display()));
+                    }
+                    Err(e) => self.log.push(format!("Couldn't sign out: {e}")),
+                }
+                self.confirm_switch = false;
+            }
+            if ui.button("Nope").clicked() {
+                self.confirm_switch = false;
+            }
         });
     }
 
@@ -341,14 +429,35 @@ impl App {
                 ui.selectable_value(&mut self.options.mp3, true, "MP3 (slower, plays anywhere)");
             });
             ui.checkbox(&mut self.options.split, "Chop into one file per chapter");
+            ui.horizontal(|ui| {
+                ui.label("Folders");
+                let field = egui::TextEdit::singleline(&mut self.options.template).margin(8);
+                ui.add(field.desired_width(f32::INFINITY));
+            });
+            ui.colored_label(
+                MUTED,
+                "Mix and match: {author} {title} {series} {sequence} {narrator} {year}. Use / for subfolders.",
+            );
+            let example = Meta {
+                title: "The Time Machine".into(),
+                author: "H. G. Wells".into(),
+                series: "Time Travel Classics".into(),
+                sequence: "1".into(),
+                narrator: "A. Reader".into(),
+                year: "1895".into(),
+                ..Meta::default()
+            };
+            let preview = book_dir(Path::new(""), &self.options.template, &example);
+            ui.colored_label(TEAL, format!("Looks like: {}", preview.display()));
             ui.colored_label(MUTED, "Also used by \"Grab & bust out\". Originals stay put.");
         });
         ui.horizontal(|ui| {
             if primary(ui, "Bust 'em all out!") {
                 let (source, out) = (PathBuf::from(&self.source), PathBuf::from(&self.output));
-                let options = self.options;
+                let options = self.options.clone();
+                let metas = library::metas(&self.books);
                 self.job(ui.ctx(), move |send| match inputs(&[source]) {
-                    Ok(files) => convert_all(send, &files, &out, options),
+                    Ok(files) => convert_all(send, &files, &out, &options, &metas),
                     Err(e) => send.log(e),
                 });
             }
@@ -382,11 +491,15 @@ impl App {
                 (Tab::Setup, "1. Gear up"),
                 (Tab::Library, "2. Raid the shelf"),
                 (Tab::Convert, "3. Break out"),
+                (Tab::Listen, "4. Have a listen"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, name);
             }
             if self.busy {
                 ui.spinner();
+                if ui.button("Chicken out").clicked() {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
             }
         });
     }
@@ -415,6 +528,13 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.receive(ui.ctx());
+        if !self.started {
+            self.started = true;
+            if self.autosync && signed_in() {
+                self.pending_sync = true;
+                self.load(ui.ctx());
+            }
+        }
         let bar = egui::Frame::new()
             .fill(PLUM)
             .inner_margin(egui::Margin::symmetric(20, 14));
@@ -426,10 +546,13 @@ impl eframe::App for App {
             .frame(bar)
             .show_inside(ui, |ui| self.status(ui));
         egui::CentralPanel::default().frame(bar).show_inside(ui, |ui| {
+            if self.tab == Tab::Listen {
+                return self.player.ui(ui, &self.output, &mut self.log);
+            }
             ui.add_enabled_ui(!self.busy, |ui| match self.tab {
                 Tab::Setup => self.setup(ui),
                 Tab::Library => self.library_tab(ui),
-                Tab::Convert => self.convert_tab(ui),
+                Tab::Convert | Tab::Listen => self.convert_tab(ui),
             });
         });
     }

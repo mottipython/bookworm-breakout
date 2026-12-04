@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
+    time::Duration,
 };
 
 pub mod platform;
@@ -15,17 +16,133 @@ use platform::{audible, command, tool};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, Default, PartialEq)]
+/// The error a job returns when the user pressed cancel.
+pub const CANCELLED: &str = "cancelled";
+
+pub const DEFAULT_TEMPLATE: &str = "{author}/{title}";
+
+#[derive(Clone, PartialEq)]
 pub struct Options {
     pub mp3: bool,
     /// One file per chapter.
     pub split: bool,
+    /// Folder layout below the output folder, such as `{author}/{series}/{title}`.
+    pub template: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            mp3: false,
+            split: false,
+            template: DEFAULT_TEMPLATE.into(),
+        }
+    }
+}
+
+/// What is known about a book. Empty fields are unknown.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Meta {
+    pub title: String,
+    pub author: String,
+    pub narrator: String,
+    pub series: String,
+    pub sequence: String,
+    pub year: String,
+    pub description: String,
+}
+
+impl Meta {
+    /// Fills the gaps in `self` from `other`.
+    fn or(mut self, other: &Meta) -> Meta {
+        for (mine, theirs) in [
+            (&mut self.title, &other.title),
+            (&mut self.author, &other.author),
+            (&mut self.narrator, &other.narrator),
+            (&mut self.series, &other.series),
+            (&mut self.sequence, &other.sequence),
+            (&mut self.year, &other.year),
+            (&mut self.description, &other.description),
+        ] {
+            if mine.trim().is_empty() {
+                theirs.clone_into(mine);
+            }
+        }
+        self
+    }
+}
+
+/// The folder a book goes to. Each part of the template is one folder; parts
+/// that come out empty, such as `{series}` for a stand-alone book, are left out.
+pub fn book_dir(out: &Path, template: &str, meta: &Meta) -> PathBuf {
+    let mut dir = out.to_path_buf();
+    for part in template.split(['/', '\\']) {
+        let mut text = part.to_owned();
+        for (token, value) in [
+            ("{author}", &meta.author),
+            ("{title}", &meta.title),
+            ("{narrator}", &meta.narrator),
+            ("{series}", &meta.series),
+            ("{sequence}", &meta.sequence),
+            ("{year}", &meta.year),
+        ] {
+            text = text.replace(token, value);
+        }
+        // Separators left dangling by an empty token, as in "{sequence} - {title}".
+        let text = text.trim_matches(|c: char| c.is_whitespace() || "-–_#,.:;".contains(c));
+        if text.chars().any(char::is_alphanumeric) {
+            dir.push(clean(text));
+        }
+    }
+    if dir == out {
+        dir.push(clean(&meta.title));
+    }
+    dir
 }
 
 pub struct Chapter {
     pub start: f64,
     pub end: f64,
     pub title: String,
+}
+
+/// Like [`run`], but stops the program when `cancelled` turns true.
+pub fn run_until(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<String> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{name}: {e}"))?;
+    let drain = |pipe: Option<Box<dyn Read + std::marker::Send>>| {
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut text);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let status = loop {
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CANCELLED.into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if status.success() {
+        Ok(out)
+    } else {
+        Err(format!("{name}: {}", err.lines().last().unwrap_or("failed")))
+    }
 }
 
 pub fn run(cmd: &mut Command) -> Result<String> {
@@ -96,14 +213,14 @@ pub fn clean(tag: &str) -> String {
     if s.is_empty() { "Unknown".into() } else { s.into() }
 }
 
-struct Info {
-    title: String,
-    artist: String,
-    seconds: f64,
-    chapters: Vec<Chapter>,
+pub struct Info {
+    pub meta: Meta,
+    pub seconds: f64,
+    pub chapters: Vec<Chapter>,
 }
 
-fn probe(file: &Path) -> Result<Info> {
+/// Reads tags, length and chapters from any audio file ffprobe understands.
+pub fn probe(file: &Path) -> Result<Info> {
     let text = run(command(tool("ffprobe"))
         .args(["-v", "error", "-of", "json", "-show_format", "-show_chapters"])
         .arg(file))?;
@@ -111,9 +228,17 @@ fn probe(file: &Path) -> Result<Info> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let number = |v: &Value| text(v).parse().unwrap_or(0.0);
     let chapters = json["chapters"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let tags = &json["format"]["tags"];
+    let year: String = text(&tags["date"]).chars().take(4).collect();
     Ok(Info {
-        title: text(&json["format"]["tags"]["title"]),
-        artist: text(&json["format"]["tags"]["artist"]),
+        meta: Meta {
+            title: text(&tags["title"]),
+            author: text(&tags["artist"]),
+            narrator: text(&tags["composer"]),
+            description: text(&tags["comment"]),
+            year,
+            ..Meta::default()
+        },
         seconds: number(&json["format"]["duration"]),
         chapters: chapters
             .iter()
@@ -127,7 +252,7 @@ fn probe(file: &Path) -> Result<Info> {
 }
 
 /// Runs ffmpeg, reporting the seconds of audio written so far.
-fn ffmpeg(args: &[String], progress: &dyn Fn(f64)) -> Result<()> {
+fn ffmpeg(args: &[String], progress: &dyn Fn(f64) -> bool) -> Result<()> {
     let mut child = command(tool("ffmpeg"))
         .args(["-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1", "-y"])
         .args(args)
@@ -146,8 +271,13 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64)) -> Result<()> {
     });
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
-            if let Some(micros) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
-                progress(micros / 1e6);
+            let seconds = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok());
+            if let Some(micros) = seconds
+                && !progress(micros / 1e6)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CANCELLED.into());
             }
         }
     }
@@ -161,34 +291,144 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64)) -> Result<()> {
 }
 
 /// Codec options for the chosen format. M4B is a straight copy.
-fn encode(mp3: bool, cover: bool) -> Vec<&'static str> {
-    let mut args = vec!["-map", "0:a"];
-    if cover {
-        args.extend(["-map", "0:v?", "-c:v", "copy", "-disposition:v", "attached_pic"]);
-    }
+/// `cover` is the ffmpeg stream holding the cover art.
+fn encode(mp3: bool, cover: &'static str) -> Vec<&'static str> {
+    let mut args = vec![
+        "-map",
+        "0:a",
+        "-map",
+        cover,
+        "-c:v",
+        "copy",
+        "-disposition:v",
+        "attached_pic",
+    ];
     if mp3 {
         args.extend(["-c:a", "libmp3lame", "-q:a", "4", "-id3v2_version", "3", "-f", "mp3"]);
     } else {
+        // Series goes in metadata.opf: MP4 has no standard tag for it, and
+        // ffmpeg's custom-tag mode drops the cover.
         args.extend(["-c:a", "copy", "-f", "mp4"]);
     }
     args
+}
+
+/// The tags Audiobookshelf and most players read.
+fn tags(meta: &Meta) -> Vec<String> {
+    let pairs = [
+        ("album", &meta.title),
+        ("artist", &meta.author),
+        ("album_artist", &meta.author),
+        ("composer", &meta.narrator),
+        ("date", &meta.year),
+        ("comment", &meta.description),
+        ("description", &meta.description),
+    ];
+    let mut args: Vec<String> = ["-metadata", "genre=Audiobook"].map(String::from).into();
+    for (key, value) in pairs {
+        if !value.is_empty() {
+            args.extend(["-metadata".into(), format!("{key}={value}")]);
+        }
+    }
+    args
+}
+
+/// Cover and text files that Audiobookshelf picks up from the book's folder.
+/// Returns the cover, if the book has one.
+fn sidecars(dir: &Path, source: &str, key: &[String], meta: &Meta) -> Option<PathBuf> {
+    let _ = fs::write(dir.join("metadata.opf"), opf(meta));
+    for (name, text) in [("desc.txt", &meta.description), ("reader.txt", &meta.narrator)] {
+        if !text.is_empty() {
+            let _ = fs::write(dir.join(name), text);
+        }
+    }
+    let cover = dir.join("cover.jpg");
+    if !cover.exists() {
+        let mut args = key.to_vec();
+        args.extend(["-i".into(), source.into()]);
+        let grab = [
+            "-map",
+            "0:v?",
+            "-c",
+            "copy",
+            "-frames:v",
+            "1",
+            "-f",
+            "image2",
+            "-update",
+            "1",
+        ];
+        args.extend(owned(&grab));
+        args.push(cover.to_string_lossy().into_owned());
+        let _ = ffmpeg(&args, &|_| true);
+    }
+    cover.exists().then_some(cover)
+}
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Book details in the OPF format Audiobookshelf and Calibre read, including the series.
+pub fn opf(meta: &Meta) -> String {
+    let mut lines = vec![format!("<dc:title>{}</dc:title>", xml(&meta.title))];
+    for author in meta.author.split(", ").filter(|a| !a.is_empty()) {
+        lines.push(format!(r#"<dc:creator opf:role="aut">{}</dc:creator>"#, xml(author)));
+    }
+    for reader in meta.narrator.split(", ").filter(|n| !n.is_empty()) {
+        lines.push(format!(
+            r#"<dc:contributor opf:role="nrt">{}</dc:contributor>"#,
+            xml(reader)
+        ));
+    }
+    if !meta.year.is_empty() {
+        lines.push(format!("<dc:date>{}</dc:date>", xml(&meta.year)));
+    }
+    if !meta.description.is_empty() {
+        lines.push(format!("<dc:description>{}</dc:description>", xml(&meta.description)));
+    }
+    if !meta.series.is_empty() {
+        lines.push(format!(
+            r#"<meta name="calibre:series" content="{}"/>"#,
+            xml(&meta.series)
+        ));
+        lines.push(format!(
+            r#"<meta name="calibre:series_index" content="{}"/>"#,
+            xml(&meta.sequence)
+        ));
+    }
+    let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+{body}  </metadata>
+</package>
+"#
+    )
 }
 
 fn owned(args: &[&str]) -> impl Iterator<Item = String> {
     args.iter().map(|s| s.to_string())
 }
 
-/// Converts one book and returns a line for the log. `progress` gets 0.0 to 1.0.
+/// Converts one book and returns a line for the log. `progress` gets 0.0 to 1.0
+/// and returns false to cancel. `known` fills in what the file's tags lack.
 pub fn convert(
     input: &Path,
     out: &Path,
     activation: Option<&str>,
-    options: Options,
-    progress: &dyn Fn(f32),
+    options: &Options,
+    known: &Meta,
+    progress: &dyn Fn(f32) -> bool,
 ) -> Result<String> {
     let info = probe(input)?;
-    let title = clean(&info.title);
-    let dir = out.join(clean(&info.artist)).join(&title);
+    let meta = known.clone().or(&info.meta);
+    let title = clean(&meta.title);
+    let dir = book_dir(out, &options.template, &meta);
     let ext = if options.mp3 { "mp3" } else { "m4b" };
     let split = options.split && info.chapters.len() > 1;
     let target = if split {
@@ -202,6 +442,7 @@ pub fn convert(
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = unlock(input, activation)?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
+    let cover = sidecars(&dir, &source, &key, &meta);
     // Write to a temporary name so an interrupted run never looks finished.
     let part = target.with_extension("part");
     let fraction = |seconds: f64| progress((seconds / info.seconds.max(1.0)).min(1.0) as f32);
@@ -215,17 +456,28 @@ pub fn convert(
             args.extend(["-ss".into(), chapter.start.to_string()]);
             args.extend(["-to".into(), chapter.end.to_string()]);
             args.extend(["-i".into(), source.clone()]);
-            args.extend(owned(&encode(options.mp3, false)));
-            args.extend(owned(&["-map_chapters", "-1", "-metadata"]));
-            args.push(format!("title={}", chapter.title));
-            args.extend(["-metadata".into(), format!("track={number}")]);
+            // Seeking drops the built-in cover, so it comes from the saved file.
+            let art = match &cover {
+                Some(file) => {
+                    args.extend(["-i".into(), file.to_string_lossy().into_owned()]);
+                    "1:v"
+                }
+                None => "0:v?",
+            };
+            args.extend(owned(&encode(options.mp3, art)));
+            args.extend(owned(&["-map_chapters", "-1"]));
+            args.extend(tags(&meta));
+            args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
+            args.extend(["-metadata".into(), format!("track={number}/{}", info.chapters.len())]);
             args.push(part.join(name).to_string_lossy().into_owned());
             ffmpeg(&args, &|s| fraction(chapter.start + s))
         })
     } else {
-        let mut args = key;
-        args.extend(["-i".into(), source]);
-        args.extend(owned(&encode(options.mp3, true)));
+        let mut args = key.clone();
+        args.extend(["-i".into(), source.clone()]);
+        args.extend(owned(&encode(options.mp3, "0:v?")));
+        args.extend(tags(&meta));
+        args.extend(["-metadata".into(), format!("title={}", meta.title)]);
         args.push(part.to_string_lossy().into_owned());
         ffmpeg(&args, &fraction)
     };
@@ -237,7 +489,8 @@ pub fn convert(
             fs::remove_file(&part)
         };
     }
-    done.map(|()| format!("done  {}", target.display()))
+    done?;
+    Ok(format!("done  {}", target.display()))
 }
 
 fn has_extension(path: &Path, wanted: &str) -> bool {
@@ -289,6 +542,37 @@ mod tests {
     fn parses_activation_bytes() {
         assert_eq!(parse_bytes("Fetching\n1a2b3c4d\n").as_deref(), Some("1a2b3c4d"));
         assert_eq!(parse_bytes("error"), None);
+    }
+
+    #[test]
+    fn templates_make_safe_folders() {
+        let meta = Meta {
+            title: "Dracula".into(),
+            author: "Bram Stoker".into(),
+            ..Meta::default()
+        };
+        let out = Path::new("out");
+        assert_eq!(
+            book_dir(out, DEFAULT_TEMPLATE, &meta),
+            out.join("Bram Stoker").join("Dracula")
+        );
+        let series = "{author}/{series}/{sequence} - {title}";
+        assert_eq!(book_dir(out, series, &meta), out.join("Bram Stoker").join("Dracula"));
+        assert_eq!(book_dir(out, "../{title}", &meta), out.join("Dracula"));
+        assert_eq!(book_dir(out, "", &meta), out.join("Dracula"));
+    }
+
+    #[test]
+    fn opf_escapes_text() {
+        let meta = Meta {
+            title: "Tom & Jerry <3".into(),
+            series: "Cats".into(),
+            sequence: "2".into(),
+            ..Meta::default()
+        };
+        let text = opf(&meta);
+        assert!(text.contains("<dc:title>Tom &amp; Jerry &lt;3</dc:title>"));
+        assert!(text.contains(r#"content="Cats""#) && text.contains(r#"content="2""#));
     }
 
     #[test]

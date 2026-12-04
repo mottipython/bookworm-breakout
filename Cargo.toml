@@ -1,6 +1,6 @@
 [package]
 name = "bookworm-breakout"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 
 description = "Download your own Audible books and convert them to M4B for Audiobookshelf"
@@ -12,6 +12,7 @@ authors = ["Motti Schleider"]
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 rfd = "0.15"
 serde_json = "1"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 ureq = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
