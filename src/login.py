@@ -7,7 +7,7 @@ import audible
 
 os.umask(0o077)
 country = sys.argv[1]
-folder = Path.home() / ".audible"
+folder = Path(sys.argv[2])
 config, auth_file = folder / "config.toml", folder / "audible.json"
 if config.exists() or auth_file.exists():
     sys.exit(f"{folder} already holds a sign-in; not overwriting it")

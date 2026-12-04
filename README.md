@@ -1,32 +1,143 @@
-# <img src="assets/bookworm-breakout.svg" width="40" alt=""> Bookworm Breakout
+<div align="center">
 
-Downloads your own Audible books and converts `.aax` to `.m4b` in `Author/Title/` folders for
-Audiobookshelf. No re-encoding; chapters and cover are kept. Originals are not touched.
-For personal use. Linux only.
+<img src="assets/bookworm-breakout.svg" width="140" alt="A winking book in headphones, tongue out">
+
+# Bookworm Breakout!
+
+**You bought 'em. Let 'em out. :P**
+
+[![CI](https://github.com/mottipython/bookworm-breakout/actions/workflows/ci.yml/badge.svg)](https://github.com/mottipython/bookworm-breakout/actions/workflows/ci.yml)
+[![Security](https://github.com/mottipython/bookworm-breakout/actions/workflows/security.yml/badge.svg)](https://github.com/mottipython/bookworm-breakout/actions/workflows/security.yml)
+[![Release](https://img.shields.io/github/v/release/mottipython/bookworm-breakout?color=ff9f43)](https://github.com/mottipython/bookworm-breakout/releases/latest)
+![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS-2bd4c4)
+[![License](https://img.shields.io/badge/license-MIT-ff5c7a)](LICENSE)
+
+Your audiobooks are sitting in a little locked cage. This is the worm with the key.
+
+[**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
+
+</div>
+
+![The library tab, with covers and status badges](docs/library.png)
+
+## What it does
+
+- 📚 **Shows your whole Audible shelf**, with covers, narrators, series and running time. Sort and search it.
+- ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
+- 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
+- ✂️ **Chops them by chapter** if your player likes small bites.
+- ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
+- 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
+- 🗂️ **Files them neatly** as `Author/Title/`, ready for [Audiobookshelf](https://www.audiobookshelf.org/).
+- 🧙 **Walks you through sign-in** in your own browser. No terminal required.
+
+Your original downloads are never touched.
 
 ## Install
 
-Download the `.rpm` or `.deb` from the latest release, then:
+Everyone needs **ffmpeg** and **Python 3** as sidekicks. The app tells you if one is missing.
 
-    sudo dnf install ./bookworm-breakout-*.rpm     # Fedora, Nobara
-    sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
+### 🐧 Linux
 
-From source (needs `ffmpeg` and `python3`): `cargo install --path .`
+Grab the `.rpm` or `.deb` from the [latest release](https://github.com/mottipython/bookworm-breakout/releases/latest):
 
-## Use
+```bash
+sudo dnf install ./bookworm-breakout-*.rpm     # Fedora, Nobara
+sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
+```
 
-**Window** (`bookworm-breakout-gui`): Setup installs [audible-cli](https://github.com/mkb79/audible-cli) and
-signs you in through your browser; Library downloads books as `.aax`; Convert converts a folder.
+Then find **Bookworm Breakout** in your app menu.
 
-The sign-in is saved unencrypted in `~/.audible/`, readable only by you. An existing sign-in is
-never overwritten.
+### 🪟 Windows
 
-**Command line**:
+1. `winget install Gyan.FFmpeg Python.Python.3.13`
+2. Download `bookworm-breakout-windows-x86_64.zip` and unzip it.
+3. Run `bookworm-breakout-gui.exe`. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
 
-    bookworm-breakout <file.aax | folder>... <output-folder>
+### 🍎 macOS
 
-Existing outputs are skipped. `.aaxc` is not supported.
+1. `brew install ffmpeg python`
+2. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
+3. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
 
-## Credits
+> **Fresh paint:** Linux is where this gets used. The Windows and macOS builds compile and pass tests in CI but have not been hand-tested yet. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
 
-The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt).
+### 🦀 From source
+
+```bash
+cargo install --git https://github.com/mottipython/bookworm-breakout
+```
+
+## The great escape in 3 steps
+
+### 1. Gear up
+
+![The setup tab](docs/setup.png)
+
+1. **Install it**: fetches [audible-cli](https://github.com/mkb79/audible-cli) into a private folder.
+2. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. Your browser opens Amazon's sign-in page.
+3. After signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
+
+Already used `audible quickstart`? You're signed in; skip ahead.
+
+### 2. Raid the shelf
+
+1. Choose where downloads get stashed.
+2. **Show me my books!**
+3. Tick some (or **Pick all**), then **Grab & bust out**. Prefer to convert later? **Just grab**.
+
+### 3. Break out
+
+![The convert tab](docs/convert.png)
+
+Pick the format and whether to chop by chapter. **Bust 'em all out!** converts everything in the *Locked up* folder, including files you downloaded some other way. Already-freed books are skipped.
+
+## Where your books land
+
+```
+Audiobooks/
+└── Mary Shelley/
+    └── Frankenstein/
+        ├── Frankenstein.m4b      # or .mp3
+        └── chapters-m4b/         # only if you chose chopping
+            ├── 001 - Letter 1.m4b
+            └── 002 - Letter 2.m4b
+```
+
+## For terminal goblins
+
+```bash
+bookworm-breakout [--mp3] [--split] <file | folder>... <output-folder>
+
+bookworm-breakout ~/Downloads ~/Audiobooks
+bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
+```
+
+An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from `audible activation-bytes`.
+
+Exit codes: `0` all good, `1` some books failed, `2` could not start.
+
+## When things go sideways
+
+| Symptom | Try this |
+| --- | --- |
+| "you're missing ffmpeg" or "Python" | Run the command the app shows, then reopen it. |
+| `ensurepip is not available` | On Debian or Ubuntu: `sudo apt install python3-venv`. |
+| Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
+| `no activation bytes` | Finish step 1 first. |
+| Switching accounts | The app will not overwrite a sign-in. Move `~/.audible` aside (Windows: `%LOCALAPPDATA%\Audible`). |
+| A book will not download | Some titles, such as podcasts or books gone from your subscription, are not downloadable. |
+
+## Is this allowed?
+
+Use it for **books you paid for, for your own listening**. Don't share the freed files. Laws on removing copy protection differ by country (in the US, the DMCA is strict), so that part is on you. Not affiliated with Audible or Amazon.
+
+## Safety
+
+The sign-in is stored unencrypted in your audible-cli folder, readable by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
+
+## Friends and credits
+
+Built on [ffmpeg](https://ffmpeg.org/), [audible-cli](https://github.com/mkb79/audible-cli) and [egui](https://github.com/emilk/egui). Want a more mature tool? Try [Libation](https://github.com/rmcrackan/Libation) or [OpenAudible](https://openaudible.org/).
+
+The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code is [MIT](LICENSE).
