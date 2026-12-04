@@ -50,6 +50,7 @@ pub struct Meta {
     pub sequence: String,
     pub year: String,
     pub description: String,
+    pub asin: String,
 }
 
 impl Meta {
@@ -63,6 +64,7 @@ impl Meta {
             (&mut self.sequence, &other.sequence),
             (&mut self.year, &other.year),
             (&mut self.description, &other.description),
+            (&mut self.asin, &other.asin),
         ] {
             if mine.trim().is_empty() {
                 theirs.clone_into(mine);
@@ -184,6 +186,9 @@ pub fn parse_voucher(text: &str) -> Option<(String, String)> {
 
 /// The ffmpeg options that unlock one input file.
 fn unlock(input: &Path, activation: Option<&str>) -> Result<Vec<String>> {
+    if is_plain_audio(input) {
+        return Ok(Vec::new());
+    }
     if has_extension(input, "aaxc") {
         let voucher = input.with_extension("voucher");
         let text = fs::read_to_string(&voucher).map_err(|e| format!("{}: {e}", voucher.display()))?;
@@ -407,13 +412,7 @@ pub fn strip_html(html: &str) -> String {
 
 /// PDFs that audible-cli saved beside a book, matched by the ASIN at the start of the name.
 pub fn companion_pdfs(input: &Path) -> Vec<PathBuf> {
-    let name = input.file_name().unwrap_or_default().to_string_lossy();
-    let Some((asin, _)) = name.split_once('_') else {
-        return Vec::new();
-    };
-    if asin.len() != 10 || !asin.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Vec::new();
-    }
+    let Some(asin) = asin_of(input) else { return Vec::new() };
     let prefix = format!("{asin}_");
     let dir = input.parent().unwrap_or(Path::new("."));
     let mut pdfs: Vec<PathBuf> = fs::read_dir(dir)
@@ -437,6 +436,12 @@ fn xml(text: &str) -> String {
 /// Book details in the OPF format Audiobookshelf and Calibre read, including the series.
 pub fn opf(meta: &Meta) -> String {
     let mut lines = vec![format!("<dc:title>{}</dc:title>", xml(&meta.title))];
+    if !meta.asin.is_empty() {
+        lines.push(format!(
+            r#"<dc:identifier opf:scheme="ASIN">{}</dc:identifier>"#,
+            xml(&meta.asin)
+        ));
+    }
     for author in meta.author.split(", ").filter(|a| !a.is_empty()) {
         lines.push(format!(r#"<dc:creator opf:role="aut">{}</dc:creator>"#, xml(author)));
     }
@@ -488,7 +493,10 @@ pub fn convert(
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<String> {
     let info = probe(input)?;
-    let meta = known.clone().or(&info.meta);
+    let mut meta = known.clone().or(&info.meta);
+    if meta.asin.is_empty() {
+        meta.asin = asin_of(input).unwrap_or_default();
+    }
     let title = clean(&meta.title);
     let dir = book_dir(out, &options.template, &meta);
     let ext = if options.mp3 { "mp3" } else { "m4b" };
@@ -561,8 +569,31 @@ fn has_extension(path: &Path, wanted: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(wanted))
 }
 
+/// Unprotected audio, such as many podcast episodes.
+fn is_plain_audio(path: &Path) -> bool {
+    ["mp3", "m4a", "m4b", "mp4"].iter().any(|e| has_extension(path, e))
+}
+
+/// The ASIN that audible-cli puts at the start of a downloaded file's name.
+pub fn asin_of(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let (asin, _) = name.split_once('_')?;
+    let valid = asin.len() == 10 && asin.chars().all(|c| c.is_ascii_alphanumeric());
+    valid.then(|| asin.to_owned())
+}
+
+/// Audible downloads: protected books, and plain audio that audible-cli named after its ASIN.
 pub fn is_book(path: &Path) -> bool {
-    has_extension(path, "aax") || has_extension(path, "aaxc")
+    has_extension(path, "aax") || has_extension(path, "aaxc") || (is_plain_audio(path) && asin_of(path).is_some())
+}
+
+/// The ASIN saved in a freed book's metadata.opf.
+pub fn read_asin(book_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(book_dir.join("metadata.opf")).ok()?;
+    let marker = r#"opf:scheme="ASIN">"#;
+    let start = text.find(marker)? + marker.len();
+    let asin = &text[start..start + text[start..].find('<')?];
+    (asin.len() == 10 && asin.chars().all(|c| c.is_ascii_alphanumeric())).then(|| asin.to_owned())
 }
 
 pub fn inputs(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -641,6 +672,22 @@ mod tests {
         };
         let text = opf(&meta);
         assert!(text.contains("<dc:title>Tom &amp; Jerry &lt;3</dc:title>"));
+        let dir = std::env::temp_dir().join(format!("bookworm-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let with_asin = Meta {
+            asin: "B0GGF4QS16".into(),
+            ..meta.clone()
+        };
+        fs::write(dir.join("metadata.opf"), opf(&with_asin)).unwrap();
+        assert_eq!(read_asin(&dir).as_deref(), Some("B0GGF4QS16"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            asin_of(Path::new("B0GGF4QS16_Monsters-LC.aax")).as_deref(),
+            Some("B0GGF4QS16")
+        );
+        assert!(asin_of(Path::new("MonstersofOhio_ep7.aax")).is_none());
+        assert!(!is_book(Path::new("holiday_song.mp3")));
+        assert!(is_book(Path::new("B0GGF4QS16_Episode_1.mp3")));
         assert!(text.contains(r#"content="Cats""#) && text.contains(r#"content="2""#));
     }
 

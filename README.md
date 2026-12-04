@@ -22,14 +22,17 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 ## What it does
 
-- 📚 **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*.
+- 📚 **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*, plus your **wishlist** (🛒 opens the book on Audible).
 - 📤 **Exports your library** as a spreadsheet (CSV) or a cheeky web page with covers.
 - 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
 - ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
 - ✂️ **Chops them by chapter** if your player likes small bites.
 - ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
-- 🔁 **Grabs the new stuff** with one button, or by itself every time you open the app.
+- 🔁 **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.
+- 🎙️ **Podcasts too**: episodes in your library show up and break out like books.
+- 📡 **Pokes Audiobookshelf** to rescan the moment a book breaks out, so it appears right away.
+- 🔄 **Shares your spot with Audible**: pause here, carry on in the Audible app, and the other way round.
 - 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
 - 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
@@ -86,6 +89,11 @@ cargo install --git https://github.com/mottipython/bookworm-breakout
 
 Already used `audible quickstart`? You're signed in; skip ahead.
 
+**Optional extras on the same page:**
+
+- **Ring Audiobookshelf**: paste your server address (like `http://localhost:13378`) and an API token (Audiobookshelf → *Settings → API Keys*, or your user's token), hit **Connect** and pick the library. Every finished batch then tells it to rescan.
+- **Keep watch**: tick it and pick how often (6 h by default). A watcher starts now and again whenever you log in: on Linux it sits in the tray (left-click opens the app, right-click to check now or stop); on Windows and macOS it works quietly in the background. It grabs and frees new books with your current settings and keeps a log in `watcher.log` in the settings folder.
+
 ### 2. Raid the shelf
 
 1. Choose where downloads get stashed.
@@ -112,6 +120,7 @@ Click a book under **All my books** to play it. It picks up where you stopped an
 - **Sleep** after 15 to 90 minutes, or at the end of the chapter
 - **Bookmark** saves the spot with the chapter name; find them under **Bookmarks**
 - Bluetooth speaker dropped out? Press play and it reconnects where you were.
+- **Share my spot with Audible** (on by default): opening a book asks Audible where you got to; if that's further along, a banner offers to jump there. Pausing, closing, and every couple of minutes of play send your spot back. Works for books freed by version 0.7 or later, or once your library has been loaded.
 
 ## Where your books land
 
@@ -155,7 +164,10 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
 | Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
 | Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |
-| A book will not download | Some titles, such as podcasts or books gone from your subscription, are not downloadable. |
+| A book will not download | Some titles, such as books gone from your subscription or very large multi-part books, are not downloadable. |
+| Audiobookshelf says 401 | The token is wrong or expired; make a new API key. |
+| No tray icon on GNOME | Install the *AppIndicator and KStatusNotifierItem Support* extension. The watcher works without it. |
+| "Share my spot" is greyed out | Bookworm doesn't know which Audible book this is. Load your library once, then reopen the book. |
 
 ## Is this allowed?
 

@@ -1,9 +1,13 @@
 //! Window for setting up audible-cli, downloading your books and converting them.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod abs;
+mod background;
 mod export;
 mod library;
 mod player;
+mod settings;
+mod spot;
 mod theme;
 
 use bookworm_breakout::{CANCELLED, Meta, Options, Result, activation_for, book_dir, convert, inputs, platform, run};
@@ -32,6 +36,8 @@ pub enum Msg {
     Cover(String, egui::ColorImage),
     /// How far the current conversion is, 0.0 to 1.0.
     Progress(f32),
+    /// Audiobookshelf libraries, as (id, name).
+    Libraries(Vec<(String, String)>),
     Idle,
 }
 
@@ -84,6 +90,9 @@ pub struct App {
     progress: Option<f32>,
     pub logo: Option<egui::TextureHandle>,
     pub autosync: bool,
+    /// Settings that only the setup screen and the tray change.
+    pub saved: settings::Settings,
+    abs_libraries: Vec<(String, String)>,
     pending_sync: bool,
     started: bool,
     confirm_switch: bool,
@@ -95,10 +104,6 @@ pub struct App {
 
 pub fn config_dir() -> PathBuf {
     platform::home().join(".config/bookworm-breakout")
-}
-
-fn settings() -> PathBuf {
-    config_dir().join("folders")
 }
 
 fn signed_in() -> bool {
@@ -113,13 +118,14 @@ fn install() -> Result<()> {
     Ok(())
 }
 
-/// The ASIN that audible-cli puts at the start of a downloaded file's name.
-fn asin_of(file: &Path) -> String {
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    name.split('_').next().unwrap_or_default().to_owned()
-}
-
-pub fn convert_all(send: &Send, files: &[PathBuf], out: &Path, options: &Options, metas: &HashMap<String, Meta>) {
+pub fn convert_all(
+    send: &Send,
+    files: &[PathBuf],
+    out: &Path,
+    options: &Options,
+    metas: &HashMap<String, Meta>,
+    shelf: &abs::Server,
+) {
     let key = match activation_for(files) {
         Ok(key) => key,
         Err(e) => return send.log(e),
@@ -128,7 +134,7 @@ pub fn convert_all(send: &Send, files: &[PathBuf], out: &Path, options: &Options
     for (i, file) in files.iter().enumerate() {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         send.log(format!("Busting out {} of {}: {name}", i + 1, files.len()));
-        let asin = asin_of(file);
+        let asin = bookworm_breakout::asin_of(file).unwrap_or_default();
         let known = metas.get(&asin).cloned().unwrap_or_default();
         let progress = |p| {
             send.send(Msg::Progress(p));
@@ -149,6 +155,12 @@ pub fn convert_all(send: &Send, files: &[PathBuf], out: &Path, options: &Options
         }
     }
     send.log(format!("Finished: {} of {} free.", files.len() - failed, files.len()));
+    if files.len() > failed && shelf.ready() {
+        send.log(match shelf.scan() {
+            Ok(()) => "Told Audiobookshelf to look for the new arrivals.".into(),
+            Err(e) => e,
+        });
+    }
 }
 
 /// The command that installs whatever is missing on this system.
@@ -177,19 +189,11 @@ fn missing_tools() -> Option<(String, &'static str)> {
 impl App {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        let saved = fs::read_to_string(settings()).unwrap_or_default();
-        let mut saved = saved.lines().map(String::from);
-        let folder = |name: &str| platform::home().join(name).display().to_string();
-        let source = saved.next().unwrap_or_else(|| folder("Downloads"));
-        let output = saved.next().unwrap_or_else(|| folder("Audiobooks"));
-        let mut flag = || saved.next().is_some_and(|v| v == "true");
-        let (mp3, split) = (flag(), flag());
-        let template = saved.next().filter(|t| !t.trim().is_empty());
-        let autosync = saved.next().is_some_and(|v| v == "true");
+        let saved = settings::load();
         let options = Options {
-            mp3,
-            split,
-            template: template.unwrap_or_else(|| bookworm_breakout::DEFAULT_TEMPLATE.into()),
+            mp3: saved.mp3,
+            split: saved.split,
+            template: saved.template.clone(),
         };
         Self {
             tab: if signed_in() { Tab::Library } else { Tab::Setup },
@@ -201,14 +205,16 @@ impl App {
             filter: String::new(),
             sort: Sort::default(),
             show: Show::default(),
-            source,
-            output,
+            source: saved.source.clone(),
+            output: saved.output.clone(),
             options,
             log: Vec::new(),
             busy: false,
             progress: None,
             logo: None,
-            autosync,
+            autosync: saved.autosync,
+            saved,
+            abs_libraries: Vec::new(),
             pending_sync: false,
             started: false,
             confirm_switch: false,
@@ -220,13 +226,12 @@ impl App {
     }
 
     /// Remembers the folders and format for next time.
-    fn save_settings(&self) {
-        let file = settings();
-        let _ = file.parent().map(fs::create_dir_all);
+    fn save_settings(&mut self) {
         let Options { mp3, split, template } = &self.options;
-        let (source, output, autosync) = (&self.source, &self.output, self.autosync);
-        let text = format!("{source}\n{output}\n{mp3}\n{split}\n{template}\n{autosync}\n");
-        let _ = fs::write(file, text);
+        let s = &mut self.saved;
+        (s.source, s.output, s.template) = (self.source.clone(), self.output.clone(), template.clone());
+        (s.mp3, s.split, s.autosync) = (*mp3, *split, self.autosync);
+        s.save();
     }
 
     /// Runs one job at a time off the UI thread.
@@ -257,6 +262,14 @@ impl App {
                 }
                 Msg::Cover(asin, image) => library::set_cover(&mut self.books, ctx, &asin, image),
                 Msg::Progress(p) => self.progress = Some(p),
+                Msg::Libraries(list) => {
+                    if list.len() == 1 {
+                        self.saved.abs_library.clone_from(&list[0].0);
+                    }
+                    self.log
+                        .push(format!("Audiobookshelf answered: {} book librar(ies).", list.len()));
+                    self.abs_libraries = list;
+                }
                 Msg::Idle => {
                     self.busy = false;
                     self.progress = None;
@@ -346,6 +359,112 @@ impl App {
                 return;
             }
             ui.add_enabled_ui(installed, |ui| self.sign_in(ui));
+        });
+        card(ui, PINK, |ui| self.audiobookshelf(ui));
+        card(ui, TEAL, |ui| self.watcher(ui));
+    }
+
+    pub fn shelf(&self) -> abs::Server {
+        self.saved.shelf()
+    }
+
+    fn watcher(&mut self, ui: &mut egui::Ui) {
+        step(ui, 4, "Keep watch (optional)", self.saved.tray);
+        let place = if cfg!(target_os = "linux") {
+            "from the tray"
+        } else {
+            "in the background"
+        };
+        ui.colored_label(
+            MUTED,
+            format!("Checks {place} for new books and frees them, even with this window shut."),
+        );
+        ui.horizontal(|ui| {
+            let mut on = self.saved.tray;
+            ui.checkbox(&mut on, "Watch my shelf every");
+            ui.add(
+                egui::DragValue::new(&mut self.saved.tray_hours)
+                    .range(1..=168)
+                    .suffix(" h"),
+            );
+            if on != self.saved.tray {
+                self.saved.tray = on;
+                self.saved.save();
+                if let Err(e) = background::autostart(on) {
+                    self.log.push(format!("Couldn't set up start at login: {e}"));
+                }
+                if on {
+                    background::launch(false);
+                    self.log
+                        .push("The watcher is on duty, and starts again when you log in.".into());
+                } else {
+                    background::tell("quit");
+                    self.log.push("The watcher clocked off.".into());
+                }
+            }
+            if self.saved.tray && ui.button("Check now").clicked() {
+                self.saved.save();
+                background::launch(true);
+            }
+        });
+    }
+
+    fn audiobookshelf(&mut self, ui: &mut egui::Ui) {
+        step(ui, 3, "Ring Audiobookshelf (optional)", self.shelf().ready());
+        ui.colored_label(
+            MUTED,
+            "Got an Audiobookshelf server? It'll rescan the moment a book breaks out.",
+        );
+        let s = &mut self.saved;
+        egui::Grid::new("abs")
+            .num_columns(2)
+            .spacing([10.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Server");
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.abs_url)
+                        .hint_text("http://localhost:13378")
+                        .desired_width(320.0),
+                );
+                ui.end_row();
+                ui.label("API token");
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.abs_token)
+                        .password(true)
+                        .desired_width(320.0),
+                )
+                .on_hover_text("Audiobookshelf: Settings → API Keys (or your user's API token)");
+                ui.end_row();
+            });
+        ui.horizontal(|ui| {
+            if ui.button("Connect").clicked() {
+                let shelf = self.shelf();
+                self.job(ui.ctx(), move |send| match shelf.libraries() {
+                    Ok(list) => send.send(Msg::Libraries(list)),
+                    Err(e) => send.log(e),
+                });
+            }
+            if !self.abs_libraries.is_empty() {
+                let current = self.abs_libraries.iter().find(|(id, _)| *id == self.saved.abs_library);
+                let name = current.map_or("pick a library", |(_, n)| n.as_str()).to_owned();
+                egui::ComboBox::from_id_salt("abs-library")
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &self.abs_libraries {
+                            ui.selectable_value(&mut self.saved.abs_library, id.clone(), name);
+                        }
+                    });
+            }
+            if self.shelf().ready() && ui.button("Poke it now").clicked() {
+                let shelf = self.shelf();
+                self.job(ui.ctx(), move |send| {
+                    send.log(
+                        shelf
+                            .scan()
+                            .map_or_else(|e| e, |()| "Audiobookshelf is rescanning.".into()),
+                    );
+                });
+            }
         });
     }
 
@@ -459,8 +578,9 @@ impl App {
                 let (source, out) = (PathBuf::from(&self.source), PathBuf::from(&self.output));
                 let options = self.options.clone();
                 let metas = library::metas(&self.books);
+                let shelf = self.shelf();
                 self.job(ui.ctx(), move |send| match inputs(&[source]) {
-                    Ok(files) => convert_all(send, &files, &out, &options, &metas),
+                    Ok(files) => convert_all(send, &files, &out, &options, &metas, &shelf),
                     Err(e) => send.log(e),
                 });
             }
@@ -550,7 +670,13 @@ impl eframe::App for App {
             .show_inside(ui, |ui| self.status(ui));
         egui::CentralPanel::default().frame(bar).show_inside(ui, |ui| {
             if self.tab == Tab::Listen {
-                return self.player.ui(ui, &self.output, &mut self.log);
+                self.player.sync = self.saved.sync_positions;
+                self.player.ui(ui, &self.output, &mut self.log);
+                if self.player.sync != self.saved.sync_positions {
+                    self.saved.sync_positions = self.player.sync;
+                    self.saved.save();
+                }
+                return;
             }
             ui.add_enabled_ui(!self.busy, |ui| match self.tab {
                 Tab::Setup => self.setup(ui),
@@ -562,6 +688,10 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == "--tray") {
+        background::run();
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Bookworm Breakout")

@@ -22,6 +22,8 @@ pub struct Book {
     pub picked: bool,
     downloaded: bool,
     pub freed: bool,
+    /// On the wishlist, not owned yet.
+    pub wished: bool,
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -32,20 +34,25 @@ pub enum Show {
     NotStarted,
     Listening,
     Finished,
+    Wishlist,
 }
 
 impl Show {
-    const ALL: [(Show, &str); 5] = [
+    const ALL: [(Show, &str); 6] = [
         (Show::All, "Everything"),
         (Show::NotFreed, "Still locked up"),
         (Show::NotStarted, "Haven't started"),
         (Show::Listening, "Halfway through"),
         (Show::Finished, "Finished"),
+        (Show::Wishlist, "Wishlist"),
     ];
 
     fn wants(self, book: &Book) -> bool {
+        if book.wished != (self == Show::Wishlist) {
+            return false;
+        }
         match self {
-            Show::All => true,
+            Show::All | Show::Wishlist => true,
             Show::NotFreed => !book.freed,
             Show::NotStarted => !book.finished && book.percent < 1.0,
             Show::Listening => !book.finished && book.percent >= 1.0,
@@ -85,6 +92,7 @@ impl Book {
                 sequence: text("series_sequence"),
                 year: text("release_date").chars().take(4).collect(),
                 description: text("extended_product_description"),
+                asin: text("asin"),
             },
             minutes: v["runtime_length_min"].as_u64().unwrap_or(0),
             percent: v["percent_complete"].as_f64().unwrap_or(0.0),
@@ -93,6 +101,7 @@ impl Book {
             cover_url: text("cover_url"),
             cover: None,
             picked: false,
+            wished: false,
             downloaded: false,
             freed: false,
         }
@@ -147,6 +156,10 @@ pub fn sort(books: &mut [Book], by: Sort) {
     }
 }
 
+pub fn cache_file() -> PathBuf {
+    platform::home().join(".cache/bookworm-breakout/library.json")
+}
+
 /// Books already converted, by ASIN, so renamed folders still count.
 fn ledger_file() -> PathBuf {
     crate::config_dir().join("freed")
@@ -166,10 +179,66 @@ pub fn refresh(books: &mut [Book], source: &str, output: &str, template: &str) {
     let files = downloaded_files(Path::new(source));
     let ledger = fs::read_to_string(ledger_file()).unwrap_or_default();
     let ledger: HashSet<&str> = ledger.lines().collect();
+    let known = freed_asins(Path::new(output), 4);
     for book in books {
         let prefix = format!("{}_", book.asin);
         book.downloaded = files.iter().any(|name| name.starts_with(&prefix));
-        book.freed = ledger.contains(book.asin.as_str()) || book_dir(Path::new(output), template, &book.meta).is_dir();
+        let dir = book_dir(Path::new(output), template, &book.meta);
+        book.freed =
+            ledger.contains(book.asin.as_str()) || known.contains(&book.asin) || dir.is_dir() || has_parts(&dir);
+    }
+}
+
+/// ASINs recorded in the metadata.opf of books already in the output folder.
+fn freed_asins(dir: &Path, depth: usize) -> HashSet<String> {
+    let mut found: HashSet<String> = bookworm_breakout::read_asin(dir).into_iter().collect();
+    if depth > 0 {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                found.extend(freed_asins(&entry.path(), depth - 1));
+            }
+        }
+    }
+    found
+}
+
+/// Books Audible splits into parts land in folders like "Anathem Part 2".
+fn has_parts(dir: &Path) -> bool {
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return false;
+    };
+    let prefix = format!("{} ", name.to_string_lossy());
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+}
+
+/// Downloads books, given as (ASIN, title), and converts them if told where to.
+pub fn grab_books(
+    send: &Send,
+    picked: &[(String, String)],
+    dir: &Path,
+    convert: Option<(
+        &Path,
+        &bookworm_breakout::Options,
+        &HashMap<String, Meta>,
+        &crate::abs::Server,
+    )>,
+) {
+    let mut files = Vec::new();
+    for (i, (asin, title)) in picked.iter().enumerate() {
+        send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
+        match download(asin, &dir.display().to_string(), &|| send.cancelled()) {
+            Ok(new) => files.extend(new),
+            Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
+            Err(e) => send.log(format!("fail  {title}: {e}")),
+        }
+    }
+    match convert {
+        Some((out, options, metas, shelf)) => crate::convert_all(send, &files, out, options, metas, shelf),
+        None => send.log("Grabbing finished."),
     }
 }
 
@@ -177,7 +246,7 @@ pub fn refresh(books: &mut [Book], source: &str, output: &str, template: &str) {
 pub fn pick_new(books: &mut [Book]) -> usize {
     let mut count = 0;
     for book in books {
-        book.picked = !book.downloaded && !book.freed;
+        book.picked = !book.wished && !book.downloaded && !book.freed;
         count += usize::from(book.picked);
     }
     count
@@ -197,16 +266,21 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn fetch_list() -> Result<Vec<Book>> {
+pub fn fetch_list() -> Result<Vec<Book>> {
     let file = platform::venv().join("library.json");
     let _ = fs::create_dir_all(platform::venv());
     run(platform::command(platform::audible())
-        .args(["library", "export", "-f", "json", "-o"])
+        .args(["library", "export", "--resolve-podcasts", "-f", "json", "-o"])
         .arg(&file))?;
     let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&file);
+    // Kept so the player can tell which Audible book a freed file is.
+    let _ = cache_file().parent().map(fs::create_dir_all);
+    let _ = fs::write(cache_file(), &text);
     let items: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
+    // The wishlist is an extra too.
+    books.extend(fetch_wishlist().unwrap_or_default());
     // Blurbs are a nice extra: a failure here only leaves them out.
     let blurbs = fetch_blurbs().unwrap_or_default();
     for book in &mut books {
@@ -215,6 +289,23 @@ fn fetch_list() -> Result<Vec<Book>> {
         }
     }
     Ok(books)
+}
+
+fn fetch_wishlist() -> Result<Vec<Book>> {
+    let file = platform::venv().join("wishlist.json");
+    run(platform::command(platform::audible())
+        .args(["wishlist", "export", "-f", "json", "-o"])
+        .arg(&file))?;
+    let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&file);
+    let items: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(items
+        .iter()
+        .map(|item| Book {
+            wished: true,
+            ..Book::from_json(item)
+        })
+        .collect())
 }
 
 /// Publisher summaries by ASIN, which the library export leaves out.
@@ -305,10 +396,11 @@ impl App {
             .save_file();
         let Some(file) = file else { return };
         let html = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("html"));
+        let owned: Vec<&Book> = self.books.iter().filter(|b| !b.wished).collect();
         let text = if html {
-            crate::export::html(&self.books)
+            crate::export::html(&owned)
         } else {
-            crate::export::csv(&self.books)
+            crate::export::csv(&owned)
         };
         self.log.push(match fs::write(&file, text) {
             Ok(()) => format!("Exported {} books to {}", self.books.len(), file.display()),
@@ -339,21 +431,10 @@ impl App {
             .collect();
         let (dir, out, options) = (self.source.clone(), self.output.clone(), self.options.clone());
         let metas = metas(&self.books);
+        let shelf = self.shelf();
         self.job(ctx, move |send| {
-            let mut files = Vec::new();
-            for (i, (asin, title)) in picked.iter().enumerate() {
-                send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
-                match download(asin, &dir, &|| send.cancelled()) {
-                    Ok(new) => files.extend(new),
-                    Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
-                    Err(e) => send.log(format!("fail  {title}: {e}")),
-                }
-            }
-            if then_convert {
-                crate::convert_all(send, &files, Path::new(&out), &options, &metas);
-            } else {
-                send.log("Grabbing finished.");
-            }
+            let out = then_convert.then_some((Path::new(&out), &options, &metas, &shelf));
+            grab_books(send, &picked, Path::new(&dir), out);
         });
     }
 
@@ -405,9 +486,12 @@ impl App {
             if ui.button("Grab the new stuff").clicked() {
                 self.sync(ui.ctx());
             }
-            let all = self.books.iter().all(|b| b.picked);
+            let all = self.books.iter().filter(|b| !b.wished).all(|b| b.picked);
             if ui.button(if all { "Pick none" } else { "Pick all" }).clicked() {
-                self.books.iter_mut().for_each(|b| b.picked = !all);
+                self.books
+                    .iter_mut()
+                    .filter(|b| !b.wished)
+                    .for_each(|b| b.picked = !all);
             }
             if ui.button("Look again").clicked() {
                 self.load(ui.ctx());
@@ -475,7 +559,14 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
         egui::vec2(ui.available_width(), 56.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.checkbox(&mut book.picked, "");
+            if book.wished {
+                book.picked = false;
+                if ui.small_button("🛒").on_hover_text("Open it on Audible").clicked() {
+                    platform::open_url(&format!("https://www.audible.com/pd/{}", book.asin));
+                }
+            } else {
+                ui.checkbox(&mut book.picked, "");
+            }
             let size = egui::vec2(52.0, 52.0);
             match &book.cover {
                 Some(cover) => {
@@ -518,5 +609,30 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
 pub fn set_cover(books: &mut [Book], ctx: &egui::Context, asin: &str, image: egui::ColorImage) {
     if let Some(book) = books.iter_mut().find(|b| b.asin == asin) {
         book.cover = Some(ctx.load_texture(asin, image, egui::TextureOptions::LINEAR));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spots_freed_books_under_other_names() {
+        let out = std::env::temp_dir().join(format!("bookworm-freed-{}", std::process::id()));
+        let parts = out.join("Neal Stephenson/Anathem Part 2");
+        let renamed = out.join("Scott Meyer/Off to Be the Wizard Magic 2.0, Book 1");
+        fs::create_dir_all(&parts).unwrap();
+        fs::create_dir_all(&renamed).unwrap();
+        let meta = Meta {
+            title: "x".into(),
+            asin: "B00IIS32NI".into(),
+            ..Meta::default()
+        };
+        fs::write(renamed.join("metadata.opf"), bookworm_breakout::opf(&meta)).unwrap();
+        assert!(freed_asins(&out, 4).contains("B00IIS32NI"));
+        assert!(has_parts(&out.join("Neal Stephenson/Anathem")));
+        assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
+        assert!(!has_parts(&out.join("Neal Stephenson/Anath")));
+        fs::remove_dir_all(&out).unwrap();
     }
 }

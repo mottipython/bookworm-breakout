@@ -1,6 +1,6 @@
 //! A small player for freed books that remembers where you stopped.
 use crate::theme::*;
-use bookworm_breakout::{platform, probe};
+use bookworm_breakout::{clean, platform, probe, read_asin};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -12,6 +12,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -104,6 +105,8 @@ struct Track {
     lengths: Vec<f64>,
     chapters: Vec<Mark>,
     cover: Option<egui::TextureHandle>,
+    /// Audible's id for the book, if we know it.
+    asin: Option<String>,
 }
 
 impl Track {
@@ -155,6 +158,14 @@ pub struct Player {
     list: List,
     /// Set by the audio thread when the sound output fails, such as a Bluetooth dropout.
     hiccup: Arc<AtomicBool>,
+    /// Share positions with Audible.
+    pub sync: bool,
+    /// Audible's answer to "where was I?", on its way.
+    remote: Option<mpsc::Receiver<Option<f64>>>,
+    /// A later spot Audible knows about, offered to the listener.
+    offer: Option<f64>,
+    pushed: f64,
+    pushed_at: Instant,
     /// Scroll the chapter list to the playing chapter on the next frame.
     find_current: bool,
 }
@@ -301,6 +312,11 @@ impl Player {
             list: List::Shelf,
             find_current: false,
             hiccup: Arc::new(AtomicBool::new(false)),
+            sync: true,
+            remote: None,
+            offer: None,
+            pushed: -1.0,
+            pushed_at: Instant::now(),
         }
     }
 
@@ -338,6 +354,25 @@ impl Player {
         let _ = fs::create_dir_all(crate::config_dir());
         let _ = fs::write(positions_file(), text);
         self.saved_at = Instant::now();
+    }
+
+    /// Where we are in the whole book, for Audible.
+    fn book_spot(&self) -> Option<(String, f64)> {
+        let t = self.track.as_ref()?;
+        Some((t.asin.clone()?, t.before(t.file) + self.position()))
+    }
+
+    /// Sends the spot to Audible in the background: now if `force`, else at most every two minutes.
+    fn push(&mut self, force: bool) -> Option<std::thread::JoinHandle<()>> {
+        let (asin, spot) = self.book_spot()?;
+        let due = force || self.pushed_at.elapsed() > Duration::from_secs(120);
+        if !self.sync || !due || (spot - self.pushed).abs() < 5.0 || spot < 5.0 {
+            return None;
+        }
+        (self.pushed, self.pushed_at) = (spot, Instant::now());
+        Some(std::thread::spawn(move || {
+            let _ = crate::spot::send(&asin, spot);
+        }))
     }
 
     fn save_bookmarks(&self) {
@@ -383,6 +418,8 @@ impl Player {
             }
             let cover = cover_image(&files[0])
                 .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
+            self.push(true);
+            let asin = book_asin(&files[0], &self.entries[entry].name);
             self.track = Some(Track {
                 entry,
                 file,
@@ -390,6 +427,18 @@ impl Player {
                 lengths,
                 chapters,
                 cover,
+                asin: asin.clone(),
+            });
+            self.offer = None;
+            self.pushed = -1.0;
+            self.remote = asin.filter(|_| self.sync).map(|asin| {
+                let (tx, rx) = mpsc::channel();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::spot::fetch(&asin).ok().flatten());
+                    ctx.request_repaint();
+                });
+                rx
             });
             self.list = List::Chapters;
             self.find_current = true;
@@ -442,6 +491,7 @@ impl Player {
                 p.play();
             } else {
                 p.pause();
+                self.push(true);
             }
         }
         self.save();
@@ -572,10 +622,16 @@ impl Player {
         }
         self.advance(&ctx, log);
         self.check_sleep(log);
+        if let Some(Ok(answer)) = self.remote.as_ref().map(mpsc::Receiver::try_recv) {
+            self.remote = None;
+            let here = self.book_spot().map_or(0.0, |(_, s)| s);
+            self.offer = answer.filter(|remote| *remote > here + 30.0);
+        }
         if self.playing() || matches!(self.sleep, Sleep::At(_)) {
             ctx.request_repaint_after(Duration::from_millis(250));
             if self.saved_at.elapsed() > Duration::from_secs(10) {
                 self.save();
+                self.push(false);
             }
         }
         if self.track.is_some() {
@@ -601,6 +657,22 @@ impl Player {
     }
 
     fn now_playing(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
+        if let Some(remote) = self.offer {
+            let (mut jump, mut dismiss) = (false, false);
+            ui.horizontal(|ui| {
+                ui.colored_label(TEAL, format!("Audible says you got to {}. Jump there?", clock(remote)));
+                jump = ui.button("Jump").clicked();
+                dismiss = ui.button("Nah").clicked();
+            });
+            if jump {
+                let here = self.book_spot().map_or(0.0, |(_, s)| s);
+                let ctx = ui.ctx().clone();
+                self.nudge(&ctx, remote - here, log);
+            }
+            if jump || dismiss {
+                self.offer = None;
+            }
+        }
         let Some(t) = &self.track else { return };
         let ctx = ui.ctx().clone();
         let entry = &self.entries[t.entry];
@@ -735,6 +807,11 @@ impl Player {
                     if let Some((_, p)) = &self.device {
                         p.set_volume(self.volume);
                     }
+                    let known = self.track.as_ref().is_some_and(|t| t.asin.is_some());
+                    ui.add_enabled(known, egui::Checkbox::new(&mut self.sync, "Share my spot with Audible"))
+                        .on_disabled_hover_text(
+                            "Bookworm doesn't know which Audible book this is. Load your library once, then reopen it.",
+                        );
                     if ui.button("Bookmark").clicked()
                         && let Some(key) = self.file_key()
                     {
@@ -912,5 +989,29 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.save();
+        if let Some(job) = self.push(true) {
+            let _ = job.join();
+        }
     }
+}
+
+/// The ASIN from the book's metadata.opf, or by its title in the last library list.
+fn book_asin(file: &Path, name: &str) -> Option<String> {
+    let dir = file.parent()?;
+    let dir = if name_of(Some(dir)).starts_with("chapters-") {
+        dir.parent()?
+    } else {
+        dir
+    };
+    read_asin(dir).or_else(|| {
+        let text = fs::read_to_string(crate::library::cache_file()).ok()?;
+        let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+        let wanted = name.to_lowercase();
+        items.iter().find_map(|item| {
+            let title = clean(item["title"].as_str()?).to_lowercase();
+            (title == wanted)
+                .then(|| item["asin"].as_str().map(String::from))
+                .flatten()
+        })
+    })
 }

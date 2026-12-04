@@ -11,7 +11,7 @@ fn cell(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-pub fn csv(books: &[Book]) -> String {
+pub fn csv(books: &[&Book]) -> String {
     let mut out =
         String::from("Title,Author,Narrator,Series,Number,Year,Minutes,Added,Progress,Freed,ASIN,Description\n");
     for b in books {
@@ -45,7 +45,7 @@ fn esc(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub fn html(books: &[Book]) -> String {
+pub fn html(books: &[&Book]) -> String {
     let mut cards = String::new();
     for b in books {
         let m = &b.meta;

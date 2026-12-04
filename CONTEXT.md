@@ -6,5 +6,10 @@
 - Release: bump `version` in `Cargo.toml`, tag `vX.Y.Z`, push the tag.
 - Blurbs need response groups `product_desc,product_extended_attrs` together; `product_desc` alone returns none.
 - Player: one Track per book; chapters span files for split books; a cpal error callback sets `hiccup` and the device is reopened on Play.
+- Settings are JSON (`settings.rs`); the old line-per-setting `folders` file is read once if there is no `settings.json`.
+- `abs.rs` Audiobookshelf (`GET /api/libraries`, `POST /api/libraries/{id}/scan`, bearer token); tested against a fake server.
+- `spot.rs` Audible positions: read `1.0/annotations/lastpositions?asins=`, write `PUT 1.0/lastpositions/{asin}` with `acr` from content metadata. Audible's runtime matches the freed file's length. The write side has not been run against the real account.
+- `background.rs` watcher: `--tray` (`--now` checks at once); port 47211 is the single-instance lock and control channel; ksni tray on Linux only (no GTK needed), no icon elsewhere; autostart via `~/.config/autostart`, the `HKCU\...\Run` key, or a LaunchAgent.
+- Freed detection: ledger, the template folder, ASINs in any `metadata.opf` under the output, or "Title Part N" folders.
 - Not yet tried: PDF companions (no PDFs in the owner's library); window sign-in on a fresh account; Windows and macOS by hand; the player by ear; auto-grab on launch.
 - Linux build needs `alsa-lib-devel` (Fedora) or `libasound2-dev` (Debian).
