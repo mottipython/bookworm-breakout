@@ -1,6 +1,6 @@
 #![no_main]
 //! Book tags become folder names, so they must never escape the output folder.
-use aax2m4b::{clean, parse_bytes};
+use bookworm_breakout::{clean, parse_bytes};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|text: &str| {

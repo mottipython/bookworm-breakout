@@ -3,23 +3,6 @@
 version = 4
 
 [[package]]
-name = "aax2m4b"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "rfd",
- "serde_json",
-]
-
-[[package]]
-name = "aax2m4b-fuzz"
-version = "0.0.0"
-dependencies = [
- "aax2m4b",
- "libfuzzer-sys",
-]
-
-[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -354,6 +337,23 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "bookworm-breakout"
+version = "0.2.0"
+dependencies = [
+ "eframe",
+ "rfd",
+ "serde_json",
+]
+
+[[package]]
+name = "bookworm-breakout-fuzz"
+version = "0.0.0"
+dependencies = [
+ "bookworm-breakout",
+ "libfuzzer-sys",
 ]
 
 [[package]]

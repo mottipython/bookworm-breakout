@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=aax2m4b
+Name=Bookworm Breakout
 Comment=Download and convert your Audible books
-Exec=aax2m4b-gui
-Icon=aax2m4b
+Exec=bookworm-breakout-gui
+Icon=bookworm-breakout
 Categories=AudioVideo;Audio;

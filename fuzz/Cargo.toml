@@ -1,5 +1,5 @@
 [package]
-name = "aax2m4b-fuzz"
+name = "bookworm-breakout-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-aax2m4b = { path = ".." }
+bookworm-breakout = { path = ".." }
 
 [[bin]]
 name = "untrusted_text"

@@ -1,11 +1,11 @@
 [package]
-name = "aax2m4b"
-version = "0.1.0"
+name = "bookworm-breakout"
+version = "0.2.0"
 edition = "2024"
 
 description = "Download your own Audible books and convert them to M4B for Audiobookshelf"
 license = "MIT"
-repository = "https://github.com/mottipython/aax2m4b"
+repository = "https://github.com/mottipython/bookworm-breakout"
 authors = ["Motti Schleider"]
 
 [dependencies]
@@ -20,18 +20,18 @@ strip = true
 [package.metadata.deb]
 depends = "$auto, ffmpeg, python3, python3-venv, xdg-utils"
 assets = [
-  ["target/release/aax2m4b", "usr/bin/aax2m4b", "755"],
-  ["target/release/aax2m4b-gui", "usr/bin/aax2m4b-gui", "755"],
-  ["assets/aax2m4b.desktop", "usr/share/applications/aax2m4b.desktop", "644"],
-  ["assets/aax2m4b.svg", "usr/share/icons/hicolor/scalable/apps/aax2m4b.svg", "644"],
+  ["target/release/bookworm-breakout", "usr/bin/bookworm-breakout", "755"],
+  ["target/release/bookworm-breakout-gui", "usr/bin/bookworm-breakout-gui", "755"],
+  ["assets/bookworm-breakout.desktop", "usr/share/applications/bookworm-breakout.desktop", "644"],
+  ["assets/bookworm-breakout.svg", "usr/share/icons/hicolor/scalable/apps/bookworm-breakout.svg", "644"],
 ]
 
 [package.metadata.generate-rpm]
 assets = [
-  { source = "target/release/aax2m4b", dest = "/usr/bin/aax2m4b", mode = "755" },
-  { source = "target/release/aax2m4b-gui", dest = "/usr/bin/aax2m4b-gui", mode = "755" },
-  { source = "assets/aax2m4b.desktop", dest = "/usr/share/applications/aax2m4b.desktop", mode = "644" },
-  { source = "assets/aax2m4b.svg", dest = "/usr/share/icons/hicolor/scalable/apps/aax2m4b.svg", mode = "644" },
+  { source = "target/release/bookworm-breakout", dest = "/usr/bin/bookworm-breakout", mode = "755" },
+  { source = "target/release/bookworm-breakout-gui", dest = "/usr/bin/bookworm-breakout-gui", mode = "755" },
+  { source = "assets/bookworm-breakout.desktop", dest = "/usr/share/applications/bookworm-breakout.desktop", mode = "644" },
+  { source = "assets/bookworm-breakout.svg", dest = "/usr/share/icons/hicolor/scalable/apps/bookworm-breakout.svg", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]

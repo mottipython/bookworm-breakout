@@ -1,5 +1,5 @@
 //! Window for setting up audible-cli, downloading your books and converting them.
-use aax2m4b::{Result, activation_bytes, audible, convert, inputs, run, venv};
+use bookworm_breakout::{Result, activation_bytes, audible, convert, inputs, run, venv};
 use eframe::egui;
 use std::{
     env, fs,
@@ -51,6 +51,10 @@ fn home() -> PathBuf {
     PathBuf::from(env::var_os("HOME").unwrap_or_default())
 }
 
+fn settings() -> PathBuf {
+    home().join(".config/bookworm-breakout/folders")
+}
+
 fn signed_in() -> bool {
     home().join(".audible/config.toml").exists()
 }
@@ -85,17 +89,11 @@ fn library() -> Result<Vec<Book>> {
 impl App {
     fn new() -> Self {
         let (tx, rx) = channel();
-        let downloads = if PathBuf::from("/mnt/wd2tb/downloads").is_dir() {
-            PathBuf::from("/mnt/wd2tb/downloads")
-        } else {
-            home().join("Downloads")
-        };
-        let shelf = PathBuf::from("/mnt/wd2tb/media/books/audiobooks");
-        let shelf = if shelf.is_dir() {
-            shelf
-        } else {
-            home().join("Audiobooks")
-        };
+        let saved = fs::read_to_string(settings()).unwrap_or_default();
+        let mut saved = saved.lines().map(String::from);
+        let folder = |name: &str| home().join(name).display().to_string();
+        let source = saved.next().unwrap_or_else(|| folder("Downloads"));
+        let output = saved.next().unwrap_or_else(|| folder("Audiobooks"));
         Self {
             tab: if signed_in() { Tab::Library } else { Tab::Setup },
             country: "us",
@@ -104,8 +102,8 @@ impl App {
             reply: String::new(),
             books: Vec::new(),
             filter: String::new(),
-            source: downloads.display().to_string(),
-            output: shelf.display().to_string(),
+            source,
+            output,
             log: Vec::new(),
             busy: false,
             tx,
@@ -113,8 +111,16 @@ impl App {
         }
     }
 
+    /// Remembers the chosen folders for next time.
+    fn save_folders(&self) {
+        let file = settings();
+        let _ = file.parent().map(fs::create_dir_all);
+        let _ = fs::write(file, format!("{}\n{}\n", self.source, self.output));
+    }
+
     /// Runs one job at a time off the UI thread.
     fn job(&mut self, ctx: &egui::Context, work: impl FnOnce(&dyn Fn(Msg)) + Send + 'static) {
+        self.save_folders();
         self.busy = true;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         thread::spawn(move || {
@@ -366,9 +372,10 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_title("Bookworm Breakout")
             .with_inner_size([700.0, 520.0])
-            .with_app_id("aax2m4b"),
+            .with_app_id("bookworm-breakout"),
         ..Default::default()
     };
-    eframe::run_native("aax2m4b", options, Box::new(|_| Ok(Box::new(App::new()))))
+    eframe::run_native("Bookworm Breakout", options, Box::new(|_| Ok(Box::new(App::new()))))
 }

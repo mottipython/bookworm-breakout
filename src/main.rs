@@ -1,8 +1,8 @@
 //! Command line front end.
-use aax2m4b::{Result, activation_bytes, convert, inputs, is_aax};
+use bookworm_breakout::{Result, activation_bytes, convert, inputs, is_aax};
 use std::{env, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "usage: aax2m4b <file.aax | folder>... <output-folder>
+const USAGE: &str = "usage: bookworm-breakout <file.aax | folder>... <output-folder>
 Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else `audible activation-bytes`.";
 
 fn main_inner() -> Result<bool> {

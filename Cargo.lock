@@ -3,15 +3,6 @@
 version = 4
 
 [[package]]
-name = "aax2m4b"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "rfd",
- "serde_json",
-]
-
-[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -340,6 +331,15 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "bookworm-breakout"
+version = "0.2.0"
+dependencies = [
+ "eframe",
+ "rfd",
+ "serde_json",
 ]
 
 [[package]]
