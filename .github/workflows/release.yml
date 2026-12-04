@@ -19,7 +19,7 @@ jobs:
       - run: cargo build --release
       - run: cargo deb --no-build --output dist/
       - run: cargo generate-rpm --output dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: dist/*
@@ -34,7 +34,7 @@ jobs:
           New-Item -ItemType Directory dist
           Compress-Archive target/release/bookworm-breakout.exe, target/release/bookworm-breakout-gui.exe, README.md, LICENSE dist/bookworm-breakout-windows-x86_64.zip
         shell: pwsh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist/*
@@ -51,7 +51,7 @@ jobs:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
       - run: packaging/macos/bundle.sh ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.target }}
           path: dist/*
