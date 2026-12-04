@@ -1,0 +1,20 @@
+[package]
+name = "aax2m4b-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aax2m4b = { path = ".." }
+
+[[bin]]
+name = "untrusted_text"
+path = "fuzz_targets/untrusted_text.rs"
+test = false
+doc = false
+
+[workspace]

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=aax2m4b
+Comment=Download and convert your Audible books
+Exec=aax2m4b-gui
+Icon=aax2m4b
+Categories=AudioVideo;Audio;

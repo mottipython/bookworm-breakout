@@ -1,0 +1,40 @@
+[package]
+name = "aax2m4b"
+version = "0.1.0"
+edition = "2024"
+
+description = "Download your own Audible books and convert them to M4B for Audiobookshelf"
+license = "MIT"
+repository = "https://github.com/mottipython/aax2m4b"
+authors = ["Motti Schleider"]
+
+[dependencies]
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rfd = "0.15"
+serde_json = "1"
+
+[profile.release]
+lto = true
+strip = true
+
+[package.metadata.deb]
+depends = "$auto, ffmpeg, python3, python3-venv, xdg-utils"
+assets = [
+  ["target/release/aax2m4b", "usr/bin/aax2m4b", "755"],
+  ["target/release/aax2m4b-gui", "usr/bin/aax2m4b-gui", "755"],
+  ["assets/aax2m4b.desktop", "usr/share/applications/aax2m4b.desktop", "644"],
+  ["assets/aax2m4b.svg", "usr/share/icons/hicolor/scalable/apps/aax2m4b.svg", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+  { source = "target/release/aax2m4b", dest = "/usr/bin/aax2m4b", mode = "755" },
+  { source = "target/release/aax2m4b-gui", dest = "/usr/bin/aax2m4b-gui", mode = "755" },
+  { source = "assets/aax2m4b.desktop", dest = "/usr/share/applications/aax2m4b.desktop", mode = "644" },
+  { source = "assets/aax2m4b.svg", dest = "/usr/share/icons/hicolor/scalable/apps/aax2m4b.svg", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+"/usr/bin/ffmpeg" = "*"
+python3 = "*"
+xdg-utils = "*"
