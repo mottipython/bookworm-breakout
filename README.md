@@ -26,3 +26,7 @@ never overwritten.
     bookworm-breakout <file.aax | folder>... <output-folder>
 
 Existing outputs are skipped. `.aaxc` is not supported.
+
+## Credits
+
+The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt).
