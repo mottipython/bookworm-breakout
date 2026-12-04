@@ -123,12 +123,6 @@ fn notify(text: &str) {
     }
 }
 
-fn open_window() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = platform::command(exe).spawn();
-    }
-}
-
 /// Runs the watcher until told to quit or the setting is switched off.
 pub fn run() {
     let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) else {
@@ -270,7 +264,7 @@ mod icon {
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
-            super::open_window();
+            open_window();
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -289,7 +283,7 @@ mod icon {
                     ..Default::default()
                 }),
                 ksni::MenuItem::Separator,
-                item("Open Bookworm Breakout", |_| super::open_window()),
+                item("Open Bookworm Breakout", |_| open_window()),
                 item("Check for new books now", |t| {
                     let _ = t.orders.send(Order::Check);
                 }),
@@ -297,6 +291,12 @@ mod icon {
                     let _ = t.orders.send(Order::Quit);
                 }),
             ]
+        }
+    }
+
+    fn open_window() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = bookworm_breakout::platform::command(exe).spawn();
         }
     }
 
@@ -317,11 +317,9 @@ mod icon {
 /// No tray icon here: the watcher runs quietly in the background.
 #[cfg(not(target_os = "linux"))]
 mod icon {
-    pub struct Handle;
-
-    pub fn start(_orders: std::sync::mpsc::Sender<super::Order>) -> Option<Handle> {
+    pub fn start(_orders: std::sync::mpsc::Sender<super::Order>) -> Option<()> {
         None
     }
 
-    pub fn status(_tray: Option<&Handle>, _text: &str) {}
+    pub fn status(_tray: Option<&()>, _text: &str) {}
 }
