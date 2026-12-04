@@ -335,7 +335,15 @@ fn tags(meta: &Meta) -> Vec<String> {
 
 /// Cover and text files that Audiobookshelf picks up from the book's folder.
 /// Returns the cover, if the book has one.
-fn sidecars(dir: &Path, source: &str, key: &[String], meta: &Meta) -> Option<PathBuf> {
+fn sidecars(dir: &Path, input: &Path, source: &str, key: &[String], meta: &Meta) -> Option<PathBuf> {
+    for (i, pdf) in companion_pdfs(input).iter().enumerate() {
+        let name = if i == 0 {
+            "companion.pdf".into()
+        } else {
+            format!("companion-{}.pdf", i + 1)
+        };
+        let _ = fs::copy(pdf, dir.join(name));
+    }
     let _ = fs::write(dir.join("metadata.opf"), opf(meta));
     for (name, text) in [("desc.txt", &meta.description), ("reader.txt", &meta.narrator)] {
         if !text.is_empty() {
@@ -363,6 +371,60 @@ fn sidecars(dir: &Path, source: &str, key: &[String], meta: &Meta) -> Option<Pat
         let _ = ffmpeg(&args, &|_| true);
     }
     cover.exists().then_some(cover)
+}
+
+/// Turns Audible's HTML blurbs into plain text.
+pub fn strip_html(html: &str) -> String {
+    let mut text = String::new();
+    let mut tag = None::<String>;
+    for c in html.chars() {
+        match (&mut tag, c) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(name), '>') => {
+                let name = name.trim_start_matches('/').to_ascii_lowercase();
+                if name.starts_with("br") || name == "p" || name == "li" {
+                    text.push('\n');
+                }
+                tag = None;
+            }
+            (Some(name), c) => name.push(c),
+            (None, c) => text.push(c),
+        }
+    }
+    let text = [
+        ("&nbsp;", " "),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(text, |t, (from, to)| t.replace(from, to));
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines.join("\n\n")
+}
+
+/// PDFs that audible-cli saved beside a book, matched by the ASIN at the start of the name.
+pub fn companion_pdfs(input: &Path) -> Vec<PathBuf> {
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    let Some((asin, _)) = name.split_once('_') else {
+        return Vec::new();
+    };
+    if asin.len() != 10 || !asin.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Vec::new();
+    }
+    let prefix = format!("{asin}_");
+    let dir = input.parent().unwrap_or(Path::new("."));
+    let mut pdfs: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| has_extension(p, "pdf") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+        .collect();
+    pdfs.sort();
+    pdfs
 }
 
 fn xml(text: &str) -> String {
@@ -442,7 +504,7 @@ pub fn convert(
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = unlock(input, activation)?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
-    let cover = sidecars(&dir, &source, &key, &meta);
+    let cover = sidecars(&dir, input, &source, &key, &meta);
     // Write to a temporary name so an interrupted run never looks finished.
     let part = target.with_extension("part");
     let fraction = |seconds: f64| progress((seconds / info.seconds.max(1.0)).min(1.0) as f32);
@@ -560,6 +622,13 @@ mod tests {
         assert_eq!(book_dir(out, series, &meta), out.join("Bram Stoker").join("Dracula"));
         assert_eq!(book_dir(out, "../{title}", &meta), out.join("Dracula"));
         assert_eq!(book_dir(out, "", &meta), out.join("Dracula"));
+    }
+
+    #[test]
+    fn strips_html() {
+        let html = "<p><b>Big</b> &amp; bold</p><p>Second&nbsp;line<br/>third</p>";
+        assert_eq!(strip_html(html), "Big & bold\n\nSecond line\n\nthird");
+        assert_eq!(strip_html("a < b"), "a");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A small player for freed books that remembers where you stopped.
 use crate::theme::*;
-use bookworm_breakout::{Chapter, platform, probe};
+use bookworm_breakout::{platform, probe};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -9,6 +9,10 @@ use std::{
     num::NonZero,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -78,18 +82,59 @@ impl Drop for Pipe {
 
 struct Entry {
     name: String,
+    author: String,
     /// One file, or a folder of chapter files in order.
     files: Vec<PathBuf>,
 }
 
-#[derive(Default)]
+/// A chapter of the whole book: inside one file, or a whole chapter file.
+struct Mark {
+    title: String,
+    file: usize,
+    start: f64,
+    end: f64,
+}
+
 struct Track {
     entry: usize,
     file: usize,
-    length: f64,
     /// Where in the file the running ffmpeg started.
     offset: f64,
-    chapters: Vec<Chapter>,
+    /// Length of each file of the book.
+    lengths: Vec<f64>,
+    chapters: Vec<Mark>,
+    cover: Option<egui::TextureHandle>,
+}
+
+impl Track {
+    fn before(&self, file: usize) -> f64 {
+        self.lengths[..file].iter().sum()
+    }
+
+    fn total(&self) -> f64 {
+        self.lengths.iter().sum()
+    }
+
+    fn chapter_at(&self, file: usize, spot: f64) -> Option<usize> {
+        self.chapters
+            .iter()
+            .rposition(|c| c.file < file || (c.file == file && c.start <= spot + 0.5))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sleep {
+    Off,
+    At(Instant),
+    /// Pause once playback passes this point in the file.
+    ChapterEnd(f64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    Chapters,
+    Bookmarks,
+    Shelf,
 }
 
 pub struct Player {
@@ -104,6 +149,18 @@ pub struct Player {
     scrub: Option<f64>,
     positions: HashMap<String, f64>,
     saved_at: Instant,
+    sleep: Sleep,
+    /// Per file: where, and what to call it.
+    bookmarks: HashMap<String, Vec<(f64, String)>>,
+    list: List,
+    /// Set by the audio thread when the sound output fails, such as a Bluetooth dropout.
+    hiccup: Arc<AtomicBool>,
+    /// Scroll the chapter list to the playing chapter on the next frame.
+    find_current: bool,
+}
+
+fn bookmarks_file() -> PathBuf {
+    crate::config_dir().join("bookmarks")
 }
 
 fn positions_file() -> PathBuf {
@@ -115,23 +172,34 @@ fn is_audio(path: &Path) -> bool {
     ext.eq_ignore_ascii_case("m4b") || ext.eq_ignore_ascii_case("mp3")
 }
 
+fn name_of(path: Option<&Path>) -> String {
+    path.and_then(Path::file_name)
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
     let Ok(read) = fs::read_dir(dir) else { return };
     let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
     paths.sort();
-    let chapters = dir
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with("chapters-"));
+    let chapters = name_of(Some(dir)).starts_with("chapters-");
     let files: Vec<PathBuf> = paths.iter().filter(|p| p.is_file() && is_audio(p)).cloned().collect();
     if chapters && !files.is_empty() {
-        let book = dir.parent().and_then(Path::file_name).unwrap_or_default();
-        let name = format!("{} (chapters)", book.to_string_lossy());
-        return entries.push(Entry { name, files });
+        let book = dir.parent();
+        let author = name_of(book.and_then(Path::parent));
+        return entries.push(Entry {
+            name: name_of(book),
+            author,
+            files,
+        });
     }
     for file in files {
         let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let author = name_of(file.parent().and_then(Path::parent));
         entries.push(Entry {
             name,
+            author,
             files: vec![file],
         });
     }
@@ -145,6 +213,68 @@ fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
 fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn hours(seconds: f64) -> String {
+    let m = (seconds.max(0.0) / 60.0) as u64;
+    format!("{}h {:02}m", m / 60, m % 60)
+}
+
+/// The cover beside the book, or the one inside the file.
+fn cover_image(file: &Path) -> Option<egui::ColorImage> {
+    let beside = file.parent().and_then(|d| {
+        let book = if name_of(Some(d)).starts_with("chapters-") {
+            d.parent()?
+        } else {
+            d
+        };
+        fs::read(book.join("cover.jpg")).ok()
+    });
+    let bytes = beside.or_else(|| {
+        let out = platform::command(platform::tool("ffmpeg"))
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(file)
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-c",
+                "copy",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+        (!out.stdout.is_empty()).then_some(out.stdout)
+    })?;
+    let image = image::load_from_memory(&bytes).ok()?.thumbnail(360, 360).to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, &image))
+}
+
+fn load_bookmarks() -> HashMap<String, Vec<(f64, String)>> {
+    let mut marks: HashMap<String, Vec<(f64, String)>> = HashMap::new();
+    let text = fs::read_to_string(bookmarks_file()).unwrap_or_default();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        if let (Some(secs), Some(path), Some(label)) = (parts.next(), parts.next(), parts.next())
+            && let Ok(secs) = secs.parse()
+        {
+            marks.entry(path.to_owned()).or_default().push((secs, label.to_owned()));
+        }
+    }
+    marks
+}
+
+/// A big round control button.
+fn round(ui: &mut egui::Ui, text: &str, tip: &str) -> bool {
+    let text = egui::RichText::new(text).size(20.0);
+    let button = egui::Button::new(text)
+        .corner_radius(24)
+        .min_size(egui::vec2(48.0, 48.0));
+    ui.add(button).on_hover_text(tip).clicked()
 }
 
 impl Player {
@@ -166,6 +296,11 @@ impl Player {
             scrub: None,
             positions,
             saved_at: Instant::now(),
+            sleep: Sleep::Off,
+            bookmarks: load_bookmarks(),
+            list: List::Shelf,
+            find_current: false,
+            hiccup: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -174,6 +309,11 @@ impl Player {
         self.entries.get(t.entry)?.files.get(t.file).map(PathBuf::as_path)
     }
 
+    fn file_key(&self) -> Option<String> {
+        self.current_file().map(|f| f.to_string_lossy().into_owned())
+    }
+
+    /// Seconds into the current file.
     fn position(&self) -> f64 {
         let offset = self.track.as_ref().map_or(0.0, |t| t.offset);
         let played = self.device.as_ref().map_or(0.0, |(_, p)| p.get_pos().as_secs_f64());
@@ -186,8 +326,7 @@ impl Player {
 
     /// Writes the current spot to disk.
     fn save(&mut self) {
-        if let Some(file) = self.current_file() {
-            let key = file.to_string_lossy().into_owned();
+        if let Some(key) = self.file_key() {
             let spot = self.position();
             self.positions.insert(key, spot);
         }
@@ -201,30 +340,67 @@ impl Player {
         self.saved_at = Instant::now();
     }
 
-    fn open(&mut self, entry: usize, file: usize, start: Option<f64>) -> Result<(), String> {
-        self.save();
-        let path = self
-            .entries
-            .get(entry)
-            .and_then(|e| e.files.get(file))
-            .ok_or("gone")?
-            .clone();
-        if self.device.is_none() {
-            let mut sink =
-                rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("no sound device: {e}"))?;
-            sink.log_on_drop(false);
-            let player = rodio::Player::connect_new(sink.mixer());
-            self.device = Some((sink, player));
+    fn save_bookmarks(&self) {
+        let mut text = String::new();
+        for (path, marks) in &self.bookmarks {
+            for (secs, label) in marks {
+                text.push_str(&format!("{secs:.0}\t{path}\t{label}\n"));
+            }
         }
-        let info = probe(&path)?;
-        let resume = self.positions.get(&*path.to_string_lossy()).copied().unwrap_or(0.0);
-        self.track = Some(Track {
-            entry,
-            file,
-            length: info.seconds,
-            offset: 0.0,
-            chapters: info.chapters,
-        });
+        let _ = fs::create_dir_all(crate::config_dir());
+        let _ = fs::write(bookmarks_file(), text);
+    }
+
+    /// Opens a book. Resumes where you left off unless `start` says otherwise.
+    fn open(&mut self, ctx: &egui::Context, entry: usize, file: usize, start: Option<f64>) -> Result<(), String> {
+        self.save();
+        let files = self.entries.get(entry).ok_or("gone")?.files.clone();
+        self.connect()?;
+        let same_book = self.track.as_ref().is_some_and(|t| t.entry == entry);
+        if !same_book {
+            let mut lengths = Vec::new();
+            let mut chapters = Vec::new();
+            for (i, path) in files.iter().enumerate() {
+                let info = probe(path)?;
+                if files.len() > 1 || info.chapters.is_empty() {
+                    let title = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let title = title.split_once(" - ").map_or(&*title, |(_, t)| t).to_owned();
+                    chapters.push(Mark {
+                        title,
+                        file: i,
+                        start: 0.0,
+                        end: info.seconds,
+                    });
+                } else {
+                    chapters.extend(info.chapters.into_iter().map(|c| Mark {
+                        title: c.title,
+                        file: i,
+                        start: c.start,
+                        end: c.end,
+                    }));
+                }
+                lengths.push(info.seconds);
+            }
+            let cover = cover_image(&files[0])
+                .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
+            self.track = Some(Track {
+                entry,
+                file,
+                offset: 0.0,
+                lengths,
+                chapters,
+                cover,
+            });
+            self.list = List::Chapters;
+            self.find_current = true;
+        }
+        if let Some(t) = &mut self.track {
+            t.file = file;
+        }
+        let resume = self
+            .file_key()
+            .and_then(|k| self.positions.get(&k).copied())
+            .unwrap_or(0.0);
         self.restart(start.unwrap_or(resume))?;
         if let Some((_, player)) = &self.device {
             player.play();
@@ -232,12 +408,51 @@ impl Player {
         Ok(())
     }
 
+    /// Opens the sound output if it isn't open yet.
+    fn connect(&mut self) -> Result<(), String> {
+        if self.device.is_some() {
+            return Ok(());
+        }
+        let flag = self.hiccup.clone();
+        let mut sink = rodio::DeviceSinkBuilder::from_default_device()
+            .and_then(|b| {
+                b.with_error_callback(move |_| flag.store(true, Ordering::Relaxed))
+                    .open_stream()
+            })
+            .map_err(|e| format!("no sound device: {e}"))?;
+        sink.log_on_drop(false);
+        let player = rodio::Player::connect_new(sink.mixer());
+        self.device = Some((sink, player));
+        Ok(())
+    }
+
+    /// Play or pause; reconnects the sound output if it went away.
+    fn toggle(&mut self, log: &mut Vec<String>) {
+        let idle = self.device.as_ref().is_none_or(|(_, p)| p.empty());
+        if idle {
+            let spot = self.position();
+            let result = self.connect().and_then(|()| self.restart(spot));
+            match (result, &self.device) {
+                (Err(e), _) => log.push(e),
+                (Ok(()), Some((_, p))) => p.play(),
+                _ => {}
+            }
+        } else if let Some((_, p)) = &self.device {
+            if p.is_paused() {
+                p.play();
+            } else {
+                p.pause();
+            }
+        }
+        self.save();
+    }
+
     /// Plays the current file from `seconds`, at the current speed.
     fn restart(&mut self, seconds: f64) -> Result<(), String> {
         let Some(path) = self.current_file().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let length = self.track.as_ref().map_or(0.0, |t| t.length);
+        let length = self.track.as_ref().map_or(0.0, |t| t.lengths[t.file]);
         let from = seconds.clamp(0.0, (length - 1.0).max(0.0));
         let pipe = Pipe::start(&path, from, self.speed)?;
         if let Some(t) = &mut self.track {
@@ -254,31 +469,82 @@ impl Player {
         Ok(())
     }
 
-    fn seek(&mut self, seconds: f64, log: &mut Vec<String>) {
-        if let Err(e) = self.restart(seconds) {
+    /// Jumps to a spot in the whole book, crossing into another file if needed.
+    fn go(&mut self, ctx: &egui::Context, file: usize, seconds: f64, log: &mut Vec<String>) {
+        let Some(t) = &self.track else { return };
+        let result = if t.file == file {
+            self.restart(seconds)
+        } else {
+            let entry = t.entry;
+            self.open(ctx, entry, file, Some(seconds))
+        };
+        if let Err(e) = result {
             log.push(e);
         }
     }
 
-    /// Moves on to the next chapter file when one ends.
-    fn advance(&mut self, log: &mut Vec<String>) {
+    /// Jumps by `delta` seconds through the whole book.
+    fn nudge(&mut self, ctx: &egui::Context, delta: f64, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
-        let ended = self.device.as_ref().is_some_and(|(_, p)| p.empty()) && self.position() >= t.length - 2.0;
+        let target = (t.before(t.file) + self.position() + delta).clamp(0.0, t.total());
+        let (mut file, mut rest) = (0, target);
+        while file + 1 < t.lengths.len() && rest >= t.lengths[file] {
+            rest -= t.lengths[file];
+            file += 1;
+        }
+        self.go(ctx, file, rest, log);
+    }
+
+    fn jump_chapter(&mut self, ctx: &egui::Context, index: usize, log: &mut Vec<String>) {
+        let Some(c) = self.track.as_ref().and_then(|t| t.chapters.get(index)) else {
+            return;
+        };
+        let (file, start) = (c.file, c.start);
+        self.go(ctx, file, start, log);
+    }
+
+    /// Moves on to the next file when one ends.
+    fn advance(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        let Some(t) = &self.track else { return };
+        let length = t.lengths[t.file];
+        let ended = self.device.as_ref().is_some_and(|(_, p)| p.empty()) && self.position() >= length - 2.0;
         if !ended {
             return;
         }
-        let (entry, next) = (t.entry, t.file + 1);
-        if let Some(file) = self.current_file().map(|f| f.to_string_lossy().into_owned()) {
-            self.positions.remove(&file);
+        let (entry, next, files) = (t.entry, t.file + 1, t.lengths.len());
+        if let Some(key) = self.file_key() {
+            self.positions.remove(&key);
         }
-        if next < self.entries[entry].files.len() {
-            if let Err(e) = self.open(entry, next, Some(0.0)) {
+        if next < files {
+            if let Err(e) = self.open(ctx, entry, next, Some(0.0)) {
                 log.push(e);
             }
         } else {
-            self.track = None;
             self.save();
+            if let Some((_, p)) = &self.device {
+                p.pause();
+            }
             log.push("The end. Go free another one.".into());
+            if let Some(t) = &mut self.track {
+                t.offset = 0.0;
+            }
+        }
+    }
+
+    /// Pauses when the sleep timer runs out.
+    fn check_sleep(&mut self, log: &mut Vec<String>) {
+        let due = match self.sleep {
+            Sleep::Off => false,
+            Sleep::At(when) => Instant::now() >= when,
+            Sleep::ChapterEnd(end) => self.position() >= end - 0.3,
+        };
+        if due && self.playing() {
+            if let Some((_, p)) = &self.device {
+                p.pause();
+            }
+            self.sleep = Sleep::Off;
+            self.save();
+            log.push("Sleep timer: nighty night. Paused right there.".into());
         }
     }
 
@@ -293,16 +559,299 @@ impl Player {
             scan(&root, 5, &mut self.entries);
             self.scanned_from = Some(root);
         }
-        self.advance(log);
-        if self.playing() {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        let ctx = ui.ctx().clone();
+        if self.hiccup.swap(false, Ordering::Relaxed) && self.device.is_some() {
+            // Keep our place, drop the broken output, and reconnect on the next Play.
+            let spot = self.position();
+            self.device = None;
+            if let Some(t) = &mut self.track {
+                t.offset = spot;
+            }
+            self.save();
+            log.push("The sound output hiccuped. Hit play to carry on.".into());
+        }
+        self.advance(&ctx, log);
+        self.check_sleep(log);
+        if self.playing() || matches!(self.sleep, Sleep::At(_)) {
+            ctx.request_repaint_after(Duration::from_millis(250));
             if self.saved_at.elapsed() > Duration::from_secs(10) {
                 self.save();
             }
         }
         if self.track.is_some() {
-            card(ui, PINK, |ui| self.controls(ui, log));
+            card(ui, PINK, |ui| self.now_playing(ui, log));
+            ui.horizontal(|ui| {
+                for (list, name) in [
+                    (List::Chapters, "Chapters"),
+                    (List::Bookmarks, "Bookmarks"),
+                    (List::Shelf, "All my books"),
+                ] {
+                    ui.selectable_value(&mut self.list, list, name);
+                }
+            });
         }
+        card(ui, ORANGE, |ui| {
+            ui.set_min_height(ui.available_height() - 44.0);
+            match (self.list, self.track.is_some()) {
+                (List::Chapters, true) => self.chapter_list(ui, log),
+                (List::Bookmarks, true) => self.bookmark_list(ui, log),
+                _ => self.shelf(ui, log),
+            }
+        });
+    }
+
+    fn now_playing(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
+        let Some(t) = &self.track else { return };
+        let ctx = ui.ctx().clone();
+        let entry = &self.entries[t.entry];
+        let (name, author) = (entry.name.clone(), entry.author.clone());
+        let now = self.position();
+        let chapter = t.chapter_at(t.file, now);
+        let mark = chapter.and_then(|i| t.chapters.get(i));
+        let (chapter_title, chapter_start, chapter_end) = mark.map_or((String::new(), 0.0, t.lengths[t.file]), |c| {
+            (c.title.clone(), c.start, c.end)
+        });
+        let book_spot = t.before(t.file) + now;
+        let total = t.total();
+        let count = t.chapters.len();
+        let cover = t
+            .cover
+            .as_ref()
+            .map(|c| egui::load::SizedTexture::new(c.id(), [150.0, 150.0]));
+        let playing = self.playing();
+        ui.horizontal(|ui| {
+            match cover {
+                Some(cover) => {
+                    ui.add(egui::Image::new(cover).corner_radius(14));
+                }
+                None => {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 150.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 14, RAISED);
+                }
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add(egui::Label::new(egui::RichText::new(&name).size(22.0).color(ORANGE)).truncate());
+                ui.colored_label(MUTED, &author);
+                if let Some(i) = chapter {
+                    let numbered = format!("Chapter {}", i + 1);
+                    let text = if chapter_title.eq_ignore_ascii_case(&numbered) || chapter_title.is_empty() {
+                        format!("{numbered} of {count}")
+                    } else {
+                        format!("{chapter_title}  ·  chapter {} of {count}", i + 1)
+                    };
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(TEAL)).truncate());
+                }
+                // The slider covers the current chapter, like most audiobook apps.
+                let mut spot = self.scrub.unwrap_or(now).clamp(chapter_start, chapter_end);
+                ui.horizontal(|ui| {
+                    ui.label(clock(spot - chapter_start));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(80.0);
+                    let range = chapter_start..=chapter_end.max(chapter_start + 1.0);
+                    let slider = ui.add(egui::Slider::new(&mut spot, range).show_value(false));
+                    ui.label(format!("-{}", clock(chapter_end - spot)));
+                    if slider.dragged() {
+                        self.scrub = Some(spot);
+                    }
+                    if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                        self.scrub = None;
+                        if let Err(e) = self.restart(spot) {
+                            log.push(e);
+                        }
+                    }
+                });
+                let left = (total - book_spot) / f64::from(self.speed);
+                let fraction = (book_spot / total.max(1.0)) as f32;
+                let text = format!("{} of {}  ·  {} left", hours(book_spot), hours(total), hours(left));
+                ui.add(egui::ProgressBar::new(fraction).fill(TEAL).desired_height(6.0));
+                ui.label(egui::RichText::new(text).small().color(MUTED));
+            });
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if round(ui, "⏮", "Previous chapter (or start of this one)") {
+                let back = chapter.map_or(0, |i| {
+                    if now - chapter_start > 3.0 {
+                        i
+                    } else {
+                        i.saturating_sub(1)
+                    }
+                });
+                self.jump_chapter(&ctx, back, log);
+            }
+            if round(ui, "⏪", "Back 30 seconds") {
+                self.nudge(&ctx, -30.0, log);
+            }
+            let text = egui::RichText::new(if playing { "⏸" } else { "▶" })
+                .size(26.0)
+                .color(PLUM);
+            let button = egui::Button::new(text)
+                .fill(ORANGE)
+                .stroke((3.0, PINK))
+                .corner_radius(30)
+                .min_size(egui::vec2(60.0, 60.0));
+            if ui
+                .add(button)
+                .on_hover_text(if playing { "Pause" } else { "Play" })
+                .clicked()
+            {
+                self.toggle(log);
+            }
+            if round(ui, "⏩", "Forward 30 seconds") {
+                self.nudge(&ctx, 30.0, log);
+            }
+            if round(ui, "⏭", "Next chapter")
+                && let Some(i) = chapter.filter(|i| i + 1 < count)
+            {
+                self.jump_chapter(&ctx, i + 1, log);
+            }
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Speed");
+                    let before = self.speed;
+                    egui::ComboBox::from_id_salt("speed")
+                        .selected_text(format!("{}x", self.speed))
+                        .show_ui(ui, |ui| {
+                            for speed in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+                                ui.selectable_value(&mut self.speed, speed, format!("{speed}x"));
+                            }
+                        });
+                    if before != self.speed {
+                        // Measure where we were at the old speed, then carry on from there.
+                        let (new, old) = (self.speed, before);
+                        self.speed = old;
+                        let spot = self.position();
+                        self.speed = new;
+                        if let Err(e) = self.restart(spot) {
+                            log.push(e);
+                        }
+                    }
+                    self.sleep_menu(ui, chapter_end);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Volume");
+                    ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false));
+                    if let Some((_, p)) = &self.device {
+                        p.set_volume(self.volume);
+                    }
+                    if ui.button("Bookmark").clicked()
+                        && let Some(key) = self.file_key()
+                    {
+                        let label = chapter_title.replace(['\t', '\n', '\r'], " ");
+                        let list = self.bookmarks.entry(key).or_default();
+                        list.push((now, if label.is_empty() { "Bookmark".into() } else { label }));
+                        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        self.save_bookmarks();
+                        log.push(format!("Bookmarked {}.", clock(book_spot)));
+                    }
+                });
+            });
+        });
+    }
+
+    fn sleep_menu(&mut self, ui: &mut egui::Ui, chapter_end: f64) {
+        let label = match self.sleep {
+            Sleep::Off => "off".to_owned(),
+            Sleep::At(when) => {
+                let left = when.saturating_duration_since(Instant::now()).as_secs();
+                format!("{}:{:02}", left / 60, left % 60)
+            }
+            Sleep::ChapterEnd(_) => "chapter end".into(),
+        };
+        ui.label("Sleep");
+        egui::ComboBox::from_id_salt("sleep")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(self.sleep == Sleep::Off, "Off").clicked() {
+                    self.sleep = Sleep::Off;
+                }
+                for minutes in [15, 30, 45, 60, 90] {
+                    if ui.selectable_label(false, format!("{minutes} minutes")).clicked() {
+                        self.sleep = Sleep::At(Instant::now() + Duration::from_secs(minutes * 60));
+                    }
+                }
+                if ui.selectable_label(false, "End of chapter").clicked() {
+                    self.sleep = Sleep::ChapterEnd(chapter_end);
+                }
+            });
+    }
+
+    fn chapter_list(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
+        let Some(t) = &self.track else { return };
+        let current = t.chapter_at(t.file, self.position());
+        let rows: Vec<(String, f64)> = t.chapters.iter().map(|c| (c.title.clone(), c.end - c.start)).collect();
+        let mut clicked = None;
+        let mut scroll = egui::ScrollArea::vertical().id_salt("chapters").auto_shrink(false);
+        if std::mem::take(&mut self.find_current)
+            && let Some(i) = current
+        {
+            // Rows are about 30 points tall; land the current one near the top.
+            scroll = scroll.vertical_scroll_offset((i.saturating_sub(1) as f32) * 30.0);
+        }
+        scroll.show_rows(ui, 30.0, rows.len(), |ui, range| {
+            for i in range {
+                let (title, length) = &rows[i];
+                let now = current == Some(i);
+                ui.horizontal(|ui| {
+                    let marker = if now { "▶" } else { " " };
+                    let mut text = egui::RichText::new(format!("{marker}  {:>3}.  {title}", i + 1));
+                    if now {
+                        text = text.color(ORANGE);
+                    }
+                    if ui.selectable_label(now, text).clicked() {
+                        clicked = Some(i);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.colored_label(MUTED, clock(*length));
+                    });
+                });
+            }
+        });
+        if let Some(i) = clicked {
+            let ctx = ui.ctx().clone();
+            self.jump_chapter(&ctx, i, log);
+        }
+    }
+
+    fn bookmark_list(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
+        let Some(key) = self.file_key() else { return };
+        let marks = self.bookmarks.get(&key).cloned().unwrap_or_default();
+        if marks.is_empty() {
+            ui.colored_label(MUTED, "No bookmarks yet. Hit Bookmark when something good happens.");
+            return;
+        }
+        let (mut jump, mut remove) = (None, None);
+        egui::ScrollArea::vertical()
+            .id_salt("marks")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, (secs, label)) in marks.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.button(clock(*secs)).clicked() {
+                            jump = Some(*secs);
+                        }
+                        ui.label(label);
+                        if ui.small_button("toss").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+        if let Some(secs) = jump
+            && let Err(e) = self.restart(secs)
+        {
+            log.push(e);
+        }
+        if let Some(i) = remove
+            && let Some(list) = self.bookmarks.get_mut(&key)
+        {
+            list.remove(i);
+            self.save_bookmarks();
+        }
+    }
+
+    fn shelf(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
         ui.horizontal(|ui| {
             if ui.button("Rescan").clicked() {
                 self.scanned_from = None;
@@ -312,137 +861,51 @@ impl Player {
                 .margin(8);
             ui.add(search.desired_width(f32::INFINITY));
         });
-        card(ui, ORANGE, |ui| {
-            ui.set_min_height(ui.available_height() - 44.0);
-            if self.entries.is_empty() {
-                ui.colored_label(
-                    MUTED,
-                    "Nothing freed in the \"Set free to\" folder yet. Bust some books out first.",
-                );
-                return;
-            }
-            let filter = self.filter.to_lowercase();
-            let mut clicked = None;
-            egui::ScrollArea::vertical()
-                .id_salt("listen")
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    for (i, entry) in self.entries.iter().enumerate() {
-                        if !entry.name.to_lowercase().contains(&filter) {
-                            continue;
-                        }
-                        let now = self.track.as_ref().is_some_and(|t| t.entry == i);
-                        let saved = self.positions.get(&*entry.files[0].to_string_lossy()).copied();
-                        let mut text = egui::RichText::new(&entry.name);
-                        if now {
-                            text = text.color(ORANGE);
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.selectable_label(now, text).clicked() {
-                                clicked = Some(i);
-                            }
-                            if let Some(secs) = saved.filter(|s| *s > 1.0) {
-                                ui.colored_label(MUTED, format!("left off at {}", clock(secs)));
-                            }
-                        });
+        if self.entries.is_empty() {
+            ui.colored_label(
+                MUTED,
+                "Nothing freed in the \"Set free to\" folder yet. Bust some books out first.",
+            );
+            return;
+        }
+        let filter = self.filter.to_lowercase();
+        let mut clicked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("listen")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, entry) in self.entries.iter().enumerate() {
+                    let text = format!("{} {}", entry.name, entry.author).to_lowercase();
+                    if !text.contains(&filter) {
+                        continue;
                     }
-                });
-            if let Some(i) = clicked
-                && let Err(e) = self.open(i, 0, None)
-            {
+                    let now = self.track.as_ref().is_some_and(|t| t.entry == i);
+                    let saved = self.positions.get(&*entry.files[0].to_string_lossy()).copied();
+                    ui.horizontal(|ui| {
+                        let mut title = egui::RichText::new(&entry.name);
+                        if now {
+                            title = title.color(ORANGE);
+                        }
+                        if ui.selectable_label(now, title).clicked() {
+                            clicked = Some(i);
+                        }
+                        ui.colored_label(MUTED, &entry.author);
+                        if let Some(secs) = saved.filter(|s| *s > 1.0) {
+                            ui.colored_label(TEAL, format!("left off at {}", clock(secs)));
+                        }
+                    });
+                }
+            });
+        if let Some(i) = clicked {
+            // For chapter files, carry on in the last one you were in.
+            let files = &self.entries[i].files;
+            let started = |f: &PathBuf| self.positions.get(&*f.to_string_lossy()).is_some_and(|s| *s > 1.0);
+            let file = files.iter().rposition(started).unwrap_or(0);
+            let ctx = ui.ctx().clone();
+            if let Err(e) = self.open(&ctx, i, file, None) {
                 log.push(e);
             }
-        });
-    }
-
-    fn controls(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
-        let Some(t) = &self.track else { return };
-        let (entry, file, length) = (t.entry, t.file, t.length);
-        let name = &self.entries[entry].name;
-        let parts = self.entries[entry].files.len();
-        let now = self.position();
-        let starts: Vec<f64> = t.chapters.iter().map(|c| c.start).collect();
-        let chapter = starts.iter().rposition(|&start| start <= now + 0.5);
-        let mut title = name.clone();
-        if parts > 1 {
-            title = format!("{title}  ·  part {} of {parts}", file + 1);
         }
-        ui.label(egui::RichText::new(title).heading().color(ORANGE));
-        if let Some(c) = chapter.and_then(|i| t.chapters.get(i)) {
-            ui.colored_label(TEAL, &c.title);
-        }
-        let mut spot = self.scrub.unwrap_or(now);
-        ui.horizontal(|ui| {
-            ui.label(clock(spot));
-            ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(100.0);
-            let slider = ui.add(egui::Slider::new(&mut spot, 0.0..=length.max(1.0)).show_value(false));
-            ui.label(clock(length));
-            if slider.dragged() {
-                self.scrub = Some(spot);
-            }
-            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                self.scrub = None;
-                self.seek(spot, log);
-            }
-        });
-        ui.horizontal(|ui| {
-            let playing = self.playing();
-            if ui.button("Prev chapter").clicked() {
-                let back = chapter.map_or(0, |i| if now - starts[i] > 3.0 { i } else { i.saturating_sub(1) });
-                self.seek(starts.get(back).copied().unwrap_or(0.0), log);
-            }
-            if ui.button("-30s").clicked() {
-                self.seek(now - 30.0, log);
-            }
-            if primary(ui, if playing { "Pause" } else { "Play" })
-                && let Some((_, p)) = &self.device
-            {
-                if playing {
-                    p.pause();
-                } else {
-                    p.play();
-                }
-                self.save();
-            }
-            if ui.button("+30s").clicked() {
-                self.seek(now + 30.0, log);
-            }
-            if ui.button("Next chapter").clicked() {
-                match chapter.and_then(|i| starts.get(i + 1)) {
-                    Some(&start) => self.seek(start, log),
-                    None if file + 1 < parts => {
-                        if let Err(e) = self.open(entry, file + 1, Some(0.0)) {
-                            log.push(e);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Speed");
-            let before = self.speed;
-            egui::ComboBox::from_id_salt("speed")
-                .selected_text(format!("{}x", self.speed))
-                .show_ui(ui, |ui| {
-                    for speed in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
-                        ui.selectable_value(&mut self.speed, speed, format!("{speed}x"));
-                    }
-                });
-            ui.label("Volume");
-            ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false));
-            if before != self.speed {
-                // Where we were, measured at the old speed.
-                let (old, new) = (self.speed, before);
-                self.speed = new;
-                let spot = self.position();
-                self.speed = old;
-                self.seek(spot, log);
-            }
-            if let Some((_, p)) = &self.device {
-                p.set_volume(self.volume);
-            }
-        });
     }
 }
 

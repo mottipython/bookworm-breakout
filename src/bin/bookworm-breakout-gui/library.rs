@@ -1,6 +1,6 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
-use bookworm_breakout::{Meta, Result, book_dir, clean, is_book, platform, run, run_until};
+use bookworm_breakout::{Meta, Result, book_dir, clean, is_book, platform, run, run_until, strip_html};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
@@ -12,13 +12,46 @@ use std::{
 pub struct Book {
     pub asin: String,
     pub meta: Meta,
-    minutes: u64,
-    added: String,
-    cover_url: String,
+    pub minutes: u64,
+    pub added: String,
+    pub cover_url: String,
+    /// Audible's listening progress, 0 to 100.
+    pub percent: f64,
+    pub finished: bool,
     cover: Option<egui::TextureHandle>,
     pub picked: bool,
     downloaded: bool,
-    freed: bool,
+    pub freed: bool,
+}
+
+#[derive(PartialEq, Clone, Copy, Default)]
+pub enum Show {
+    #[default]
+    All,
+    NotFreed,
+    NotStarted,
+    Listening,
+    Finished,
+}
+
+impl Show {
+    const ALL: [(Show, &str); 5] = [
+        (Show::All, "Everything"),
+        (Show::NotFreed, "Still locked up"),
+        (Show::NotStarted, "Haven't started"),
+        (Show::Listening, "Halfway through"),
+        (Show::Finished, "Finished"),
+    ];
+
+    fn wants(self, book: &Book) -> bool {
+        match self {
+            Show::All => true,
+            Show::NotFreed => !book.freed,
+            Show::NotStarted => !book.finished && book.percent < 1.0,
+            Show::Listening => !book.finished && book.percent >= 1.0,
+            Show::Finished => book.finished,
+        }
+    }
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -54,12 +87,24 @@ impl Book {
                 description: text("extended_product_description"),
             },
             minutes: v["runtime_length_min"].as_u64().unwrap_or(0),
+            percent: v["percent_complete"].as_f64().unwrap_or(0.0),
+            finished: v["is_finished"].as_bool().unwrap_or(false),
             added: text("purchase_date"),
             cover_url: text("cover_url"),
             cover: None,
             picked: false,
             downloaded: false,
             freed: false,
+        }
+    }
+
+    pub fn progress(&self) -> String {
+        if self.finished {
+            "finished".into()
+        } else if self.percent >= 1.0 {
+            format!("{:.0}% heard", self.percent)
+        } else {
+            String::new()
         }
     }
 
@@ -76,7 +121,7 @@ impl Book {
             (name, "") => name.into(),
             (name, number) => format!("{name} #{number}"),
         };
-        [&m.author, &read_by, &length, &series]
+        [&m.author, &read_by, &length, &series, &self.progress()]
             .into_iter()
             .filter(|s| !s.is_empty())
             .cloned()
@@ -161,7 +206,44 @@ fn fetch_list() -> Result<Vec<Book>> {
     let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&file);
     let items: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(items.iter().map(Book::from_json).collect())
+    let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
+    // Blurbs are a nice extra: a failure here only leaves them out.
+    let blurbs = fetch_blurbs().unwrap_or_default();
+    for book in &mut books {
+        if let Some(text) = blurbs.get(&book.asin) {
+            book.meta.description.clone_from(text);
+        }
+    }
+    Ok(books)
+}
+
+/// Publisher summaries by ASIN, which the library export leaves out.
+fn fetch_blurbs() -> Result<HashMap<String, String>> {
+    let mut blurbs = HashMap::new();
+    for page in 1..=50 {
+        let text = run(platform::command(platform::audible()).args([
+            "api",
+            "1.0/library",
+            "-p",
+            "response_groups=product_desc,product_extended_attrs",
+            "-p",
+            "num_results=1000",
+            "-p",
+            &format!("page={page}"),
+        ]))?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let items = json["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for item in items {
+            let (asin, html) = (item["asin"].as_str(), item["publisher_summary"].as_str());
+            if let (Some(asin), Some(html)) = (asin, html) {
+                blurbs.insert(asin.to_owned(), strip_html(html));
+            }
+        }
+        if items.len() < 1000 {
+            break;
+        }
+    }
+    Ok(blurbs)
 }
 
 /// A thumbnail, from the cache if possible.
@@ -196,7 +278,7 @@ fn download(asin: &str, dir: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<P
     fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
     let log = run_until(
         platform::command(platform::audible())
-            .args(["download", "--aax-fallback", "-y", "--no-progress"])
+            .args(["download", "--aax-fallback", "--pdf", "-y", "--no-progress"])
             .args(["-f", "asin_ascii", "-a", asin, "-o"])
             .arg(dir),
         cancelled,
@@ -214,6 +296,26 @@ fn download(asin: &str, dir: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<P
 }
 
 impl App {
+    /// Saves the library as a spreadsheet or a web page, picked by the file name.
+    fn export(&mut self) {
+        let file = rfd::FileDialog::new()
+            .add_filter("Spreadsheet (CSV)", &["csv"])
+            .add_filter("Web page", &["html"])
+            .set_file_name("my-audiobooks.csv")
+            .save_file();
+        let Some(file) = file else { return };
+        let html = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("html"));
+        let text = if html {
+            crate::export::html(&self.books)
+        } else {
+            crate::export::csv(&self.books)
+        };
+        self.log.push(match fs::write(&file, text) {
+            Ok(()) => format!("Exported {} books to {}", self.books.len(), file.display()),
+            Err(e) => format!("Couldn't export: {e}"),
+        });
+    }
+
     pub fn load(&mut self, ctx: &egui::Context) {
         self.job(ctx, |send| {
             send.log("Peeking at your shelf...");
@@ -268,12 +370,18 @@ impl App {
         card(ui, ORANGE, |ui| {
             ui.set_min_height(ui.available_height() - 44.0);
             let filter = self.filter.to_lowercase();
+            let show = self.show;
             let shown: Vec<usize> = (0..self.books.len())
                 .filter(|&i| {
                     let book = &self.books[i];
-                    book.details().to_lowercase().contains(&filter) || book.meta.title.to_lowercase().contains(&filter)
+                    let text = book.details().to_lowercase().contains(&filter)
+                        || book.meta.title.to_lowercase().contains(&filter);
+                    text && show.wants(book)
                 })
                 .collect();
+            if shown.is_empty() {
+                ui.colored_label(MUTED, "Nothing matches. Loosen up the filters a little.");
+            }
             egui::ScrollArea::vertical()
                 .id_salt("books")
                 .auto_shrink(false)
@@ -287,7 +395,7 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let picked = self.books.iter().filter(|b| b.picked).count();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if primary(ui, &format!("Grab & bust out ({picked})")) && picked > 0 {
                 self.grab(ui.ctx(), true);
             }
@@ -304,8 +412,11 @@ impl App {
             if ui.button("Look again").clicked() {
                 self.load(ui.ctx());
             }
+            if ui.button("Export").clicked() {
+                self.export();
+            }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let before = self.sort;
             let name = Sort::ALL.iter().find(|(s, _)| *s == self.sort).map_or("", |s| s.1);
             egui::ComboBox::from_id_salt("sort")
@@ -318,11 +429,19 @@ impl App {
             if before != self.sort {
                 sort(&mut self.books, self.sort);
             }
+            let name = Show::ALL.iter().find(|(s, _)| *s == self.show).map_or("", |s| s.1);
+            egui::ComboBox::from_id_salt("show")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for (value, name) in Show::ALL {
+                        ui.selectable_value(&mut self.show, value, name);
+                    }
+                });
             ui.checkbox(&mut self.autosync, "Auto-grab new books on launch");
             let search = egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Hunting for something?")
                 .margin(8);
-            ui.add(search.desired_width(f32::INFINITY));
+            ui.add(search.desired_width(ui.available_width().max(220.0)));
         });
     }
 
@@ -384,7 +503,13 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
                     ui.add(egui::Label::new(&book.meta.title).truncate());
                 });
                 let details = egui::RichText::new(book.details()).small().color(MUTED);
-                ui.add(egui::Label::new(details).truncate());
+                let label = ui.add(egui::Label::new(details).truncate());
+                if !book.meta.description.is_empty() {
+                    label.on_hover_ui(|ui| {
+                        ui.set_max_width(420.0);
+                        ui.label(&book.meta.description);
+                    });
+                }
             });
         },
     );

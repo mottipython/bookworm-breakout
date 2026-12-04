@@ -1,13 +1,14 @@
 //! Window for setting up audible-cli, downloading your books and converting them.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod export;
 mod library;
 mod player;
 mod theme;
 
 use bookworm_breakout::{CANCELLED, Meta, Options, Result, activation_for, book_dir, convert, inputs, platform, run};
 use eframe::egui;
-use library::{Book, Sort};
+use library::{Book, Show, Sort};
 use std::{
     collections::HashMap,
     fs,
@@ -74,6 +75,7 @@ pub struct App {
     pub books: Vec<Book>,
     pub filter: String,
     pub sort: Sort,
+    pub show: Show,
     pub source: String,
     pub output: String,
     pub options: Options,
@@ -198,6 +200,7 @@ impl App {
             books: Vec::new(),
             filter: String::new(),
             sort: Sort::default(),
+            show: Show::default(),
             source,
             output,
             options,

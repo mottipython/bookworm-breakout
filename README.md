@@ -22,7 +22,9 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 ## What it does
 
-- 📚 **Shows your whole Audible shelf**, with covers, narrators, series and running time. Sort and search it.
+- 📚 **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*.
+- 📤 **Exports your library** as a spreadsheet (CSV) or a cheeky web page with covers.
+- 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
 - ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
 - ✂️ **Chops them by chapter** if your player likes small bites.
@@ -31,7 +33,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
 - 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
-- 🎧 **Plays them too**: a built-in player with chapters, ±30 s, speed up to 2.5× without chipmunk voices, and it remembers where you left off.
+- 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 2.5× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
 - 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
 - 🧙 **Walks you through sign-in** in your own browser, and lets you switch accounts. No terminal required.
 
@@ -89,6 +91,7 @@ Already used `audible quickstart`? You're signed in; skip ahead.
 1. Choose where downloads get stashed.
 2. **Show me my books!**
 3. Tick some (or **Pick all**), then **Grab & bust out**. Prefer to convert later? **Just grab**.
+4. **Export** saves the list. Name the file `.csv` for a spreadsheet or `.html` for a web page.
 
 ### 3. Break out
 
@@ -102,7 +105,13 @@ Tokens: `{author}` `{title}` `{series}` `{sequence}` `{narrator}` `{year}`. A to
 
 ![The player tab](docs/listen.png)
 
-Click a book to play it. It picks up where you stopped, shows the chapter you're in, and has chapter skips, ±30 s, speed and volume.
+Click a book under **All my books** to play it. It picks up where you stopped and jumps to the **Chapters** list, with the playing chapter highlighted; click any chapter to go there. The slider covers the current chapter, and the bar beneath shows the whole book and the time left at your speed.
+
+- ⏮ ⏭ chapter back and forward, ⏪ ⏩ 30 seconds
+- **Speed** 0.75× to 2.5×, pitch stays natural
+- **Sleep** after 15 to 90 minutes, or at the end of the chapter
+- **Bookmark** saves the spot with the chapter name; find them under **Bookmarks**
+- Bluetooth speaker dropped out? Press play and it reconnects where you were.
 
 ## Where your books land
 
@@ -117,7 +126,8 @@ Audiobooks/
         ├── cover.jpg
         ├── metadata.opf          # title, authors, narrators, series, year
         ├── desc.txt
-        └── reader.txt
+        ├── reader.txt
+        └── companion.pdf         # only if the book has one
 ```
 
 ## For terminal goblins
