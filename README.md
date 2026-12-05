@@ -33,6 +33,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
 - ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
+- 🔖 **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
 - ✂️ **Chops them by chapter** if your player likes small bites.
 - ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
 - 🔁 **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.

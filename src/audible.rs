@@ -504,6 +504,9 @@ impl Client {
             Some(found) => vec![found],
             None => vec![self.fetch_audio(asin, title, text("codec"), dir, progress)?],
         };
+        for audio in &files {
+            self.save_chapters(asin, audio);
+        }
         if item["has_pdf"].as_bool().unwrap_or(false) {
             let pdf = dir.join(format!("{asin}_{}.pdf", file_title(title)));
             if !pdf.exists()
@@ -523,6 +526,33 @@ impl Client {
         let groups = "product_attrs,relationships,media,pdf_url";
         let reply = self.get(&format!("1.0/library/{asin}"), &[("response_groups", groups)])?;
         Ok(flatten(&reply["item"]))
+    }
+
+    /// The chapter list with real titles, as Audible's metadata reply.
+    pub fn chapters(&self, asin: &str) -> Result<Value> {
+        check_asin(asin)?;
+        self.get(
+            &format!("1.0/content/{asin}/metadata"),
+            &[
+                ("response_groups", "chapter_info,content_reference"),
+                ("chapter_titles_type", "Tree"),
+                ("quality", "High"),
+                ("drm_type", "Adrm"),
+            ],
+        )
+    }
+
+    /// Saves the chapter list beside `audio` as `<stem>-chapters.json`. Failure is not fatal.
+    fn save_chapters(&self, asin: &str, audio: &Path) {
+        let file = crate::chapters_file(audio);
+        if file.exists() {
+            return;
+        }
+        if let Ok(reply) = self.chapters(asin)
+            && reply["content_metadata"]["chapter_info"]["chapters"].is_array()
+        {
+            let _ = write_private(&file, reply.to_string().as_bytes());
+        }
     }
 
     /// Where Audible thinks you are in a book, in seconds.

@@ -39,6 +39,10 @@ is written but untested; `[~]` items are written but not yet wired into the app.
       the whole book through the parent, so downloads use the parent only. Library count matches audible-cli (13).
       Still to try: a fresh sign-in through the window, an AAX-only book, a PDF, a podcast, the window end to end.
 
+## Chapters
+
+- [x] Real chapter titles from `1.0/content/{asin}/metadata`, saved as `<stem>-chapters.json` and used by convert and split.
+
 ## 3. ffmpeg in every package
 
 - [ ] Linux and Windows: BtbN LGPL builds, fetched and checksum-pinned in the release workflow.

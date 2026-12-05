@@ -54,6 +54,13 @@ fn real_account_end_to_end() {
     );
     let item = client.item(&asin).expect("item");
     println!("item lookup has a title: {}", item["title"].is_string());
+    let chapters = bookworm_breakout::parse_chapters(&client.chapters(&asin).expect("chapters").to_string(), 1e9);
+    println!(
+        "chapters: {}, titles look real: {}",
+        chapters.len(),
+        chapters.iter().any(|c| !c.title.starts_with("Chapter "))
+    );
+    assert!(!chapters.is_empty());
     if let Ok(dir) = std::env::var("LIVE_DIR") {
         let files = client
             .download(&item, std::path::Path::new(&dir), &|_| true)
