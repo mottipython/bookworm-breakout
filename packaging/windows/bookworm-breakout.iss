@@ -25,6 +25,7 @@ OutputBaseFilename=bookworm-breakout-setup-x86_64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+DisableWelcomePage=no
 WizardImageFile=art\wizard-100.bmp,art\wizard-150.bmp,art\wizard-200.bmp
 WizardSmallImageFile=art\small-100.bmp,art\small-150.bmp,art\small-200.bmp
 DisableProgramGroupPage=yes
