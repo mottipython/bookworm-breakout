@@ -77,3 +77,16 @@ is written but untested; `[~]` items are written but not yet wired into the app.
   2. `gh secret set AUDIBLE_CANARY_AUTH < path/to/audible.json`
   3. Optional: `gh variable set CANARY_ASIN --body <asin>` (default is the first library item).
   4. Run it once: `gh workflow run canary.yml` (it only runs from `master`). Delete the local copy of the file afterwards.
+
+## 6. More features (branch `more-features`, 2026-12-05)
+
+- [x] Sign-in sealed with a key in the system keyring (AES-256-GCM, plain fallback without a keyring).
+- [x] Update check (GitHub latest release, once at start, can be switched off).
+- [x] Export Audible bookmarks, clips and notes as CSV.
+- [x] Download quality: best sound (High, 128 kbps) or pocket size (Normal, 32 kbps).
+- [x] Stars, tags, hiding, and fixes to Audible's details per book (`marks.json`).
+- [x] Glue books into one file without re-encoding (GUI and `--glue`).
+- [x] Several accounts at once.
+- [ ] Linux ARM (aarch64) builds.
+- [-] Dolby Atmos: dropped. No title in the owner's library has it, and Audible ships it under Widevine, which needs device keys the app doesn't have.
+- Owner: code signing (Apple Developer Program, a Windows certificate) not bought for now; PDF, AAX-only and podcast titles to try when the library has them.

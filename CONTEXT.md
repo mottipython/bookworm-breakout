@@ -28,3 +28,4 @@
 - Bookmarks: `Client::annotations` reads `https://cde-ta-g7g.amazon.com/FionaCDEServiceEngine/sidecar?type=AUDI&key=<asin>` (signed); `payload.records` types `audible.bookmark|clip|note`, positions in ms. 404 means none.
 - Update check: `update.rs`, GitHub `releases/latest` once at start, `Settings.check_updates`.
 - Dolby Atmos: not offered. No title in the owner's library has it, and Audible delivers it under Widevine, which needs device keys we don't have.
+- Several accounts: added ones are `bookworm-account-<n>.sealed` (or `.json` with no keyring) in `platform::audible_dir()` (`Auth::store_extra`, `audible::accounts()` main first). `fetch_list` lists every account, tags each cached item with `account` (the file name) and drops ASINs already seen; `library::client_for(asin)` picks the owning account for downloads, positions and bookmarks. Activation bytes (AAX) are the main account's only.

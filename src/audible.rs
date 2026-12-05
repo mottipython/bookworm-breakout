@@ -149,17 +149,49 @@ impl Auth {
         if let Some(path) = override_file() {
             return self.save(&path);
         }
-        match self.seal() {
+        self.store_to(&sealed_file(), &plain_file())
+    }
+
+    /// Saves one more account next to the main one and returns its file.
+    pub fn store_extra(&self) -> Result<PathBuf> {
+        let dir = crate::platform::audible_dir();
+        let taken = extra_accounts();
+        let n = (1..)
+            .find(|n| !taken.iter().any(|f| account_number(f) == Some(*n)))
+            .unwrap_or(1);
+        let (sealed, plain) = (
+            dir.join(format!("bookworm-account-{n}.sealed")),
+            dir.join(format!("bookworm-account-{n}.json")),
+        );
+        self.store_to(&sealed, &plain)?;
+        Ok(if sealed.exists() { sealed } else { plain })
+    }
+
+    fn store_to(&self, sealed: &Path, plain: &Path) -> Result<()> {
+        match self.seal_to(sealed) {
             Ok(()) => Ok(()),
             // A sealed file we can't refresh must not be shadowed by a stale one, so only fall back without it.
-            Err(e) if sealed_file().exists() => Err(e),
-            Err(_) => self.save(&plain_file()),
+            Err(e) if sealed.exists() => Err(e),
+            Err(_) => self.save(plain),
         }
     }
 
     fn seal(&self) -> Result<()> {
+        self.seal_to(&sealed_file())
+    }
+
+    fn seal_to(&self, path: &Path) -> Result<()> {
         let text = serde_json::to_vec(self).map_err(|e| e.to_string())?;
-        write_private(&sealed_file(), &seal(&keyring_key(true)?, &text)?)
+        write_private(path, &seal(&keyring_key(true)?, &text)?)
+    }
+
+    /// The account holder's name and store, for telling accounts apart. Never the email.
+    pub fn label(&self) -> String {
+        let name = self.customer_info["given_name"]
+            .as_str()
+            .or(self.customer_info["name"].as_str())
+            .unwrap_or("Audible");
+        format!("{name} ({})", self.locale_code)
     }
 
     fn info(&self, section: &str, key: &str) -> Result<String> {
@@ -1168,6 +1200,46 @@ fn sealed_file() -> PathBuf {
     crate::platform::audible_dir().join("bookworm-sign-in.sealed")
 }
 
+/// Accounts added after the main one: `bookworm-account-<n>.sealed` (or `.json` without a keyring).
+pub fn extra_accounts() -> Vec<PathBuf> {
+    if override_file().is_some() {
+        return Vec::new();
+    }
+    let mut list: Vec<PathBuf> = fs::read_dir(crate::platform::audible_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| account_number(p).is_some())
+        .collect();
+    list.sort_by_key(|p| account_number(p));
+    list
+}
+
+fn account_number(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("bookworm-account-")?;
+    let number = rest.strip_suffix(".sealed").or_else(|| rest.strip_suffix(".json"))?;
+    number.parse().ok()
+}
+
+/// Every signed-in account: the main one first, then the added ones.
+pub fn accounts() -> Vec<PathBuf> {
+    let main = auth_file();
+    main.exists()
+        .then_some(main)
+        .into_iter()
+        .chain(extra_accounts())
+        .collect()
+}
+
+/// The sign-in file an account name (a file name from [`accounts`]) points at, if it is one of ours.
+pub fn account_file(name: &str) -> Option<PathBuf> {
+    accounts()
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|f| f.to_string_lossy() == name))
+}
+
 /// audible-cli's plain sign-in, when it is still there next to a sealed one.
 pub fn plain_copy_left() -> Option<PathBuf> {
     (override_file().is_none() && sealed_file().exists())
@@ -1263,6 +1335,14 @@ mod tests {
             (list[1].kind, list[1].end, list[1].note.as_str()),
             ("clip", Some(90.5), "good bit")
         );
+    }
+
+    #[test]
+    fn numbers_added_accounts() {
+        assert_eq!(account_number(Path::new("/x/bookworm-account-12.sealed")), Some(12));
+        assert_eq!(account_number(Path::new("bookworm-account-3.json")), Some(3));
+        assert_eq!(account_number(Path::new("bookworm-account-x.json")), None);
+        assert_eq!(account_number(Path::new("audible.json")), None);
     }
 
     #[test]

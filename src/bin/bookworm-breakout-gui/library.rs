@@ -284,21 +284,68 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Every signed-in account's shelf and wishlist. A book owned twice is listed once, under the first account.
 pub fn fetch_list() -> Result<Vec<Book>> {
-    let client = audible::Client::stored()?;
-    let items = client.library()?;
-    // Kept so the player can tell which Audible book a freed file is, and downloads know the parts.
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut wished = Vec::new();
+    for (i, path) in audible::accounts().iter().enumerate() {
+        // The main sign-in goes through stored() so a plain one gets sealed.
+        let client = if i == 0 {
+            audible::Client::stored()
+        } else {
+            audible::Client::load(path)
+        };
+        let account = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let shelf = client.and_then(|c| Ok((c.library()?, c.wishlist().unwrap_or_default())));
+        let (owned, wishes) = match shelf {
+            Ok(found) => found,
+            // An added account failing must not hide the others' books.
+            Err(e) if i > 0 => {
+                eprintln!("{account}: {e}");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        for mut item in owned {
+            let asin = item["asin"].clone();
+            if !items.iter().any(|known| known["asin"] == asin) {
+                item["account"] = account.clone().into();
+                items.push(item);
+            }
+        }
+        wished.extend(wishes);
+    }
+    // Kept so the player can tell which Audible book a freed file is, and downloads know the parts and account.
     let _ = cache_file().parent().map(fs::create_dir_all);
     let _ = fs::write(cache_file(), serde_json::to_string(&items).unwrap_or_default());
     let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
-    // The wishlist is an extra: a failure here only leaves it out.
-    let wished = client.wishlist().unwrap_or_default();
-    books.extend(wished.iter().map(|item| Book {
-        wished: true,
-        ..Book::from_json(item)
-    }));
+    let mut seen = std::collections::HashSet::new();
+    books.extend(
+        wished
+            .iter()
+            .filter(|item| seen.insert(item["asin"].as_str().unwrap_or_default().to_owned()))
+            .map(|item| Book {
+                wished: true,
+                ..Book::from_json(item)
+            }),
+    );
     crate::marks::attach(&mut books);
     Ok(books)
+}
+
+/// The client of the account that owns `asin`, by the last library listing; the main one otherwise.
+pub fn client_for(asin: &str) -> Result<audible::Client> {
+    let owner = fs::read_to_string(cache_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .and_then(|items| {
+            let item = items.into_iter().find(|i| i["asin"] == asin)?;
+            audible::account_file(item["account"].as_str()?)
+        });
+    match owner {
+        Some(path) if path != audible::auth_file() => audible::Client::load(&path),
+        _ => audible::Client::stored(),
+    }
 }
 
 /// A thumbnail, from the cache if possible.
@@ -331,7 +378,7 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
 /// Downloads a book, every part of one Audible sells in parts, and its PDF.
 /// `small` asks for Audible's Normal quality: about a quarter of the size.
 fn download(send: &Send, asin: &str, dir: &Path, small: bool) -> Result<Vec<PathBuf>> {
-    let mut client = audible::Client::stored()?;
+    let mut client = client_for(asin)?;
     if small {
         client.quality = "Normal";
     }
@@ -387,17 +434,13 @@ impl App {
             .collect();
         self.job(ctx, move |send| {
             send.log("Collecting your bookmarks and clips...");
-            let client = match audible::Client::stored() {
-                Ok(c) => c,
-                Err(e) => return send.log(e),
-            };
             let mut rows = Vec::new();
             for (i, (asin, title, author)) in books.iter().enumerate() {
                 if send.cancelled() {
                     return send.log("Chickened out of the bookmark export.");
                 }
                 send.send(Msg::Progress(i as f32 / books.len().max(1) as f32));
-                match client.annotations(asin) {
+                match client_for(asin).and_then(|c| c.annotations(asin)) {
                     Ok(list) => rows.extend(list.into_iter().map(|a| (title.clone(), author.clone(), a))),
                     Err(e) => send.log(format!("{title}: {e}")),
                 }

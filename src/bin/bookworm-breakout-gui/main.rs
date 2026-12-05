@@ -103,6 +103,10 @@ pub struct App {
     update: Option<String>,
     /// The book whose pencil window is open.
     editing: Option<String>,
+    /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
+    accounts: Vec<(PathBuf, String)>,
+    /// The sign-in under way adds an account instead of replacing the main one.
+    adding: bool,
     cancel: Arc<AtomicBool>,
     player: player::Player,
     tx: mpsc::Sender<Msg>,
@@ -209,6 +213,8 @@ impl App {
             confirm_switch: false,
             update: None,
             editing: None,
+            accounts: Vec::new(),
+            adding: false,
             cancel: Arc::new(AtomicBool::new(false)),
             player: player::Player::new(),
             tx,
@@ -280,13 +286,69 @@ impl App {
             return;
         };
         let reply = std::mem::take(&mut self.reply);
+        let adding = std::mem::take(&mut self.adding);
+        self.accounts.clear();
         self.job(ctx, move |send| {
-            let signed = audible::finish_sign_in(&pending, reply.trim()).and_then(|auth| auth.store());
-            match signed.and_then(|()| audible::saved_activation_bytes()) {
-                Ok(_) => send.log("Signed in. Go raid your shelf."),
+            let auth = audible::finish_sign_in(&pending, reply.trim());
+            let signed = if adding {
+                auth.and_then(|a| a.store_extra()).map(|_| ())
+            } else {
+                auth.and_then(|a| a.store())
+                    .and_then(|()| audible::saved_activation_bytes().map(|_| ()))
+            };
+            match signed {
+                Ok(()) if adding => send.log("Another account joined the party. Look again on the shelf."),
+                Ok(()) => send.log("Signed in. Go raid your shelf."),
                 Err(e) => send.log(e),
             }
         });
+    }
+
+    /// The signed-in accounts and their names, read again when the list was cleared.
+    fn accounts(&mut self, ui: &mut egui::Ui) {
+        if self.accounts.is_empty() && !self.busy {
+            self.accounts = audible::accounts()
+                .into_iter()
+                .map(|path| {
+                    let label = audible::Auth::load(&path).map_or_else(|_| "an account".into(), |a| a.label());
+                    (path, label)
+                })
+                .collect();
+        }
+        let mut drop = None;
+        for (i, (path, label)) in self.accounts.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.colored_label(MUTED, format!("Signed in: {label}"));
+                if i > 0 && ui.small_button("Sign this one out").clicked() {
+                    drop = Some(path.clone());
+                }
+            });
+        }
+        if let Some(path) = drop {
+            // Kept beside the others under a name the app no longer reads, like the main switch.
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let aside = path.with_file_name(format!("{name}.signed-out-{stamp}"));
+            self.log.push(match fs::rename(&path, &aside) {
+                Ok(()) => format!("Signed out. The sign-in is kept as {}", aside.display()),
+                Err(e) => format!("Couldn't sign out: {e}"),
+            });
+            self.accounts.clear();
+        }
+        if self.adding {
+            self.sign_in(ui);
+            if ui.button("Never mind").clicked() {
+                (self.adding, self.login) = (false, None);
+            }
+        } else if ui
+            .button("Add another account")
+            .on_hover_text("Another Audible account or store. Its books join the shelf.")
+            .clicked()
+        {
+            self.adding = true;
+        }
     }
 
     fn setup(&mut self, ui: &mut egui::Ui) {
@@ -304,6 +366,7 @@ impl App {
             step(ui, 1, "Show your library card", signed_in());
             if signed_in() {
                 ui.colored_label(MUTED, "Signed in to Audible. Go raid your shelf.");
+                self.accounts(ui);
                 if let Some(plain) = audible::plain_copy_left() {
                     ui.colored_label(
                         MUTED,

@@ -49,7 +49,8 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 2.5× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
 - 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
 - 🆕 **Tells you when a new version is out** (one question to GitHub at start; switch it off under *Gear up*).
-- 🧙 **Walks you through sign-in** in your own browser, and lets you switch accounts. No terminal required.
+- 🧙 **Walks you through sign-in** in your own browser. No terminal required.
+- 👯 **Several accounts at once**: add a partner's account or another country's store and every shelf shows up together; each book downloads through the account that owns it.
 
 Your original downloads are never touched.
 
@@ -181,7 +182,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | "you're missing ffmpeg" | Only happens with `cargo install`. Run the command the app shows, then reopen it. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
-| Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
+| Several accounts | **Gear up → Add another account.** *Sign this one out* sets an added one aside; *Switch account* signs out of all of them. Sign-ins are kept as backups, never deleted. An `.aax`-only book from an added account needs that account's activation bytes in `AUDIBLE_ACTIVATION_BYTES`. |
 | "The window could not open" | No working graphics driver was found (OpenGL or DirectX/Vulkan/Metal). Update your graphics driver; the `bookworm-breakout` command line works meanwhile. |
 | Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
 | Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |

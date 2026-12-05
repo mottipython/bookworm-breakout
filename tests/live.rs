@@ -215,3 +215,25 @@ fn quality_choice() {
         println!("{quality}: codec {}, {:?} bytes", l.codec, l.size);
     }
 }
+
+/// Adds the same account a second time in a throwaway folder (set AUDIBLE_CONFIG_DIR) and lists both.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn second_account() {
+    use bookworm_breakout::audible::{Auth, accounts};
+    let auth = Auth::load(&auth_file()).expect("signed in");
+    let extra = auth.store_extra().expect("store extra");
+    let all = accounts();
+    println!(
+        "accounts: {}, extra is sealed: {}",
+        all.len(),
+        extra.extension().is_some_and(|e| e == "sealed")
+    );
+    for path in all {
+        println!(
+            "library via {}: {} items",
+            path.file_name().unwrap().to_string_lossy(),
+            Client::load(&path).unwrap().library().unwrap().len()
+        );
+    }
+}
