@@ -23,7 +23,7 @@ jobs:
     steps:
       - name: Skip without the secret
         if: env.AUDIBLE_CANARY_AUTH == ''
-        run: echo "::notice::canary skipped: no AUDIBLE_CANARY_AUTH secret"
+        run: 'echo "::notice::canary skipped, no AUDIBLE_CANARY_AUTH secret"'
       - uses: actions/checkout@v7
         if: env.AUDIBLE_CANARY_AUTH != ''
       - name: System libraries
