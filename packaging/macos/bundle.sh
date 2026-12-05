@@ -9,6 +9,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns dist/icon.iconset -o "$app/Resources/icon.icns"
 cp "target/$1/release/bookworm-breakout-gui" "target/$1/release/bookworm-breakout" "$app/MacOS/"
+cp ffmpeg-build/out/"${1%%-*}"/{ffmpeg,ffprobe,LICENSE-ffmpeg.txt,FFMPEG-SOURCE.txt} "$app/MacOS/"
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

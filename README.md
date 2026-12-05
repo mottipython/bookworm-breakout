@@ -10,7 +10,7 @@
 [![Security](https://github.com/mottipython/bookworm-breakout/actions/workflows/security.yml/badge.svg)](https://github.com/mottipython/bookworm-breakout/actions/workflows/security.yml)
 [![Release](https://img.shields.io/github/v/release/mottipython/bookworm-breakout?color=ff9f43)](https://github.com/mottipython/bookworm-breakout/releases/latest)
 ![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS-2bd4c4)
-[![License](https://img.shields.io/badge/license-MIT-ff5c7a)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-ff5c7a)](LICENSE)
 
 Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
 
@@ -33,6 +33,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
 - ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
+- 🔖 **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
 - ✂️ **Chops them by chapter** if your player likes small bites.
 - ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
 - 🔁 **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.
@@ -50,7 +51,7 @@ Your original downloads are never touched.
 
 ## Install
 
-Everyone needs **ffmpeg** and **Python 3** as sidekicks. The app tells you if one is missing.
+ffmpeg comes included in every download, so there is nothing else to install. Only `cargo install` users need their own ffmpeg; the app tells you if it is missing.
 
 ### 🐧 Linux
 
@@ -63,19 +64,29 @@ sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
 
 Then find **Bookworm Breakout** in your app menu.
 
+Any other distro (Arch, openSUSE and so on): grab the `.AppImage`, make it executable, run it:
+
+```bash
+chmod +x Bookworm_Breakout-x86_64.AppImage
+./Bookworm_Breakout-x86_64.AppImage
+```
+
+It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and takes the graphics, audio and D-Bus libraries from your system. No FUSE is needed.
+
 ### 🪟 Windows
 
-1. `winget install Gyan.FFmpeg Python.Python.3.13`
-2. Download `bookworm-breakout-windows-x86_64.zip` and unzip it.
-3. Run `bookworm-breakout-gui.exe`. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
+1. Download `bookworm-breakout-setup-x86_64.exe` and run it. No admin needed; it installs for you alone and adds a Start menu entry. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
+
+Prefer portable? Unzip `bookworm-breakout-windows-x86_64.zip` anywhere and run `bookworm-breakout-gui.exe`.
 
 ### 🍎 macOS
 
-1. `brew install ffmpeg python`
-2. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
-3. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
+1. Download the DMG for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
+2. Open it and drag **Bookworm Breakout** onto Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**. macOS may stop the bundled ffmpeg the same way the first time you free a book; allow it there too.
 
-> **Fresh paint:** Linux is where this gets used. The Windows and macOS builds compile and pass tests in CI but have not been hand-tested yet. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
+Prefer a zip? `bookworm-breakout-macos-<arch>.zip` holds the same app.
+
+> **Fresh paint:** Linux is where this gets used. The Windows installer and the Intel macOS DMG were tried by hand on clean virtual machines; Apple silicon has only passed CI. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
 
 ### 🦀 From source
 
@@ -89,11 +100,10 @@ cargo install --git https://github.com/mottipython/bookworm-breakout
 
 ![The setup tab](docs/setup.png)
 
-1. **Install it**: fetches [audible-cli](https://github.com/mkb79/audible-cli) into a private folder.
-2. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. Your browser opens Amazon's sign-in page.
-3. After signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
+1. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. Your browser opens Amazon's sign-in page.
+2. After signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
 
-Already used `audible quickstart`? You're signed in; skip ahead.
+Already used audible-cli's `audible quickstart`? Bookworm reads the same sign-in, so you're in; skip ahead.
 
 **Optional extras on the same page:**
 
@@ -163,14 +173,14 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 
 | Symptom | Try this |
 | --- | --- |
-| "you're missing ffmpeg" or "Python" | Run the command the app shows, then reopen it. |
-| `ensurepip is not available` | On Debian or Ubuntu: `sudo apt install python3-venv`. |
+| "you're missing ffmpeg" | Only happens with `cargo install`. Run the command the app shows, then reopen it. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
 | Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
 | Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
 | Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |
 | A book will not download | "Audible won't hand this one over" means it was borrowed, returned, or left Plus. Books sold in parts download every part. |
+| An error with a code like `BB-LIB-01` | Press **Tattle to the devs** beside it in the log. It opens a GitHub issue pre-filled with the code, app version and system, plus the error text with paths, ASINs, emails and tokens stripped. You review it before sending. |
 | Audiobookshelf says 401 | The token is wrong or expired; make a new API key. |
 | No tray icon on GNOME | Install the *AppIndicator and KStatusNotifierItem Support* extension. The watcher works without it. |
 | "Share my spot" is greyed out | Bookworm doesn't know which Audible book this is. Load your library once, then reopen the book. |
@@ -181,10 +191,10 @@ Use it for **books you paid for, for your own listening**. Don't share the freed
 
 ## Safety
 
-The sign-in is stored unencrypted in your audible-cli folder, readable by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
+The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file audible-cli uses), readable only by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
 
 ## Friends and credits
 
-Built on [ffmpeg](https://ffmpeg.org/), [audible-cli](https://github.com/mkb79/audible-cli) and [egui](https://github.com/emilk/egui). Want a more mature tool? Try [Libation](https://github.com/rmcrackan/Libation) or [OpenAudible](https://openaudible.org/).
+Built on [ffmpeg](https://ffmpeg.org/) (bundled under the LGPL; each package carries `LICENSE-ffmpeg.txt` and `FFMPEG-SOURCE.txt` with the exact version and source) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Hat tip to [Libation](https://github.com/rmcrackan/Libation) and [OpenAudible](https://openaudible.org/), who broke out first.
 
-The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code is [MIT](LICENSE).
+The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code © 2026 Motti Schleider, under [AGPL-3.0-or-later](LICENSE): use it, change it, share it, and if you share a changed version (even as a web service), share its source too.

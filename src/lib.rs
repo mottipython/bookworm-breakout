@@ -11,8 +11,10 @@ use std::{
     time::Duration,
 };
 
+pub mod audible;
 pub mod platform;
-use platform::{audible, command, tool};
+pub mod report;
+use platform::{command, tool};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -108,6 +110,116 @@ pub struct Chapter {
     pub title: String,
 }
 
+const MAX_CHAPTERS: usize = 5000;
+const MAX_DEPTH: usize = 4;
+
+/// Where the chapter list for `audio` is saved: `<stem>-chapters.json`, as audible-cli names it.
+pub fn chapters_file(audio: &Path) -> PathBuf {
+    let stem = audio.file_stem().unwrap_or_default().to_string_lossy();
+    audio.with_file_name(format!("{stem}-chapters.json"))
+}
+
+/// Real chapter titles and times from Audible's chapter list. Nested chapters become
+/// "Parent: Child". Entries outside the file, empty or overlapping are skipped.
+pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
+    fn walk(list: &Value, prefix: &str, depth: usize, out: &mut Vec<(f64, f64, String)>) {
+        for node in list.as_array().map(Vec::as_slice).unwrap_or_default() {
+            if out.len() >= MAX_CHAPTERS {
+                return;
+            }
+            let title: String = node["title"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(200)
+                .collect();
+            let title = match (prefix.is_empty(), title.is_empty()) {
+                (true, _) => title,
+                (false, true) => prefix.to_owned(),
+                (false, false) => format!("{prefix}: {title}"),
+            };
+            let children = &node["chapters"];
+            if children.as_array().is_some_and(|c| !c.is_empty()) && depth < MAX_DEPTH {
+                walk(children, &title, depth + 1, out);
+            } else {
+                let ms = |key: &str| node[key].as_f64().unwrap_or(-1.0) / 1000.0;
+                out.push((ms("start_offset_ms"), ms("length_ms"), title));
+            }
+        }
+    }
+    let Ok(json) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let list = [
+        &json["content_metadata"]["chapter_info"]["chapters"],
+        &json["chapter_info"]["chapters"],
+        &json["chapters"],
+    ]
+    .into_iter()
+    .find(|v| v.is_array())
+    .unwrap_or(&Value::Null);
+    let mut flat = Vec::new();
+    walk(list, "", 1, &mut flat);
+    let mut chapters: Vec<Chapter> = Vec::new();
+    let mut last_end = 0.0;
+    for (start, length, title) in flat {
+        let end = (start + length).min(seconds);
+        if !(start >= last_end && length > 0.0 && end > start) {
+            continue;
+        }
+        last_end = end;
+        let title = if title.is_empty() {
+            format!("Chapter {}", chapters.len() + 1)
+        } else {
+            title
+        };
+        chapters.push(Chapter { start, end, title });
+    }
+    chapters
+}
+
+/// ffmpeg metadata text that sets the chapters of the output.
+fn ffmetadata(chapters: &[Chapter]) -> String {
+    let escape = |t: &str| {
+        t.chars()
+            .flat_map(|c| match c {
+                '\\' | '=' | ';' | '#' => vec!['\\', c],
+                '\n' | '\r' => vec![' '],
+                _ => vec![c],
+            })
+            .collect::<String>()
+    };
+    let mut text = String::from(";FFMETADATA1\n");
+    for c in chapters {
+        let ms = |s: f64| (s * 1000.0).round() as u64;
+        text += &format!(
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={}\n",
+            ms(c.start),
+            ms(c.end),
+            escape(&c.title)
+        );
+    }
+    text
+}
+
+/// The saved chapter list next to `input`, or one fetched now if signed in. Never an error.
+fn real_chapters(input: &Path, asin: &str, seconds: f64) -> Vec<Chapter> {
+    if let Ok(text) = fs::read_to_string(chapters_file(input)) {
+        let found = parse_chapters(&text, seconds);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    if asin.len() != 10 {
+        return Vec::new();
+    }
+    let reply = audible::Client::load(&audible::auth_file()).and_then(|c| c.chapters(asin));
+    reply
+        .map(|r| parse_chapters(&r.to_string(), seconds))
+        .unwrap_or_default()
+}
+
 /// Runs a command until it ends or `cancelled` says stop. On success, returns stdout then stderr.
 pub fn run_until(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
@@ -170,12 +282,12 @@ pub fn parse_bytes(text: &str) -> Option<String> {
 pub fn activation_bytes() -> Result<String> {
     let text = match env::var("AUDIBLE_ACTIVATION_BYTES") {
         Ok(v) => v,
-        Err(_) => run(command(audible()).arg("activation-bytes"))?,
+        Err(_) => audible::saved_activation_bytes()?,
     };
-    parse_bytes(&text).ok_or_else(|| "no activation bytes; sign in first".into())
+    parse_bytes(&text).ok_or_else(|| report::coded(report::ACTIVATION, "no activation bytes; sign in first"))
 }
 
-/// The key and IV from the `.voucher` file that audible-cli saves beside an `.aaxc`.
+/// The key and IV from the `.voucher` file saved beside an `.aaxc`.
 pub fn parse_voucher(text: &str) -> Option<(String, String)> {
     let json: Value = serde_json::from_str(text).ok()?;
     let licence = &json["content_license"]["license_response"];
@@ -197,7 +309,7 @@ fn unlock(input: &Path, activation: Option<&str>) -> Result<Vec<String>> {
         let (key, iv) = parse_voucher(&text).ok_or("unreadable voucher file")?;
         return Ok(vec!["-audible_key".into(), key, "-audible_iv".into(), iv]);
     }
-    let bytes = activation.ok_or("no activation bytes; sign in first")?;
+    let bytes = activation.ok_or_else(|| report::coded(report::ACTIVATION, "no activation bytes; sign in first"))?;
     Ok(vec!["-activation_bytes".into(), bytes.into()])
 }
 
@@ -266,7 +378,14 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64) -> bool) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
+        .map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::NotFound {
+                report::FFMPEG_MISSING
+            } else {
+                report::CONVERT
+            };
+            report::coded(code, format!("ffmpeg: {e}"))
+        })?;
     // Drained on the side so a chatty ffmpeg cannot stall.
     let stderr = child.stderr.take();
     let errors = thread::spawn(move || {
@@ -293,7 +412,10 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64) -> bool) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(format!("ffmpeg: {}", errors.lines().last().unwrap_or("failed")))
+        Err(report::coded(
+            report::CONVERT,
+            format!("ffmpeg: {}", errors.lines().last().unwrap_or("failed")),
+        ))
     }
 }
 
@@ -499,10 +621,13 @@ pub fn convert(
     if meta.asin.is_empty() {
         meta.asin = asin_of(input).unwrap_or_default();
     }
+    let real = real_chapters(input, &meta.asin, info.seconds);
+    let custom = real.len() > 1;
+    let chapters = if custom { real } else { info.chapters };
     let title = clean(&meta.title);
     let dir = book_dir(out, &options.template, &meta);
     let ext = if options.mp3 { "mp3" } else { "m4b" };
-    let split = options.split && info.chapters.len() > 1;
+    let split = options.split && chapters.len() > 1;
     let target = if split {
         dir.join(format!("chapters-{ext}"))
     } else {
@@ -521,7 +646,7 @@ pub fn convert(
     let done = if split {
         let _ = fs::remove_dir_all(&part);
         fs::create_dir(&part).map_err(|e| e.to_string())?;
-        info.chapters.iter().enumerate().try_for_each(|(i, chapter)| {
+        chapters.iter().enumerate().try_for_each(|(i, chapter)| {
             let number = i + 1;
             let name = format!("{number:03} - {}.{ext}", clean(&chapter.title));
             let mut args = key.clone();
@@ -540,18 +665,28 @@ pub fn convert(
             args.extend(owned(&["-map_chapters", "-1"]));
             args.extend(tags(&meta));
             args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
-            args.extend(["-metadata".into(), format!("track={number}/{}", info.chapters.len())]);
+            args.extend(["-metadata".into(), format!("track={number}/{}", chapters.len())]);
             args.push(part.join(name).to_string_lossy().into_owned());
             ffmpeg(&args, &|s| fraction(chapter.start + s))
         })
     } else {
         let mut args = key.clone();
         args.extend(["-i".into(), source.clone()]);
+        let marks = part.with_extension("ffmeta");
+        if custom {
+            fs::write(&marks, ffmetadata(&chapters)).map_err(|e| e.to_string())?;
+            args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
+        }
         args.extend(owned(&encode(options.mp3, "0:v?")));
+        if custom {
+            args.extend(owned(&["-map_chapters", "1"]));
+        }
         args.extend(tags(&meta));
         args.extend(["-metadata".into(), format!("title={}", meta.title)]);
         args.push(part.to_string_lossy().into_owned());
-        ffmpeg(&args, &fraction)
+        let result = ffmpeg(&args, &fraction);
+        let _ = fs::remove_file(&marks);
+        result
     };
     let done = done.and_then(|()| fs::rename(&part, &target).map_err(|e| e.to_string()));
     if done.is_err() {
@@ -695,6 +830,53 @@ mod tests {
         assert!(!is_book(Path::new("holiday_song.mp3")));
         assert!(is_book(Path::new("B0GGF4QS16_Episode_1.mp3")));
         assert!(text.contains(r#"content="Cats""#) && text.contains(r#"content="2""#));
+    }
+
+    #[test]
+    fn flattens_nested_chapters() {
+        let json = r#"{"content_metadata":{"chapter_info":{"chapters":[
+            {"title":"Opening Credits","start_offset_ms":0,"length_ms":10000},
+            {"title":"Part One","start_offset_ms":10000,"length_ms":50000,"chapters":[
+                {"title":"Chapter 1","start_offset_ms":10000,"length_ms":20000},
+                {"title":"Chapter 2","start_offset_ms":30000,"length_ms":30000}]}]}}}"#;
+        let found = parse_chapters(json, 60.0);
+        let titles: Vec<&str> = found.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Opening Credits", "Part One: Chapter 1", "Part One: Chapter 2"]
+        );
+        assert_eq!((found[2].start, found[2].end), (30.0, 60.0));
+    }
+
+    #[test]
+    fn bad_chapters_are_skipped() {
+        for junk in ["", "{}", "[1,2", r#"{"chapters":"x"}"#, r#"{"chapters":[{"title":5}]}"#] {
+            assert!(parse_chapters(junk, 100.0).is_empty());
+        }
+        let json = r#"{"chapters":[
+            {"title":"A","start_offset_ms":0,"length_ms":40000},
+            {"title":"Overlap","start_offset_ms":30000,"length_ms":10000},
+            {"title":"Negative","start_offset_ms":-5,"length_ms":10},
+            {"title":"","start_offset_ms":40000,"length_ms":500000},
+            {"title":"Past the end","start_offset_ms":900000,"length_ms":1000}]}"#;
+        let found = parse_chapters(json, 100.0);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[1].title.as_str(), found[1].end), ("Chapter 2", 100.0));
+    }
+
+    #[test]
+    fn chapter_metadata_is_escaped() {
+        let chapters = [Chapter {
+            start: 0.0,
+            end: 1.5,
+            title: "A=B;\nC".into(),
+        }];
+        let text = ffmetadata(&chapters);
+        assert!(text.contains("END=1500") && text.contains("title=A\\=B\\; C"));
+        assert_eq!(
+            chapters_file(Path::new("d/B09VJ85G7V_X-AAX_44_128.aaxc")),
+            Path::new("d/B09VJ85G7V_X-AAX_44_128-chapters.json")
+        );
     }
 
     #[test]

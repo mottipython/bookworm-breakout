@@ -10,15 +10,15 @@ mod settings;
 mod spot;
 mod theme;
 
-use bookworm_breakout::{CANCELLED, Meta, Options, Result, activation_for, book_dir, convert, inputs, platform, run};
+use bookworm_breakout::{
+    CANCELLED, Meta, Options, activation_for, audible, book_dir, convert, inputs, platform, report,
+};
 use eframe::egui;
 use library::{Book, Show, Sort};
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -75,8 +75,7 @@ enum Tab {
 pub struct App {
     tab: Tab,
     country: &'static str,
-    login: Option<Child>,
-    url: String,
+    login: Option<audible::Pending>,
     reply: String,
     pub books: Vec<Book>,
     pub filter: String,
@@ -107,15 +106,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 fn signed_in() -> bool {
-    platform::audible_dir().join("config.toml").exists()
-}
-
-fn install() -> Result<()> {
-    run(platform::command(platform::python())
-        .args(["-m", "venv"])
-        .arg(platform::venv()))?;
-    run(platform::command(platform::venv_bin("python")).args(["-m", "pip", "install", "-q", "audible-cli"]))?;
-    Ok(())
+    audible::auth_file().exists()
 }
 
 pub fn convert_all(
@@ -164,26 +155,17 @@ pub fn convert_all(
 }
 
 /// The command that installs whatever is missing on this system.
-fn missing_tools() -> Option<(String, &'static str)> {
-    let mut missing = Vec::new();
-    if platform::find("ffmpeg").is_none() || platform::find("ffprobe").is_none() {
-        missing.push("ffmpeg");
-    }
-    let python: &[&str] = if cfg!(windows) { &["python", "py"] } else { &["python3"] };
-    if python.iter().all(|p| platform::find(p).is_none()) {
-        missing.push("Python");
-    }
-    if missing.is_empty() {
+fn missing_tools() -> Option<&'static str> {
+    if platform::find("ffmpeg").is_some() && platform::find("ffprobe").is_some() {
         return None;
     }
-    let command = if cfg!(windows) {
-        "winget install Gyan.FFmpeg Python.Python.3.13"
+    Some(if cfg!(windows) {
+        "winget install Gyan.FFmpeg"
     } else if cfg!(target_os = "macos") {
-        "brew install ffmpeg python"
+        "brew install ffmpeg"
     } else {
-        "sudo dnf install ffmpeg python3    # or: sudo apt install ffmpeg python3-venv"
-    };
-    Some((missing.join(" and "), command))
+        "sudo dnf install ffmpeg    # or: sudo apt install ffmpeg"
+    })
 }
 
 impl App {
@@ -199,7 +181,6 @@ impl App {
             tab: if signed_in() { Tab::Library } else { Tab::Setup },
             country: "us",
             login: None,
-            url: String::new(),
             reply: String::new(),
             books: Vec::new(),
             filter: String::new(),
@@ -283,53 +264,25 @@ impl App {
         }
     }
 
-    fn start_login(&mut self) -> Result<()> {
-        let mut child = platform::command(platform::venv_bin("python"))
-            .args(["-I", "-X", "utf8", "-c", include_str!("../../login.py"), self.country])
-            .arg(platform::audible_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let mut url = String::new();
-        if let Some(out) = child.stdout.as_mut() {
-            BufReader::new(out).read_line(&mut url).map_err(|e| e.to_string())?;
-        }
-        if !url.starts_with("https://") {
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = e.read_to_string(&mut err);
-            }
-            return Err(err.lines().last().unwrap_or("sign-in failed to start").into());
-        }
-        self.url = url.trim().into();
-        self.login = Some(child);
-        Ok(())
-    }
-
     fn finish_login(&mut self, ctx: &egui::Context) {
-        let Some(mut child) = self.login.take() else {
+        let Some(pending) = self.login.take() else {
             return;
         };
         let reply = std::mem::take(&mut self.reply);
         self.job(ctx, move |send| {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = writeln!(stdin, "{}", reply.trim());
-            }
-            match child.wait_with_output() {
-                Ok(o) if o.status.success() => send.log("Signed in."),
-                // The traceback can quote the pasted address, so it is not shown.
-                Ok(_) => send.log("Sign-in failed. Start again and paste the whole address."),
-                Err(e) => send.log(e.to_string()),
+            let signed =
+                audible::finish_sign_in(&pending, reply.trim()).and_then(|auth| auth.save(&audible::auth_file()));
+            match signed.and_then(|()| audible::saved_activation_bytes()) {
+                Ok(_) => send.log("Signed in. Go raid your shelf."),
+                Err(e) => send.log(e),
             }
         });
     }
 
     fn setup(&mut self, ui: &mut egui::Ui) {
-        if let Some((what, command)) = missing_tools() {
+        if let Some(command) = missing_tools() {
             card(ui, PINK, |ui| {
-                ui.heading(format!("First, you're missing {what}"));
+                ui.heading("First, you're missing ffmpeg");
                 ui.colored_label(MUTED, "Run this in a terminal, then reopen the app:");
                 ui.monospace(command);
                 if ui.button("Copy command").clicked() {
@@ -337,28 +290,14 @@ impl App {
                 }
             });
         }
-        let installed = platform::venv_bin("audible").exists();
-        card(ui, TEAL, |ui| {
-            step(ui, 1, "Hire an accomplice", installed);
-            ui.colored_label(
-                MUTED,
-                "Installs audible-cli in its own private folder. It does the fetching.",
-            );
-            if !installed && primary(ui, "Install it") {
-                self.job(ui.ctx(), |send| {
-                    send.log("Installing audible-cli...");
-                    send.log(install().map_or_else(|e| e, |()| "Installed.".into()));
-                });
-            }
-        });
         card(ui, ORANGE, |ui| {
-            step(ui, 2, "Show your library card", signed_in());
+            step(ui, 1, "Show your library card", signed_in());
             if signed_in() {
                 ui.colored_label(MUTED, "Signed in to Audible. Go raid your shelf.");
                 self.switch_account(ui);
                 return;
             }
-            ui.add_enabled_ui(installed, |ui| self.sign_in(ui));
+            self.sign_in(ui);
         });
         card(ui, PINK, |ui| self.audiobookshelf(ui));
         card(ui, TEAL, |ui| self.watcher(ui));
@@ -369,7 +308,7 @@ impl App {
     }
 
     fn watcher(&mut self, ui: &mut egui::Ui) {
-        step(ui, 4, "Keep watch (optional)", self.saved.tray);
+        step(ui, 3, "Keep watch (optional)", self.saved.tray);
         let place = if cfg!(target_os = "linux") {
             "from the tray"
         } else {
@@ -410,7 +349,7 @@ impl App {
     }
 
     fn audiobookshelf(&mut self, ui: &mut egui::Ui) {
-        step(ui, 3, "Ring Audiobookshelf (optional)", self.shelf().ready());
+        step(ui, 2, "Ring Audiobookshelf (optional)", self.shelf().ready());
         ui.colored_label(
             MUTED,
             "Got an Audiobookshelf server? It'll rescan the moment a book breaks out.",
@@ -509,12 +448,11 @@ impl App {
                     }
                 });
             if primary(ui, "Sign me in") {
-                if let Some(mut old) = self.login.take() {
-                    let _ = old.kill();
-                    let _ = old.wait();
-                }
-                match self.start_login() {
-                    Ok(()) => platform::open_url(&self.url),
+                match audible::start_sign_in(self.country) {
+                    Ok(pending) => {
+                        platform::open_url(&pending.url);
+                        self.login = Some(pending);
+                    }
                     Err(e) => self.log.push(e),
                 }
             }
@@ -533,8 +471,10 @@ impl App {
             if primary(ui, "Done, let me in") && !self.reply.is_empty() {
                 self.finish_login(ui.ctx());
             }
-            if ui.button("Copy sign-in link").clicked() {
-                ui.ctx().copy_text(self.url.clone());
+            if ui.button("Copy sign-in link").clicked()
+                && let Some(pending) = &self.login
+            {
+                ui.ctx().copy_text(pending.url.clone());
             }
         });
     }
@@ -641,8 +581,21 @@ impl App {
                 if self.log.is_empty() {
                     ui.colored_label(MUTED, "The bookworm is napping. zzz");
                 }
-                for line in &self.log {
-                    ui.label(egui::RichText::new(line).small().color(MUTED));
+                let last_coded = self.log.iter().rposition(|l| report::code_of(l).is_some());
+                for (i, line) in self.log.iter().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(line).small().color(MUTED));
+                        if last_coded == Some(i)
+                            && ui
+                                .small_button(egui::RichText::new("Tattle to the devs").color(ORANGE))
+                                .on_hover_text(
+                                    "Opens a pre-filled GitHub issue: error code, app version, OS. Nothing personal.",
+                                )
+                                .clicked()
+                        {
+                            platform::open_url(&report::issue_url(line));
+                        }
+                    });
                 }
             });
     }
@@ -692,7 +645,23 @@ fn main() -> eframe::Result {
         background::run();
         return Ok(());
     }
+    // OpenGL first; machines without a usable driver (VMs, old GPUs) fall back to wgpu (DX12/WARP, Vulkan, Metal).
+    let result = run(eframe::Renderer::Glow).or_else(|_| run(eframe::Renderer::Wgpu));
+    if let Err(e) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Bookworm Breakout")
+            .set_description(format!(
+                "The window could not open: no working graphics driver was found.\n\n{e}\n\nThe command-line tool bookworm-breakout still works."
+            ))
+            .show();
+    }
+    result
+}
+
+fn run(renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
+        renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("Bookworm Breakout")
             .with_inner_size([820.0, 700.0])

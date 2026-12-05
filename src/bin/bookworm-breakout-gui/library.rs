@@ -1,6 +1,6 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
-use bookworm_breakout::{Meta, Result, book_dir, clean, is_book, platform, run, run_until, strip_html};
+use bookworm_breakout::{Meta, Result, audible, book_dir, clean, is_book, platform, strip_html};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
@@ -91,7 +91,7 @@ impl Book {
                 series: text("series_title"),
                 sequence: text("series_sequence"),
                 year: text("release_date").chars().take(4).collect(),
-                description: text("extended_product_description"),
+                description: strip_html(&text("extended_product_description")),
                 asin: text("asin"),
             },
             minutes: v["runtime_length_min"].as_u64().unwrap_or(0),
@@ -230,7 +230,7 @@ pub fn grab_books(
     let mut files = Vec::new();
     for (i, (asin, title)) in picked.iter().enumerate() {
         send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
-        match download(asin, &dir.display().to_string(), &|| send.cancelled()) {
+        match download(send, asin, dir) {
             Ok(new) => files.extend(new),
             Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
             Err(e) => send.log(format!("fail  {title}: {e}")),
@@ -267,74 +267,19 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
 }
 
 pub fn fetch_list() -> Result<Vec<Book>> {
-    let file = platform::venv().join("library.json");
-    let _ = fs::create_dir_all(platform::venv());
-    run(platform::command(platform::audible())
-        .args(["library", "export", "--resolve-podcasts", "-f", "json", "-o"])
-        .arg(&file))?;
-    let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(&file);
-    // Kept so the player can tell which Audible book a freed file is.
+    let client = audible::Client::load(&audible::auth_file())?;
+    let items = client.library()?;
+    // Kept so the player can tell which Audible book a freed file is, and downloads know the parts.
     let _ = cache_file().parent().map(fs::create_dir_all);
-    let _ = fs::write(cache_file(), &text);
-    let items: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let _ = fs::write(cache_file(), serde_json::to_string(&items).unwrap_or_default());
     let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
-    // The wishlist is an extra too.
-    books.extend(fetch_wishlist().unwrap_or_default());
-    // Blurbs are a nice extra: a failure here only leaves them out.
-    let blurbs = fetch_blurbs().unwrap_or_default();
-    for book in &mut books {
-        if let Some(text) = blurbs.get(&book.asin) {
-            book.meta.description.clone_from(text);
-        }
-    }
+    // The wishlist is an extra: a failure here only leaves it out.
+    let wished = client.wishlist().unwrap_or_default();
+    books.extend(wished.iter().map(|item| Book {
+        wished: true,
+        ..Book::from_json(item)
+    }));
     Ok(books)
-}
-
-fn fetch_wishlist() -> Result<Vec<Book>> {
-    let file = platform::venv().join("wishlist.json");
-    run(platform::command(platform::audible())
-        .args(["wishlist", "export", "-f", "json", "-o"])
-        .arg(&file))?;
-    let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(&file);
-    let items: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(items
-        .iter()
-        .map(|item| Book {
-            wished: true,
-            ..Book::from_json(item)
-        })
-        .collect())
-}
-
-/// Publisher summaries by ASIN, which the library export leaves out.
-fn fetch_blurbs() -> Result<HashMap<String, String>> {
-    let mut blurbs = HashMap::new();
-    for page in 1..=50 {
-        let text = run(platform::command(platform::audible()).args([
-            "api",
-            "1.0/library",
-            "-p",
-            "response_groups=product_desc,product_extended_attrs",
-            "-p",
-            "num_results=1000",
-            "-p",
-            &format!("page={page}"),
-        ]))?;
-        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        let items = json["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-        for item in items {
-            let (asin, html) = (item["asin"].as_str(), item["publisher_summary"].as_str());
-            if let (Some(asin), Some(html)) = (asin, html) {
-                blurbs.insert(asin.to_owned(), strip_html(html));
-            }
-        }
-        if items.len() < 1000 {
-            break;
-        }
-    }
-    Ok(blurbs)
 }
 
 /// A thumbnail, from the cache if possible.
@@ -364,62 +309,20 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
     });
 }
 
-/// Downloads one book and returns the files that arrived.
-/// Downloads a book. For a book Audible sells in parts, audible-cli fetches every part,
-/// each named after its own ASIN.
-fn download(asin: &str, dir: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<PathBuf>> {
-    fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
-    let log = run_until(
-        platform::command(platform::audible())
-            .args(["download", "--aax-fallback", "--pdf", "-y", "--no-progress"])
-            .args(["-f", "asin_ascii", "-a", asin, "-o"])
-            .arg(dir),
-        cancelled,
-    )
-    .map_err(explain)?;
-    let mut prefixes = parts_of(asin);
-    prefixes.push(asin.to_owned());
-    let prefixes: Vec<String> = prefixes.into_iter().map(|a| format!("{a}_")).collect();
-    let mut files: Vec<_> = downloaded_files(Path::new(dir))
-        .into_iter()
-        .filter(|name| prefixes.iter().any(|p| name.starts_with(p)))
-        .map(|name| Path::new(dir).join(name))
-        .collect();
-    files.sort();
+/// Downloads a book, every part of one Audible sells in parts, and its PDF.
+fn download(send: &Send, asin: &str, dir: &Path) -> Result<Vec<PathBuf>> {
+    let client = audible::Client::load(&audible::auth_file())?;
+    let item = client.item(asin)?;
+    let files = client.download(&item, dir, &|done| {
+        send.send(Msg::Progress(done));
+        !send.cancelled()
+    });
+    send.send(Msg::Progress(1.0));
+    let files = files?;
     if files.is_empty() {
-        let reason = log.lines().find(|l| l.contains("No Library Record Found"));
-        return Err(explain(
-            reason.or(log.lines().last()).unwrap_or("nothing was downloaded").into(),
-        ));
+        return Err("nothing was downloaded".into());
     }
     Ok(files)
-}
-
-/// The ASINs of a multi-part book's parts; empty for an ordinary book.
-fn parts_of(asin: &str) -> Vec<String> {
-    let path = format!("1.0/library/{asin}");
-    let Ok(text) =
-        run(platform::command(platform::audible()).args(["api", &path, "-p", "response_groups=relationships"]))
-    else {
-        return Vec::new();
-    };
-    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    json["item"]["relationships"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r["relationship_type"] == "component" && r["relationship_to_product"] == "child")
-        .filter_map(|r| r["asin"].as_str().map(String::from))
-        .collect()
-}
-
-/// Turns audible-cli's complaints into something a person can act on.
-fn explain(error: String) -> String {
-    if error.contains("No Library Record Found") {
-        "Audible won't hand this one over: it was borrowed, returned, or left Plus.".into()
-    } else {
-        error
-    }
 }
 
 impl App {
