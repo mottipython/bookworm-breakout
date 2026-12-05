@@ -463,6 +463,151 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Downloads a book, or every part of one Audible sells in parts, plus its companion PDF.
+    /// `progress` gets 0 to 1 and returns false to stop. Files already in `dir` are kept, not fetched again.
+    pub fn download(
+        &self,
+        asin: &str,
+        title: &str,
+        parts: &[String],
+        has_pdf: bool,
+        dir: &Path,
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Vec<PathBuf>> {
+        check_asin(asin)?;
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let ids: Vec<&str> = if parts.is_empty() {
+            vec![asin]
+        } else {
+            parts.iter().map(String::as_str).collect()
+        };
+        let count = ids.len() as f32;
+        let mut files = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            check_asin(id)?;
+            if let Some(found) = already_there(dir, id) {
+                files.push(found);
+                continue;
+            }
+            let name = if ids.len() > 1 {
+                format!("{title} Part {}", i + 1)
+            } else {
+                title.to_owned()
+            };
+            let license = self.license(id)?;
+            let path = dir.join(format!(
+                "{id}_{}-{}.aaxc",
+                file_title(&name),
+                file_title(&license.codec)
+            ));
+            let voucher =
+                json!({"content_license": {"asin": id, "license_response": {"key": license.key, "iv": license.iv}}});
+            write_private(&path.with_extension("voucher"), voucher.to_string().as_bytes())?;
+            let (stream, length) = self.open(&license.url)?;
+            let base = i as f32;
+            save_stream(stream, length, &path, &|done| progress((base + done) / count))?;
+            files.push(path);
+        }
+        if has_pdf {
+            let pdf = dir.join(format!("{asin}_{}.pdf", file_title(title)));
+            if !pdf.exists()
+                && let Ok((stream, length)) = self.open(&self.pdf_url(asin))
+            {
+                save_stream(stream, length, &pdf, &|_| progress(1.0))?;
+            }
+        }
+        Ok(files)
+    }
+}
+
+/// A book file audible-cli or this app already downloaded for that ASIN.
+fn already_there(dir: &Path, asin: &str) -> Option<PathBuf> {
+    let prefix = format!("{asin}_");
+    fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let ext = p.extension().unwrap_or_default().to_ascii_lowercase();
+        name.starts_with(&prefix) && (ext == "aax" || ext == "aaxc")
+    })
+}
+
+/// A title reduced to letters, digits and underscores, for file names.
+fn file_title(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() || c == '.' {
+            out.push(c);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').chars().take(80).collect()
+}
+
+fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(data).map_err(|e| e.to_string())
+}
+
+/// Copies a download into `path` through a `.part` file, so a stopped download leaves nothing behind.
+fn save_stream(
+    mut from: Box<dyn Read + Send>,
+    length: Option<u64>,
+    path: &Path,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<()> {
+    let part = path.with_extension("part");
+    let result = (|| {
+        let mut file = fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let mut buf = vec![0; 1 << 16];
+        let (mut done, mut last) = (0u64, std::time::Instant::now());
+        loop {
+            let n = from.read(&mut buf).map_err(|e| format!("download broke off: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            done += n as u64;
+            if last.elapsed() > Duration::from_millis(250) {
+                last = std::time::Instant::now();
+                let fraction = length.map_or(0.0, |l| done as f32 / l.max(1) as f32);
+                if !progress(fraction) {
+                    return Err(crate::CANCELLED.to_owned());
+                }
+            }
+        }
+        if length.is_some_and(|l| l != done) {
+            return Err("download ended early".into());
+        }
+        file.sync_all().map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(()) => fs::rename(&part, path).map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+/// Activation bytes for `.aax` files: from the sign-in file, or fetched once and saved there.
+pub fn saved_activation_bytes() -> Result<String> {
+    let path = auth_file();
+    let client = Client::load(&path).map_err(|_| "not signed in to Audible yet")?;
+    if let Some(bytes) = client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
+        return Ok(bytes);
+    }
+    let bytes = client.activation_bytes()?;
+    let mut auth = client.auth;
+    auth.activation_bytes = Some(bytes.clone());
+    auth.save(&path)?;
+    Ok(bytes)
+}
+
 fn split_url(url: &str) -> Result<(String, String)> {
     let rest = url.strip_prefix("https://").ok_or("only https downloads are allowed")?;
     let slash = rest.find('/').unwrap_or(rest.len());
@@ -551,13 +696,22 @@ pub fn flatten(item: &Value) -> Value {
             .unwrap_or_default()
     };
     let series = &item["series"][0];
-    let parts: Vec<Value> = item["relationships"]
+    let mut parts: Vec<(u64, &str)> = item["relationships"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|r| r["relationship_type"] == "component" && r["relationship_to_product"] == "child")
-        .filter_map(|r| r["asin"].as_str().map(|a| json!(a)))
+        .filter_map(|r| {
+            let order = r["sort"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .or(r["sort"].as_u64())
+                .unwrap_or(0);
+            Some((order, r["asin"].as_str()?))
+        })
         .collect();
+    parts.sort_unstable();
+    let parts: Vec<&str> = parts.into_iter().map(|(_, asin)| asin).collect();
     json!({
         "asin": item["asin"],
         "title": item["title"],

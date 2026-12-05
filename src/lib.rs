@@ -13,7 +13,7 @@ use std::{
 
 pub mod audible;
 pub mod platform;
-use platform::{audible, command, tool};
+use platform::{command, tool};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -171,12 +171,12 @@ pub fn parse_bytes(text: &str) -> Option<String> {
 pub fn activation_bytes() -> Result<String> {
     let text = match env::var("AUDIBLE_ACTIVATION_BYTES") {
         Ok(v) => v,
-        Err(_) => run(command(audible()).arg("activation-bytes"))?,
+        Err(_) => audible::saved_activation_bytes()?,
     };
     parse_bytes(&text).ok_or_else(|| "no activation bytes; sign in first".into())
 }
 
-/// The key and IV from the `.voucher` file that audible-cli saves beside an `.aaxc`.
+/// The key and IV from the `.voucher` file saved beside an `.aaxc`.
 pub fn parse_voucher(text: &str) -> Option<(String, String)> {
     let json: Value = serde_json::from_str(text).ok()?;
     let licence = &json["content_license"]["license_response"];
