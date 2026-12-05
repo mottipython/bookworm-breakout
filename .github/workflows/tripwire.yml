@@ -21,7 +21,8 @@ jobs:
       - name: Compare upstream files with the stored hashes
         run: |
           changed=$(.github/tripwire.sh check)
-          echo "$changed" >changed.txt
+          # printf, not echo: an empty result must leave an empty file, or a blank issue opens.
+          printf '%s' "$changed" | sed '/^$/d' >changed.txt
           if [ -z "$changed" ]; then echo "Upstream unchanged."; fi
       - name: Open or update the upstream-changed issue
         run: |

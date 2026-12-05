@@ -69,15 +69,6 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 - [x] Drag-to-Applications DMG per arch (`packaging/macos/dmg.sh`), branded background, zip kept.
 
-## Needs the owner
-
-- A dedicated Audible account with one free title, signed in once, for the canary secret:
-  1. Sign in once with the test account into an isolated home, so your own sign-in is untouched:
-     `HOME=$(mktemp -d) bookworm-breakout-gui` (or audible-cli's `audible quickstart` with the same `HOME`). The file lands in `$HOME/.audible/audible.json`.
-  2. `gh secret set AUDIBLE_CANARY_AUTH < path/to/audible.json`
-  3. Optional: `gh variable set CANARY_ASIN --body <asin>` (default is the first library item).
-  4. Run it once: `gh workflow run canary.yml` (it only runs from `master`). Delete the local copy of the file afterwards.
-
 ## 6. More features (branch `more-features`, 2026-12-05)
 
 - [x] Sign-in sealed with a key in the system keyring (AES-256-GCM, plain fallback without a keyring).
@@ -90,4 +81,15 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [x] Grabbed/freed status and player spots tracked by ASIN, not by files.
 - [x] Linux ARM (aarch64) builds: RPM, DEB and AppImage on `ubuntu-22.04-arm`, BtbN linuxarm64 ffmpeg.
 - [-] Dolby Atmos: dropped. No title in the owner's library has it, and Audible ships it under Widevine, which needs device keys the app doesn't have.
-- Owner: code signing (Apple Developer Program, a Windows certificate) not bought for now; PDF, AAX-only and podcast titles to try when the library has them.
+
+## Needs the owner
+
+- A dedicated Audible account with one free title, signed in once, for the canary secret:
+  1. Sign in once with the test account into an isolated home, so your own sign-in is untouched:
+     `HOME=$(mktemp -d) bookworm-breakout-gui` (or audible-cli's `audible quickstart` with the same `HOME`). The file lands in `$HOME/.audible/audible.json`.
+  2. `gh secret set AUDIBLE_CANARY_AUTH < path/to/audible.json`
+  3. Optional: `gh variable set CANARY_ASIN --body <asin>` (default is the first library item).
+  4. Run it once: `gh workflow run canary.yml` (it only runs from `master`). Delete the local copy of the file afterwards.
+- Try the 0.9.0 window features by hand: the pencil editor, Add another account, the quality switch, Glue books together, Export bookmarks.
+- Code signing (Apple Developer Program, a Windows certificate): not bought for now.
+- PDF, AAX-only and podcast titles: try when the library has them.
