@@ -54,7 +54,10 @@ impl Show {
     ];
 
     fn wants(self, book: &Book) -> bool {
-        if book.wished != (self == Show::Wishlist) || book.mark.hidden != (self == Show::Hidden) {
+        if self == Show::Hidden || book.mark.hidden {
+            return self == Show::Hidden && book.mark.hidden;
+        }
+        if book.wished != (self == Show::Wishlist) {
             return false;
         }
         match self {
