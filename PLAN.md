@@ -61,6 +61,10 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [ ] Upstream tripwire: daily check of mkb79/audible's `login.py`, `register.py`, `_device.py`; opens an issue when they change.
 - [ ] In-app error codes and a "Report this" button that opens a prefilled GitHub issue (no personal data).
 
+## 5. macOS DMG
+
+- [x] Drag-to-Applications DMG per arch (`packaging/macos/dmg.sh`), branded background, zip kept.
+
 ## Needs the owner
 
 - A dedicated Audible account with one free title, signed in once, for the canary secret.

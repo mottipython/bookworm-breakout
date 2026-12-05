@@ -72,8 +72,10 @@ Prefer portable? Unzip `bookworm-breakout-windows-x86_64.zip` anywhere and run `
 
 ### 🍎 macOS
 
-1. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
-2. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
+1. Download the DMG for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
+2. Open it and drag **Bookworm Breakout** onto Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
+
+Prefer a zip? `bookworm-breakout-macos-<arch>.zip` holds the same app.
 
 > **Fresh paint:** Linux is where this gets used. The Windows and macOS builds compile and pass tests in CI but have not been hand-tested yet. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
 
