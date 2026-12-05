@@ -27,6 +27,7 @@ configure=(
     --disable-autodetect --disable-doc --disable-ffplay --enable-zlib --enable-libmp3lame
     --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib"
 )
+[ "$arch" = x86_64 ] && configure+=(--disable-x86asm)
 (
     cd "ffmpeg-$ffmpeg_version"
     ./configure "${configure[@]}"
