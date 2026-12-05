@@ -14,4 +14,5 @@
 - Multi-part books: Audible refuses part ASINs now and licenses the whole book through the parent ASIN, so only the parent is downloaded. Podcasts: shows (`Periodical`/`PodcastParent` with children) are swapped for their episodes via `1.0/library?parent_asin=`. The wishlist pages from 0, 50 a page; the library from 1, 1000 a page.
 - Freed detection: ledger, the template folder, ASINs in any `metadata.opf` under the output, or "Title Part N" folders.
 - Not yet tried: PDF companions (no PDFs in the owner's library); window sign-in on a fresh account; Windows and macOS by hand; the player by ear; auto-grab on launch.
+- `packaging/windows/`: Inno Setup script (per-user, `/DAppVersion` and `/DStageDir`, installs everything in the staging folder); wizard art in `art/` comes from `art.sh` (ImageMagick + Inkscape). Release workflow stages `dist/stage`, zips it, then runs ISCC. Manual `workflow_dispatch` builds artifacts only.
 - Linux build needs `alsa-lib-devel` (Fedora) or `libasound2-dev` (Debian).
