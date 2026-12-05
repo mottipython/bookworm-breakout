@@ -30,8 +30,9 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 - 📚 **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*, plus your **wishlist** (🛒 opens the book on Audible).
 - 📤 **Exports your library** as a spreadsheet (CSV) or a cheeky web page with covers.
+- 🔖 **Exports your bookmarks and clips** from the Audible app, notes included, as a spreadsheet.
 - 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
-- ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
+- ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over, in best sound (128 kbps) or pocket size (32 kbps, a quarter of the space).
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
 - 🔖 **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
 - ✂️ **Chops them by chapter** if your player likes small bites.

@@ -220,6 +220,7 @@ pub fn grab_books(
     send: &Send,
     picked: &[(String, String)],
     dir: &Path,
+    small: bool,
     convert: Option<(
         &Path,
         &bookworm_breakout::Options,
@@ -230,7 +231,7 @@ pub fn grab_books(
     let mut files = Vec::new();
     for (i, (asin, title)) in picked.iter().enumerate() {
         send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
-        match download(send, asin, dir) {
+        match download(send, asin, dir, small) {
             Ok(new) => files.extend(new),
             Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
             Err(e) => send.log(format!("fail  {title}: {e}")),
@@ -310,8 +311,12 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
 }
 
 /// Downloads a book, every part of one Audible sells in parts, and its PDF.
-fn download(send: &Send, asin: &str, dir: &Path) -> Result<Vec<PathBuf>> {
-    let client = audible::Client::stored()?;
+/// `small` asks for Audible's Normal quality: about a quarter of the size.
+fn download(send: &Send, asin: &str, dir: &Path, small: bool) -> Result<Vec<PathBuf>> {
+    let mut client = audible::Client::stored()?;
+    if small {
+        client.quality = "Normal";
+    }
     let item = client.item(asin)?;
     let files = client.download(&item, dir, &|done| {
         send.send(Msg::Progress(done));
@@ -410,9 +415,10 @@ impl App {
         let (dir, out, options) = (self.source.clone(), self.output.clone(), self.options.clone());
         let metas = metas(&self.books);
         let shelf = self.shelf();
+        let small = self.saved.small_downloads;
         self.job(ctx, move |send| {
             let out = then_convert.then_some((Path::new(&out), &options, &metas, &shelf));
-            grab_books(send, &picked, Path::new(&dir), out);
+            grab_books(send, &picked, Path::new(&dir), small, out);
         });
     }
 

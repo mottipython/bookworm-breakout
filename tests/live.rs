@@ -202,3 +202,16 @@ fn annotations_shape() {
     }
     println!("titles with annotations: {titles}; by kind: {kinds:?}");
 }
+
+/// Asks for one title at both qualities and prints codec and size only.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn quality_choice() {
+    let mut client = Client::stored().expect("signed in");
+    let asin = std::env::var("LIVE_ASIN").unwrap_or_else(|_| "B09VJ85G7V".into());
+    for quality in ["High", "Normal"] {
+        client.quality = quality;
+        let l = client.license(&asin).expect("licence");
+        println!("{quality}: codec {}, {:?} bytes", l.codec, l.size);
+    }
+}

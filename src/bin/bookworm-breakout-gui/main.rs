@@ -526,6 +526,16 @@ impl App {
             });
             ui.checkbox(&mut self.options.split, "Chop into one file per chapter");
             ui.horizontal(|ui| {
+                ui.label("Download");
+                let before = self.saved.small_downloads;
+                ui.selectable_value(&mut self.saved.small_downloads, false, "Best sound (128 kbps)");
+                ui.selectable_value(&mut self.saved.small_downloads, true, "Pocket size (32 kbps, a quarter the space)")
+                    .on_hover_text("Audible's Normal quality. Fine for speech, not for music. Books already downloaded stay as they are.");
+                if before != self.saved.small_downloads {
+                    self.saved.save();
+                }
+            });
+            ui.horizontal(|ui| {
                 ui.label("Folders");
                 let field = egui::TextEdit::singleline(&mut self.options.template).margin(8);
                 ui.add(field.desired_width(f32::INFINITY));

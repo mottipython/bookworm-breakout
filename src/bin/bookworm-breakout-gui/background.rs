@@ -109,7 +109,7 @@ fn round(send: &Send, s: &settings::Settings) -> String {
     };
     let metas = library::metas(&books);
     let convert = (Path::new(&s.output), &options, &metas, &s.shelf());
-    library::grab_books(send, &picked, Path::new(&s.source), Some(convert));
+    library::grab_books(send, &picked, Path::new(&s.source), s.small_downloads, Some(convert));
     let summary = format!("{new} new book(s) broke out.");
     notify(&summary);
     summary

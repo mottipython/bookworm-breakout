@@ -23,6 +23,8 @@ pub struct Settings {
     pub tray_hours: u32,
     /// Ask GitHub at start whether a newer release is out.
     pub check_updates: bool,
+    /// Download Audible's Normal quality (32 kbps) instead of High (128 kbps).
+    pub small_downloads: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             tray: false,
             tray_hours: 6,
             check_updates: true,
+            small_downloads: false,
         }
     }
 }

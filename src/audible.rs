@@ -232,6 +232,8 @@ pub struct Client {
     key: signature::RsaKeyPair,
     domain: &'static str,
     agent: ureq::Agent,
+    /// `High` (the default) or `Normal`, Audible's smaller download.
+    pub quality: &'static str,
 }
 
 impl Client {
@@ -249,6 +251,7 @@ impl Client {
             key,
             domain,
             agent,
+            quality: "High",
         })
     }
 
@@ -464,7 +467,7 @@ impl Client {
         check_asin(asin)?;
         let body = json!({
             "supported_drm_types": ["Mpeg", "Adrm"],
-            "quality": "High",
+            "quality": self.quality,
             "consumption_type": "Download",
             "response_groups": "last_position_heard,pdf_url,content_reference",
         });
@@ -507,6 +510,7 @@ impl Client {
             voucher,
         )?;
         Ok(License {
+            size: meta["content_reference"]["content_size_in_bytes"].as_u64(),
             url: url.into(),
             codec: meta["content_reference"]["content_format"]
                 .as_str()
@@ -789,6 +793,8 @@ pub struct License {
     pub codec: String,
     pub key: String,
     pub iv: String,
+    /// What Audible says the download weighs, when it says.
+    pub size: Option<u64>,
 }
 
 pub fn check_asin(asin: &str) -> Result<()> {
