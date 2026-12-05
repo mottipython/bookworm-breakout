@@ -24,4 +24,5 @@ Only the latest release receives fixes.
 - Listening positions are read from and written to Audible only while "Share my spot with Audible" is ticked.
 - Publisher blurbs and the wishlist come from Audible's API; blurbs are reduced to plain text before use.
 - "Switch account" renames the old sign-in folder; it never deletes it.
+- Release packages bundle ffmpeg and ffprobe. Linux and Windows use a pinned BtbN LGPL build whose SHA-256 is checked in `packaging/fetch-ffmpeg.sh`; macOS builds ffmpeg and LAME from checksum-pinned source tarballs in CI (`packaging/macos/build-ffmpeg.sh`). The app looks next to itself before PATH, so a replaced bundled binary runs with the app's rights.
 - The activation bytes are passed to `ffmpeg` as an argument, so other local users could see them in the process list.

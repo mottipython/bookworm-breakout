@@ -1,5 +1,10 @@
 //! The places where Linux, macOS and Windows differ.
-use std::{env, ffi::OsStr, path::PathBuf, process::Command};
+use std::{
+    env,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub fn home() -> PathBuf {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -15,12 +20,26 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// Finds a program on PATH, plus the Homebrew folders that macOS apps do not inherit.
+/// Folders that hold the ffmpeg shipped with the app, given the running executable.
+fn bundled_dirs(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else { return vec![] };
+    vec![
+        dir.to_path_buf(),
+        dir.join("../lib/bookworm-breakout"),
+        dir.join("../Resources"),
+    ]
+}
+
+/// Finds a program: first the copy shipped with the app, then PATH and the Homebrew
+/// folders that macOS apps do not inherit.
 pub fn find(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+    let exe = env::current_exe().ok().and_then(|e| e.canonicalize().ok());
     let path = env::var_os("PATH").unwrap_or_default();
     let extra = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
-    env::split_paths(&path)
+    exe.iter()
+        .flat_map(|e| bundled_dirs(e))
+        .chain(env::split_paths(&path))
         .chain(extra)
         .map(|dir| dir.join(&file))
         .find(|p| p.is_file())
@@ -64,4 +83,29 @@ pub fn open_folder(path: &std::path::Path) {
         "xdg-open"
     };
     let _ = command(program).arg(path).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_dirs_cover_every_package_layout() {
+        let dirs = bundled_dirs(Path::new("/usr/bin/bookworm-breakout"));
+        assert_eq!(dirs[0], Path::new("/usr/bin"));
+        assert!(dirs.contains(&PathBuf::from("/usr/bin/../lib/bookworm-breakout")));
+        assert!(dirs.contains(&PathBuf::from("/usr/bin/../Resources")));
+    }
+
+    #[test]
+    fn finds_a_tool_next_to_the_executable() {
+        let exe = env::current_exe().unwrap();
+        let name = "bb-bundled-test-tool";
+        let file = exe.parent().unwrap().join(format!("{name}{}", env::consts::EXE_SUFFIX));
+        std::fs::write(&file, "").unwrap();
+        let found = find(name).map(|p| p.canonicalize().unwrap());
+        let expected = file.canonicalize().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(found, Some(expected));
+    }
 }

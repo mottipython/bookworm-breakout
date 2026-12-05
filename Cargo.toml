@@ -26,12 +26,16 @@ lto = true
 strip = true
 
 [package.metadata.deb]
-depends = "$auto, ffmpeg, xdg-utils"
+depends = "$auto, xdg-utils"
 assets = [
   ["target/release/bookworm-breakout", "usr/bin/bookworm-breakout", "755"],
   ["target/release/bookworm-breakout-gui", "usr/bin/bookworm-breakout-gui", "755"],
   ["assets/bookworm-breakout.desktop", "usr/share/applications/bookworm-breakout.desktop", "644"],
   ["assets/bookworm-breakout.svg", "usr/share/icons/hicolor/scalable/apps/bookworm-breakout.svg", "644"],
+  ["target/ffmpeg/ffmpeg", "usr/lib/bookworm-breakout/ffmpeg", "755"],
+  ["target/ffmpeg/ffprobe", "usr/lib/bookworm-breakout/ffprobe", "755"],
+  ["target/ffmpeg/LICENSE-ffmpeg.txt", "usr/share/doc/bookworm-breakout/LICENSE-ffmpeg.txt", "644"],
+  ["target/ffmpeg/FFMPEG-SOURCE.txt", "usr/share/doc/bookworm-breakout/FFMPEG-SOURCE.txt", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -40,10 +44,13 @@ assets = [
   { source = "target/release/bookworm-breakout-gui", dest = "/usr/bin/bookworm-breakout-gui", mode = "755" },
   { source = "assets/bookworm-breakout.desktop", dest = "/usr/share/applications/bookworm-breakout.desktop", mode = "644" },
   { source = "assets/bookworm-breakout.svg", dest = "/usr/share/icons/hicolor/scalable/apps/bookworm-breakout.svg", mode = "644" },
+  { source = "target/ffmpeg/ffmpeg", dest = "/usr/lib/bookworm-breakout/ffmpeg", mode = "755" },
+  { source = "target/ffmpeg/ffprobe", dest = "/usr/lib/bookworm-breakout/ffprobe", mode = "755" },
+  { source = "target/ffmpeg/LICENSE-ffmpeg.txt", dest = "/usr/share/doc/bookworm-breakout/LICENSE-ffmpeg.txt", mode = "644" },
+  { source = "target/ffmpeg/FFMPEG-SOURCE.txt", dest = "/usr/share/doc/bookworm-breakout/FFMPEG-SOURCE.txt", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]
-"/usr/bin/ffmpeg" = "*"
 xdg-utils = "*"
 
 [build-dependencies]

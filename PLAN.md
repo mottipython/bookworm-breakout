@@ -45,10 +45,10 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 ## 3. ffmpeg in every package
 
-- [ ] Linux and Windows: BtbN LGPL builds, fetched and checksum-pinned in the release workflow.
-- [ ] macOS: LGPL build compiled in CI (arm64 and x86_64), cached.
-- [ ] Ship as `ffmpeg`/`ffprobe` next to the app (`/usr/lib/bookworm-breakout/` in RPM/DEB); `platform::tool` looks there first.
-- [ ] Include ffmpeg's licence and a source link in every package.
+- [x] Linux and Windows: BtbN LGPL builds, fetched and checksum-pinned in the release workflow.
+- [x] macOS: LGPL build compiled in CI (arm64 and x86_64), cached.
+- [x] Ship as `ffmpeg`/`ffprobe` next to the app (`/usr/lib/bookworm-breakout/` in RPM/DEB); `platform::tool` looks there first.
+- [x] Include ffmpeg's licence and a source link in every package.
 
 ## 4. Knowing when Amazon breaks it
 
