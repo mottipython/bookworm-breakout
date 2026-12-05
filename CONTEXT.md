@@ -15,3 +15,4 @@
 - Freed detection: ledger, the template folder, ASINs in any `metadata.opf` under the output, or "Title Part N" folders.
 - Not yet tried: PDF companions (no PDFs in the owner's library); window sign-in on a fresh account; Windows and macOS by hand; the player by ear; auto-grab on launch.
 - Linux build needs `alsa-lib-devel` (Fedora) or `libasound2-dev` (Debian).
+- Chapters: `GET 1.0/content/{asin}/metadata` with `response_groups=chapter_info,content_reference`, `chapter_titles_type=Tree`, `quality=High`, `drm_type=Adrm` gives `content_metadata.chapter_info.chapters` (nested `{title,start_offset_ms,length_ms,chapters}`). `Client::download` saves it as `<stem>-chapters.json` (audible-cli's name). `convert` reads it (or fetches it when signed in), flattens leaves as "Parent: Child", and falls back to ffprobe chapters. Whole-file output gets them through an ffmetadata input and `-map_chapters`.
