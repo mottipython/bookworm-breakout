@@ -9,7 +9,7 @@ repository = "https://github.com/mottipython/bookworm-breakout"
 authors = ["Motti Schleider"]
 
 [dependencies]
-eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
 rfd = "0.18"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }

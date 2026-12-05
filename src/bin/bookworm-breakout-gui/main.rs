@@ -645,7 +645,23 @@ fn main() -> eframe::Result {
         background::run();
         return Ok(());
     }
+    // OpenGL first; machines without a usable driver (VMs, old GPUs) fall back to wgpu (DX12/WARP, Vulkan, Metal).
+    let result = run(eframe::Renderer::Glow).or_else(|_| run(eframe::Renderer::Wgpu));
+    if let Err(e) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Bookworm Breakout")
+            .set_description(format!(
+                "The window could not open: no working graphics driver was found.\n\n{e}\n\nThe command-line tool bookworm-breakout still works."
+            ))
+            .show();
+    }
+    result
+}
+
+fn run(renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
+        renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("Bookworm Breakout")
             .with_inner_size([820.0, 700.0])
