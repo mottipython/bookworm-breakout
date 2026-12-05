@@ -20,9 +20,9 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 <div align="center">
 
-<a href="https://github.com/mottipython/bookworm-breakout/raw/master/docs/tour.mp4"><img src="docs/tour.gif" width="720" alt="An 85-second tour: gear up, raid the shelf, break out, have a listen"></a>
+<a href="https://mottipython.github.io/bookworm-breakout/"><img src="docs/tour.gif" width="720" alt="An 85-second tour: gear up, raid the shelf, break out, have a listen"></a>
 
-🤖 **[Watch the tour with sound](https://github.com/mottipython/bookworm-breakout/raw/master/docs/tour.mp4)**, narrated by a robot who takes its job very seriously.
+🤖 **[Watch the tour with sound](https://mottipython.github.io/bookworm-breakout/)**, narrated by a robot who takes its job very seriously.
 
 </div>
 
