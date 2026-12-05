@@ -54,6 +54,10 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 - [x] Inno Setup installer (per-user, cheeky wizard art and messages) built in the release workflow next to the zip.
 
+## AppImage
+
+- [x] AppImage for other Linux distros (`packaging/linux/appimage.sh`, `appimage` release job), ffmpeg included.
+
 ## 4. Knowing when Amazon breaks it
 
 - [ ] Daily canary workflow on a dedicated Audible account (secret only on scheduled runs of `master`):

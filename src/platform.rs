@@ -11,6 +11,14 @@ pub fn home() -> PathBuf {
     PathBuf::from(env::var_os(key).unwrap_or_default())
 }
 
+/// This program's own path; inside an AppImage that is the `.AppImage` file, not its temporary mount.
+pub fn current_exe() -> std::io::Result<PathBuf> {
+    match env::var_os("APPIMAGE") {
+        Some(image) => Ok(image.into()),
+        None => env::current_exe(),
+    }
+}
+
 /// A command that never flashes a console window on Windows and always talks UTF-8.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);

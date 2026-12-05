@@ -18,6 +18,6 @@ for s in 1 2; do
         -stroke none -gravity south -fill '#2bd4c4' -pointsize $(f 15) \
         -annotate +0+$(f 52) "Your freed books stay free." \
         -fill '#ada2c9' -pointsize $(f 12) \
-        -annotate +0+$(f 24) "First time? Right-click, then Open. It's unsigned, not shady." \
+        -annotate +0+$(f 24) "First time? System Settings > Privacy & Security > Open Anyway. Unsigned, not shady." \
         "$out/background$([ $s = 2 ] && echo @2x).png"
 done

@@ -13,7 +13,7 @@ big() { # width height name
     \( "$tmp/logo.png" -resize $((s * 150 / 100))x \) -gravity north -geometry +0+$((s * 22 / 100)) -composite \
     -fill '#ff9f43' -font "$font" -pointsize $((s * 17 / 100)) -gravity south -annotate +0+$((s * 62 / 100)) 'Bookworm' \
     -fill '#ff5c7a' -pointsize $((s * 17 / 100)) -annotate +0+$((s * 40 / 100)) 'Breakout!' \
-    -fill '#2bd4c4' -pointsize $((s * 9 / 100)) -annotate +0+$((s * 18 / 100)) 'you bought em. let em out.' \
+    -fill '#2bd4c4' -pointsize $((s * 9 / 100)) -annotate +0+$((s * 18 / 100)) "you bought 'em. let 'em out." \
     -fill '#ff9f43' -draw "rectangle 0,$(($2 - s * 5 / 100)) $1,$2" \
     "$out/$3.png"
 }

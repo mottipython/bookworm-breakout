@@ -64,6 +64,15 @@ sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
 
 Then find **Bookworm Breakout** in your app menu.
 
+Any other distro (Arch, openSUSE and so on): grab the `.AppImage`, make it executable, run it:
+
+```bash
+chmod +x Bookworm_Breakout-x86_64.AppImage
+./Bookworm_Breakout-x86_64.AppImage
+```
+
+It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and takes the graphics, audio and D-Bus libraries from your system. No FUSE is needed.
+
 ### 🪟 Windows
 
 1. Download `bookworm-breakout-setup-x86_64.exe` and run it. No admin needed; it installs for you alone and adds a Start menu entry. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.

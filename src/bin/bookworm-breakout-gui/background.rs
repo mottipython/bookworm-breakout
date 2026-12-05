@@ -37,7 +37,7 @@ pub fn launch(check_now: bool) {
     if tell(if check_now { "check" } else { "hello" }) {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = platform::current_exe() else { return };
     let child = platform::command(&exe)
         .arg("--tray")
         .args(check_now.then_some("--now"))
@@ -167,7 +167,7 @@ pub fn run() {
 
 /// Starts the watcher at login, or stops doing so.
 pub fn autostart(on: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = platform::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.display().to_string();
     if cfg!(windows) {
         let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -295,7 +295,7 @@ mod icon {
     }
 
     fn open_window() {
-        if let Ok(exe) = std::env::current_exe() {
+        if let Ok(exe) = bookworm_breakout::platform::current_exe() {
             let _ = bookworm_breakout::platform::command(exe).spawn();
         }
     }
