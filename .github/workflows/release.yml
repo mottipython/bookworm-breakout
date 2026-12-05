@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -51,6 +52,14 @@ jobs:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
       - run: packaging/macos/bundle.sh ${{ matrix.target }}
+      - run: packaging/macos/dmg.sh ${{ matrix.target }}
+      - run: packaging/macos/dmg-shot.sh ${{ matrix.target }}
+        continue-on-error: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dmg-preview-${{ matrix.target }}
+          path: shots/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.target }}
@@ -58,6 +67,7 @@ jobs:
 
   publish:
     needs: [linux, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
