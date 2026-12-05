@@ -265,7 +265,11 @@ impl Client {
         for (name, value) in extra {
             request = request.header(*name, *value);
         }
-        let accept = if base.starts_with("https://api.") { "application/json" } else { "*/*" };
+        let accept = if base.starts_with("https://api.") {
+            "application/json"
+        } else {
+            "*/*"
+        };
         request = request.header("Accept", accept);
         if body.is_some() {
             request = request.header("Content-Type", "application/json");

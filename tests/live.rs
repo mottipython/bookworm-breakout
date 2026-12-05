@@ -10,17 +10,27 @@ fn real_account_end_to_end() {
     let library = client.library().expect("library");
     println!("library: {} items", library.len());
     assert!(!library.is_empty());
-    let parts = library.iter().filter(|b| b["parts"].as_array().is_some_and(|p| !p.is_empty())).count();
+    let parts = library
+        .iter()
+        .filter(|b| b["parts"].as_array().is_some_and(|p| !p.is_empty()))
+        .count();
     println!("multi-part books: {parts}");
 
     let bytes = client.activation_bytes().expect("activation bytes");
     let stored = client.auth.activation_bytes.clone();
     println!("activation bytes look right: {}", bytes.len() == 8);
-    println!("activation bytes match the stored ones: {:?}", stored.map(|s| s == bytes));
+    println!(
+        "activation bytes match the stored ones: {:?}",
+        stored.map(|s| s == bytes)
+    );
 
     let asin = std::env::var("LIVE_ASIN").unwrap_or_else(|_| "B09VJ85G7V".into());
     let license = client.license(&asin).expect("licence");
-    println!("licence: codec {}, download host {}", license.codec, license.url.split('/').nth(2).unwrap_or("?"));
+    println!(
+        "licence: codec {}, download host {}",
+        license.codec,
+        license.url.split('/').nth(2).unwrap_or("?")
+    );
     let Ok(out) = std::env::var("LIVE_OUT") else { return };
     let (mut stream, length) = client.open(&license.url).expect("download");
     let mut data = Vec::new();
@@ -28,7 +38,16 @@ fn real_account_end_to_end() {
     println!("downloaded {} bytes of {:?}", data.len(), length);
     std::fs::write(&out, &data).unwrap();
     let decoded = Command::new("ffmpeg")
-        .args(["-v", "error", "-audible_key", &license.key, "-audible_iv", &license.iv, "-i", &out])
+        .args([
+            "-v",
+            "error",
+            "-audible_key",
+            &license.key,
+            "-audible_iv",
+            &license.iv,
+            "-i",
+            &out,
+        ])
         .args(["-t", "30", "-f", "null", "-"])
         .status()
         .expect("ffmpeg");
