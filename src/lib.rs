@@ -214,7 +214,7 @@ fn real_chapters(input: &Path, asin: &str, seconds: f64) -> Vec<Chapter> {
     if asin.len() != 10 {
         return Vec::new();
     }
-    let reply = audible::Client::load(&audible::auth_file()).and_then(|c| c.chapters(asin));
+    let reply = audible::Client::stored().and_then(|c| c.chapters(asin));
     reply
         .map(|r| parse_chapters(&r.to_string(), seconds))
         .unwrap_or_default()

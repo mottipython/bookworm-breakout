@@ -2,7 +2,7 @@
 use bookworm_breakout::{Result, audible};
 
 fn client() -> Result<audible::Client> {
-    audible::Client::load(&audible::auth_file())
+    audible::Client::stored()
 }
 
 /// Where Audible thinks you are, in seconds.

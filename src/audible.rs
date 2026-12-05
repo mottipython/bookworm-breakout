@@ -7,7 +7,11 @@ use crate::{
     report::{self, coded},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
-use ring::{rand::SecureRandom, signature};
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+    signature,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -110,8 +114,14 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// Reads a sign-in file, plain JSON or sealed with the keyring key.
     pub fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.starts_with(SEALED) {
+            let plain = open(&keyring_key(false)?, &bytes)?;
+            return serde_json::from_slice(&plain).map_err(|e| format!("{}: {e}", path.display()));
+        }
+        let text = String::from_utf8_lossy(&bytes);
         // Older tools saved this file readable by everyone; the device key inside should not be.
         #[cfg(unix)]
         {
@@ -123,20 +133,33 @@ impl Auth {
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Writes plain JSON, readable only by the owner.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        write_private(
+            path,
+            serde_json::to_string_pretty(self)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )
+    }
+
+    /// Saves the sign-in where the app looks for it: sealed when the system keyring works,
+    /// else plain JSON as audible-cli writes it.
+    pub fn store(&self) -> Result<()> {
+        if let Some(path) = override_file() {
+            return self.save(&path);
         }
-        let part = path.with_extension("json.part");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&part).map_err(|e| e.to_string())?;
-        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&part, path).map_err(|e| e.to_string())
+        match self.seal() {
+            Ok(()) => Ok(()),
+            // A sealed file we can't refresh must not be shadowed by a stale one, so only fall back without it.
+            Err(e) if sealed_file().exists() => Err(e),
+            Err(_) => self.save(&plain_file()),
+        }
+    }
+
+    fn seal(&self) -> Result<()> {
+        let text = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        write_private(&sealed_file(), &seal(&keyring_key(true)?, &text)?)
     }
 
     fn info(&self, section: &str, key: &str) -> Result<String> {
@@ -231,6 +254,17 @@ impl Client {
 
     pub fn load(path: &Path) -> Result<Self> {
         Self::new(Auth::load(path)?)
+    }
+
+    /// The app's own sign-in. A plain one is sealed into the keyring the first time;
+    /// the plain file stays, since audible-cli may use it.
+    pub fn stored() -> Result<Self> {
+        let path = auth_file();
+        let auth = Auth::load(&path)?;
+        if path == plain_file() && override_file().is_none() {
+            let _ = auth.seal();
+        }
+        Self::new(auth)
     }
 
     pub fn domain(&self) -> &str {
@@ -666,15 +700,6 @@ fn file_title(title: &str) -> String {
     out.trim_matches('_').chars().take(80).collect()
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    file.write_all(data).map_err(|e| e.to_string())
-}
-
 /// Copies a download into `path` through a `.part` file, so a stopped download leaves nothing behind.
 fn save_stream(
     mut from: Box<dyn Read + Send>,
@@ -718,15 +743,14 @@ fn save_stream(
 
 /// Activation bytes for `.aax` files: from the sign-in file, or fetched once and saved there.
 pub fn saved_activation_bytes() -> Result<String> {
-    let path = auth_file();
-    let client = Client::load(&path).map_err(|_| "not signed in to Audible yet")?;
+    let client = Client::stored().map_err(|_| "not signed in to Audible yet")?;
     if let Some(bytes) = client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
         return Ok(bytes);
     }
     let bytes = client.activation_bytes()?;
     let mut auth = client.auth;
     auth.activation_bytes = Some(bytes.clone());
-    auth.save(&path)?;
+    auth.store()?;
     Ok(bytes)
 }
 
@@ -1049,19 +1073,122 @@ fn register(pending: &Pending, address: &str) -> Result<Auth> {
     })
 }
 
-/// Where the sign-in lives: the audible-cli folder, so both tools share it.
+/// Where the sign-in lives: the sealed file when there is one, else audible-cli's plain `audible.json`.
 ///
 /// `BOOKWORM_AUDIBLE_AUTH` points at a different file, which the daily canary uses.
 pub fn auth_file() -> PathBuf {
-    if let Some(path) = std::env::var_os("BOOKWORM_AUDIBLE_AUTH").filter(|p| !p.is_empty()) {
-        return path.into();
-    }
+    override_file().unwrap_or_else(|| {
+        let sealed = sealed_file();
+        if sealed.exists() { sealed } else { plain_file() }
+    })
+}
+
+fn override_file() -> Option<PathBuf> {
+    std::env::var_os("BOOKWORM_AUDIBLE_AUTH")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+fn plain_file() -> PathBuf {
     crate::platform::audible_dir().join("audible.json")
+}
+
+fn sealed_file() -> PathBuf {
+    crate::platform::audible_dir().join("bookworm-sign-in.sealed")
+}
+
+/// audible-cli's plain sign-in, when it is still there next to a sealed one.
+pub fn plain_copy_left() -> Option<PathBuf> {
+    (override_file().is_none() && sealed_file().exists())
+        .then(plain_file)
+        .filter(|p| p.exists())
+}
+
+const SEALED: &[u8] = b"bookworm-sealed-v1\n";
+
+/// The 32-byte key that seals the sign-in, kept in the system keyring and made on first use.
+fn keyring_key(create: bool) -> Result<[u8; 32]> {
+    let entry = keyring::Entry::new("bookworm-breakout", "sign-in key").map_err(|e| format!("keyring: {e}"))?;
+    match entry.get_secret() {
+        Ok(key) => key
+            .try_into()
+            .map_err(|_| "keyring: the stored key is the wrong length".into()),
+        Err(keyring::Error::NoEntry) if create => {
+            let mut key = [0u8; 32];
+            SystemRandom::new().fill(&mut key).map_err(|_| "no randomness")?;
+            entry.set_secret(&key).map_err(|e| format!("keyring: {e}"))?;
+            Ok(key)
+        }
+        Err(e) => Err(format!("keyring: {e}")),
+    }
+}
+
+fn gcm(key: &[u8; 32]) -> Result<aead::LessSafeKey> {
+    Ok(aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| "bad sealing key")?,
+    ))
+}
+
+/// AES-256-GCM: header, 12-byte nonce, ciphertext and tag.
+fn seal(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; aead::NONCE_LEN];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| "no randomness")?;
+    let mut data = plain.to_vec();
+    gcm(key)?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(SEALED),
+            &mut data,
+        )
+        .map_err(|_| "sealing failed")?;
+    Ok([SEALED, &nonce, &data].concat())
+}
+
+fn open(key: &[u8; 32], file: &[u8]) -> Result<Vec<u8>> {
+    let body = file.strip_prefix(SEALED).ok_or("not a sealed sign-in")?;
+    if body.len() < aead::NONCE_LEN {
+        return Err("the sealed sign-in is cut short".into());
+    }
+    let (nonce, data) = body.split_at(aead::NONCE_LEN);
+    let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| "bad nonce")?;
+    let mut data = data.to_vec();
+    let plain = gcm(key)?
+        .open_in_place(nonce, aead::Aad::from(SEALED), &mut data)
+        .map_err(|_| "the sealed sign-in does not match the keyring key (damaged, or a different keyring)")?;
+    Ok(plain.to_vec())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let part = path.with_extension("part");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&part).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&part, path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sealed_sign_in_round_trips_and_rejects_tampering() {
+        let key = [7u8; 32];
+        let sealed = seal(&key, b"{\"adp_token\":\"x\"}").unwrap();
+        assert!(sealed.starts_with(SEALED));
+        assert_eq!(open(&key, &sealed).unwrap(), b"{\"adp_token\":\"x\"}");
+        assert!(open(&[8u8; 32], &sealed).is_err());
+        let mut bent = sealed.clone();
+        *bent.last_mut().unwrap() ^= 1;
+        assert!(open(&key, &bent).is_err());
+        assert!(open(&key, &sealed[..SEALED.len() + 4]).is_err());
+    }
 
     #[test]
     fn timestamps_match_pythons_format() {

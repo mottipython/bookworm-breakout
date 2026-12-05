@@ -17,7 +17,7 @@ Only the latest release receives fixes.
 
 - Book tags are untrusted: they are reduced to a single safe path component.
 - External programs are run with argument lists, never through a shell.
-- The Audible sign-in (including the device's RSA private key) is stored unencrypted in `~/.audible/audible.json`, readable only by you; the app tightens the file to `0600` if an older tool left it wider. If it leaks, remove the device under Amazon's "Manage Your Content and Devices".
+- The Audible sign-in (including the device's RSA private key) is sealed with AES-256-GCM in `bookworm-sign-in.sealed` (mode `0600`) next to audible-cli's folder. The 32-byte key lives in the system keyring (Secret Service/KWallet, Windows Credential Manager, macOS Keychain) as `bookworm-breakout` / `sign-in key`. An existing plain `audible.json` is sealed on first use and left in place for audible-cli; the Setup tab offers to remove it. Without a working keyring the app falls back to the plain file, readable only by you, and tightens it to `0600` if an older tool left it wider. Anything running as you while the keyring is unlocked can still read the key; this protects copies of the file (backups, sync, other users), not a compromised account. If it leaks, remove the device under Amazon's "Manage Your Content and Devices".
 - Every Audible API call is signed with that device key (RSA-SHA256), as Audible's own app does; downloads go only to `https://` addresses Audible hands out.
 - Cover thumbnails are fetched only over HTTPS, from the addresses Audible's library list gives, and cached in `~/.cache/bookworm-breakout/covers`.
 - Settings, play positions, bookmarks and the list of converted books live in `~/.config/bookworm-breakout`.

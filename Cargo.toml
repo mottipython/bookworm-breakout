@@ -20,6 +20,7 @@ base64 = "0.22"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+keyring = "4.2"
 
 [profile.release]
 lto = true

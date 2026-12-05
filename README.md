@@ -192,7 +192,7 @@ Use it for **books you paid for, for your own listening**. Don't share the freed
 
 ## Safety
 
-The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file audible-cli uses), readable only by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
+The sign-in is sealed with a key kept in your system keyring (KWallet/GNOME Keyring, Windows Credential Manager, macOS Keychain). No keyring? It falls back to a plain file readable only by you, as audible-cli does. Details and automated checks: [SECURITY.md](SECURITY.md).
 
 ## Friends and credits
 

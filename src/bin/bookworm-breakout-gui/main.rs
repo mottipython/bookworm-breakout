@@ -270,8 +270,7 @@ impl App {
         };
         let reply = std::mem::take(&mut self.reply);
         self.job(ctx, move |send| {
-            let signed =
-                audible::finish_sign_in(&pending, reply.trim()).and_then(|auth| auth.save(&audible::auth_file()));
+            let signed = audible::finish_sign_in(&pending, reply.trim()).and_then(|auth| auth.store());
             match signed.and_then(|()| audible::saved_activation_bytes()) {
                 Ok(_) => send.log("Signed in. Go raid your shelf."),
                 Err(e) => send.log(e),
@@ -294,6 +293,23 @@ impl App {
             step(ui, 1, "Show your library card", signed_in());
             if signed_in() {
                 ui.colored_label(MUTED, "Signed in to Audible. Go raid your shelf.");
+                if let Some(plain) = audible::plain_copy_left() {
+                    ui.colored_label(
+                        MUTED,
+                        format!(
+                            "Your sign-in is locked with the system keyring now. An unlocked copy is still at {} (audible-cli reads it).",
+                            plain.display()
+                        ),
+                    );
+                    if ui.button("Remove the unlocked copy").clicked() {
+                        match fs::remove_file(&plain) {
+                            Ok(()) => self.log.push(
+                                "Removed the unlocked sign-in. audible-cli will need its own sign-in now.".into(),
+                            ),
+                            Err(e) => self.log.push(format!("Couldn't remove {}: {e}", plain.display())),
+                        }
+                    }
+                }
                 self.switch_account(ui);
                 return;
             }

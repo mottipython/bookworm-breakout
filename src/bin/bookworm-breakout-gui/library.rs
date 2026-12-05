@@ -267,7 +267,7 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
 }
 
 pub fn fetch_list() -> Result<Vec<Book>> {
-    let client = audible::Client::load(&audible::auth_file())?;
+    let client = audible::Client::stored()?;
     let items = client.library()?;
     // Kept so the player can tell which Audible book a freed file is, and downloads know the parts.
     let _ = cache_file().parent().map(fs::create_dir_all);
@@ -311,7 +311,7 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
 
 /// Downloads a book, every part of one Audible sells in parts, and its PDF.
 fn download(send: &Send, asin: &str, dir: &Path) -> Result<Vec<PathBuf>> {
-    let client = audible::Client::load(&audible::auth_file())?;
+    let client = audible::Client::stored()?;
     let item = client.item(asin)?;
     let files = client.download(&item, dir, &|done| {
         send.send(Msg::Progress(done));

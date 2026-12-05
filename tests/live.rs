@@ -9,7 +9,7 @@ use std::{io::Read, process::Command};
 #[test]
 #[ignore = "talks to Audible with a real account"]
 fn real_account_end_to_end() {
-    let client = Client::load(&auth_file()).expect("signed in");
+    let client = Client::stored().expect("signed in");
     let library = client.library().expect("library");
     println!("library: {} items", library.len());
     assert!(!library.is_empty());
