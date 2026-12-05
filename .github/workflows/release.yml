@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,8 +17,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install cargo-deb cargo-generate-rpm --locked
+      - run: packaging/fetch-ffmpeg.sh linux target/ffmpeg
       - run: cargo build --release
-      - run: cargo deb --no-build --output dist/
+      - run: cargo deb --no-build --no-strip --output dist/
       - run: cargo generate-rpm --output dist/
       - uses: actions/upload-artifact@v7
         with:
@@ -29,10 +31,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - run: packaging/fetch-ffmpeg.sh windows target/ffmpeg
+        shell: bash
       - run: cargo build --release
       - run: |
           New-Item -ItemType Directory dist
-          Compress-Archive target/release/bookworm-breakout.exe, target/release/bookworm-breakout-gui.exe, README.md, LICENSE dist/bookworm-breakout-windows-x86_64.zip
+          Compress-Archive target/release/bookworm-breakout.exe, target/release/bookworm-breakout-gui.exe, target/ffmpeg/*, README.md, LICENSE dist/bookworm-breakout-windows-x86_64.zip
         shell: pwsh
       - uses: actions/upload-artifact@v7
         with:
@@ -49,6 +53,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: ffmpeg-build/out
+          key: ffmpeg-macos-8.1.4-lame-3.100-${{ matrix.target }}-${{ hashFiles('packaging/macos/build-ffmpeg.sh') }}
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: packaging/macos/build-ffmpeg.sh ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
       - run: packaging/macos/bundle.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
@@ -57,6 +68,7 @@ jobs:
           path: dist/*
 
   publish:
+    if: github.event_name == 'push'
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     steps:

@@ -50,7 +50,7 @@ Your original downloads are never touched.
 
 ## Install
 
-Everyone needs **ffmpeg** as a sidekick. The app tells you if it is missing.
+ffmpeg comes included in every download, so there is nothing else to install. Only `cargo install` users need their own ffmpeg; the app tells you if it is missing.
 
 ### 🐧 Linux
 
@@ -65,15 +65,13 @@ Then find **Bookworm Breakout** in your app menu.
 
 ### 🪟 Windows
 
-1. `winget install Gyan.FFmpeg`
-2. Download `bookworm-breakout-windows-x86_64.zip` and unzip it.
-3. Run `bookworm-breakout-gui.exe`. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
+1. Download `bookworm-breakout-windows-x86_64.zip` and unzip it.
+2. Run `bookworm-breakout-gui.exe`. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
 
 ### 🍎 macOS
 
-1. `brew install ffmpeg`
-2. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
-3. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
+1. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
+2. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
 
 > **Fresh paint:** Linux is where this gets used. The Windows and macOS builds compile and pass tests in CI but have not been hand-tested yet. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
 
@@ -162,7 +160,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 
 | Symptom | Try this |
 | --- | --- |
-| "you're missing ffmpeg" | Run the command the app shows, then reopen it. |
+| "you're missing ffmpeg" | Only happens with `cargo install`. Run the command the app shows, then reopen it. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
 | Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
@@ -183,6 +181,6 @@ The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file au
 
 ## Friends and credits
 
-Built on [ffmpeg](https://ffmpeg.org/) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Hat tip to [Libation](https://github.com/rmcrackan/Libation) and [OpenAudible](https://openaudible.org/), who broke out first.
+Built on [ffmpeg](https://ffmpeg.org/) (bundled under the LGPL; each package carries `LICENSE-ffmpeg.txt` and `FFMPEG-SOURCE.txt` with the exact version and source) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Hat tip to [Libation](https://github.com/rmcrackan/Libation) and [OpenAudible](https://openaudible.org/), who broke out first.
 
 The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code is [MIT](LICENSE).
