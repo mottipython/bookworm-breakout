@@ -108,7 +108,7 @@ pub struct Chapter {
     pub title: String,
 }
 
-/// Like [`run`], but stops the program when `cancelled` turns true.
+/// Runs a command until it ends or `cancelled` says stop. On success, returns stdout then stderr.
 pub fn run_until(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
@@ -141,7 +141,9 @@ pub fn run_until(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<Stri
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     if status.success() {
-        Ok(out)
+        Ok(out + &err)
+    } else if let Some(line) = err.lines().find(|l| l.contains("No Library Record Found")) {
+        Err(line.to_owned())
     } else {
         Err(format!("{name}: {}", err.lines().last().unwrap_or("failed")))
     }
@@ -589,7 +591,11 @@ pub fn is_book(path: &Path) -> bool {
 
 /// The ASIN saved in a freed book's metadata.opf.
 pub fn read_asin(book_dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(book_dir.join("metadata.opf")).ok()?;
+    opf_asin(&fs::read_to_string(book_dir.join("metadata.opf")).ok()?)
+}
+
+/// The ASIN in the text of a metadata.opf, if it holds a sensible one.
+pub fn opf_asin(text: &str) -> Option<String> {
     let marker = r#"opf:scheme="ASIN">"#;
     let start = text.find(marker)? + marker.len();
     let asin = &text[start..start + text[start..].find('<')?];

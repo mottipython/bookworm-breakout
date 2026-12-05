@@ -1,6 +1,7 @@
 #![no_main]
 //! Book tags become folder names, so they must never escape the output folder.
-use bookworm_breakout::{Meta, book_dir, clean, opf, parse_bytes, parse_voucher};
+//! File names and metadata.opf text are untrusted too.
+use bookworm_breakout::{Meta, asin_of, book_dir, clean, opf, opf_asin, parse_bytes, parse_voucher};
 use libfuzzer_sys::fuzz_target;
 use std::path::{Component, Path};
 
@@ -19,8 +20,13 @@ fuzz_target!(|input: (&str, &str, &str)| {
         title: text.into(),
         author: series.into(),
         series: series.into(),
+        asin: template.into(),
         ..Meta::default()
     };
+    let sensible = |a: &str| a.len() == 10 && a.chars().all(|c| c.is_ascii_alphanumeric());
+    for found in [asin_of(Path::new(text)), opf_asin(text)].into_iter().flatten() {
+        assert!(sensible(&found));
+    }
     let out = Path::new("out");
     let dir = book_dir(out, template, &meta);
     let rest = dir.strip_prefix(out).expect("stays inside the output folder");
@@ -28,4 +34,7 @@ fuzz_target!(|input: (&str, &str, &str)| {
     assert!(rest.components().all(|c| matches!(c, Component::Normal(_))));
     let xml = opf(&meta);
     assert!(!xml.contains("<script"));
+    // A title or author can never fake the ASIN line; a real ASIN always reads back.
+    let back = opf_asin(&xml);
+    assert_eq!(back.as_deref(), sensible(template).then_some(template));
 });

@@ -365,6 +365,8 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
 }
 
 /// Downloads one book and returns the files that arrived.
+/// Downloads a book. For a book Audible sells in parts, audible-cli fetches every part,
+/// each named after its own ASIN.
 fn download(asin: &str, dir: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
     let log = run_until(
@@ -373,17 +375,51 @@ fn download(asin: &str, dir: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<P
             .args(["-f", "asin_ascii", "-a", asin, "-o"])
             .arg(dir),
         cancelled,
-    )?;
-    let prefix = format!("{asin}_");
-    let files: Vec<_> = downloaded_files(Path::new(dir))
+    )
+    .map_err(explain)?;
+    let mut prefixes = parts_of(asin);
+    prefixes.push(asin.to_owned());
+    let prefixes: Vec<String> = prefixes.into_iter().map(|a| format!("{a}_")).collect();
+    let mut files: Vec<_> = downloaded_files(Path::new(dir))
         .into_iter()
-        .filter(|name| name.starts_with(&prefix))
+        .filter(|name| prefixes.iter().any(|p| name.starts_with(p)))
         .map(|name| Path::new(dir).join(name))
         .collect();
+    files.sort();
     if files.is_empty() {
-        return Err(log.lines().last().unwrap_or("nothing was downloaded").into());
+        let reason = log.lines().find(|l| l.contains("No Library Record Found"));
+        return Err(explain(
+            reason.or(log.lines().last()).unwrap_or("nothing was downloaded").into(),
+        ));
     }
     Ok(files)
+}
+
+/// The ASINs of a multi-part book's parts; empty for an ordinary book.
+fn parts_of(asin: &str) -> Vec<String> {
+    let path = format!("1.0/library/{asin}");
+    let Ok(text) =
+        run(platform::command(platform::audible()).args(["api", &path, "-p", "response_groups=relationships"]))
+    else {
+        return Vec::new();
+    };
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    json["item"]["relationships"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["relationship_type"] == "component" && r["relationship_to_product"] == "child")
+        .filter_map(|r| r["asin"].as_str().map(String::from))
+        .collect()
+}
+
+/// Turns audible-cli's complaints into something a person can act on.
+fn explain(error: String) -> String {
+    if error.contains("No Library Record Found") {
+        "Audible won't hand this one over: it was borrowed, returned, or left Plus.".into()
+    } else {
+        error
+    }
 }
 
 impl App {
