@@ -9,21 +9,25 @@ mkb79/audible and audible-cli are AGPL-3.0. To keep Bookworm under MIT, this is 
 written from the protocol facts listed below (endpoints, constants, algorithms), not a translation of their code.
 If the owner prefers, relicensing Bookworm as AGPL-3.0 removes the question entirely.
 
-- [ ] Locales: country code, domain, marketplace id (us, uk, de, fr, ca, it, au, in, jp, es, br).
-- [ ] Sign-in file: read and write the same `audible.json` audible-cli uses, so existing sign-ins keep working.
-- [ ] Request signing: `x-adp-token`, `x-adp-alg: SHA256withRSA:1.0`,
+- [x] Locales: country code, domain, marketplace id (us, uk, de, fr, ca, it, au, in, jp, es, br).
+- [x] Sign-in file: read and write the same `audible.json` audible-cli uses, so existing sign-ins keep working.
+- [x] Request signing: `x-adp-token`, `x-adp-alg: SHA256withRSA:1.0`,
       `x-adp-signature: base64(RSA-SHA256(method\npath\ndate\nbody\nadp_token)):date`.
-- [ ] Sign-in: PKCE (`code_verifier`, S256 challenge), random 40-character serial,
+- [~] Sign-in: PKCE (`code_verifier`, S256 challenge), random 40-character serial,
       client id `hex(serial + "#A2CZJZGLK2JJVM")`, OAuth URL, then `POST https://api.amazon.{domain}/auth/register`.
-- [ ] Library and wishlist (paged `1.0/library`, `1.0/wishlist`), blurbs, parts (`relationships`), podcasts.
-- [ ] Activation bytes: signed `GET https://www.audible.com/license/token?player_manuf=Audible,iPhone&action=register&player_model=iPhone`,
+- [~] Library and wishlist (paged `1.0/library`, `1.0/wishlist`), blurbs, parts (`relationships`), podcasts.
+- [x] Activation bytes: signed `GET https://www.audible.com/license/token?player_manuf=Audible,iPhone&action=register&player_model=iPhone`,
       last 0x238 bytes, 8 blocks of 70 bytes plus a separator, first 4 bytes little endian as hex.
-- [ ] Downloads: AAXC through `POST 1.0/content/{asin}/licenserequest` (offline URL + voucher),
+- [~] Downloads: AAXC through `POST 1.0/content/{asin}/licenserequest` (offline URL + voucher),
       voucher = AES-128-CBC, key/iv = SHA-256(device_type + serial + customer_id + asin) split 16/16;
       AAX through `https://www.audible.{domain}/library/download?asin=&codec=`; companion PDFs;
       multi-part books by part ASIN. Stream to `.part`, progress, cancel, resume-safe rename.
 - [ ] Listening positions (read and write), content metadata.
-- [ ] Test vectors produced by the Python library for signing, vouchers, activation bytes, PKCE and the OAuth URL.
+- [x] Test vectors produced by the Python library for signing, vouchers, activation bytes, PKCE and the OAuth URL.
+
+Live check 2026-12-05 (`cargo test --test live -- --ignored --nocapture`): library 13 items, activation bytes match
+the stored ones, AAXC licence and voucher work, a 55.8 MB download decodes in ffmpeg with the key. Sign-in (register)
+is written but untested; `[~]` items are written but not yet wired into the app.
 
 ## 2. Swap the app over
 

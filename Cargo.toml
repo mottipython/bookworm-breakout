@@ -15,6 +15,10 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 ureq = "3"
+ring = "0.17"
+base64 = "0.22"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [profile.release]

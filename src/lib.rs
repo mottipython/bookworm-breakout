@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+pub mod audible;
 pub mod platform;
 use platform::{audible, command, tool};
 

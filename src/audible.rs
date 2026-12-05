@@ -1,0 +1,853 @@
+//! Talking to Audible directly: sign-in, signed API calls, the library, licences and downloads.
+//!
+//! Written from the protocol, which Audible's own iPhone app uses: the app registers as a
+//! device and signs each API request with the device's private key.
+use crate::Result;
+use base64::{Engine, engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
+use ring::{rand::SecureRandom, signature};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// The device the sign-in pretends to be.
+const DEVICE_TYPE: &str = "A2CZJZGLK2JJVM";
+const APP_VERSION: &str = "4.60";
+const OS_VERSION: &str = "26.2";
+const SOFTWARE_VERSION: &str = "46000856";
+
+pub struct Locale {
+    pub country: &'static str,
+    pub domain: &'static str,
+    pub marketplace: &'static str,
+}
+
+pub const LOCALES: [Locale; 11] = [
+    Locale {
+        country: "us",
+        domain: "com",
+        marketplace: "AF2M0KC94RCEA",
+    },
+    Locale {
+        country: "uk",
+        domain: "co.uk",
+        marketplace: "A2I9A3Q2GNFNGQ",
+    },
+    Locale {
+        country: "de",
+        domain: "de",
+        marketplace: "AN7V1F1VY261K",
+    },
+    Locale {
+        country: "fr",
+        domain: "fr",
+        marketplace: "A2728XDNODOQ8T",
+    },
+    Locale {
+        country: "ca",
+        domain: "ca",
+        marketplace: "A2CQZ5RBY40XE",
+    },
+    Locale {
+        country: "it",
+        domain: "it",
+        marketplace: "A2N7FU2W2BU2ZC",
+    },
+    Locale {
+        country: "au",
+        domain: "com.au",
+        marketplace: "AN7EY7DTAW63G",
+    },
+    Locale {
+        country: "in",
+        domain: "in",
+        marketplace: "AJO3FBRUE6J4S",
+    },
+    Locale {
+        country: "jp",
+        domain: "co.jp",
+        marketplace: "A1QAP3MOU4173J",
+    },
+    Locale {
+        country: "es",
+        domain: "es",
+        marketplace: "ALMIKO4SZCSAR",
+    },
+    Locale {
+        country: "br",
+        domain: "com.br",
+        marketplace: "A10J1VAYUDTYRN",
+    },
+];
+
+pub fn locale(country: &str) -> Result<&'static Locale> {
+    LOCALES
+        .iter()
+        .find(|l| l.country == country)
+        .ok_or_else(|| format!("unknown store {country:?}"))
+}
+
+/// A signed-in device, stored in the same JSON file audible-cli uses.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Auth {
+    pub adp_token: String,
+    pub device_private_key: String,
+    pub device_info: Value,
+    pub customer_info: Value,
+    pub locale_code: String,
+    #[serde(default)]
+    pub activation_bytes: Option<String>,
+    /// Fields this app doesn't use, kept so audible-cli can still read the file.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Auth {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let part = path.with_extension("json.part");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&part).map_err(|e| e.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(&part, path).map_err(|e| e.to_string())
+    }
+
+    fn info(&self, section: &str, key: &str) -> Result<String> {
+        let value = if section == "device" {
+            &self.device_info
+        } else {
+            &self.customer_info
+        };
+        value[key]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("sign-in is missing {key}"))
+    }
+}
+
+/// `2026-12-05T19:01:02.123456+00:00Z`: Python's isoformat with a Z added, which Audible accepts.
+fn timestamp(now: SystemTime) -> String {
+    let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs();
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}+00:00Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        since.subsec_micros()
+    )
+}
+
+/// The DER bytes inside a PEM block.
+fn pem_der(pem: &str) -> Result<Vec<u8>> {
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    B64.decode(body.trim()).map_err(|e| format!("device key: {e}"))
+}
+
+/// Percent-encodes a query value the way URL forms do.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn query(params: &[(&str, &str)]) -> String {
+    params
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Signs requests as the registered device and sends them.
+pub struct Client {
+    pub auth: Auth,
+    key: signature::RsaKeyPair,
+    domain: &'static str,
+    agent: ureq::Agent,
+}
+
+impl Client {
+    pub fn new(auth: Auth) -> Result<Self> {
+        let key = signature::RsaKeyPair::from_der(&pem_der(&auth.device_private_key)?)
+            .map_err(|e| format!("device key: {e}"))?;
+        let domain = locale(&auth.locale_code)?.domain;
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .build()
+            .new_agent();
+        Ok(Self {
+            auth,
+            key,
+            domain,
+            agent,
+        })
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::new(Auth::load(path)?)
+    }
+
+    pub fn domain(&self) -> &str {
+        self.domain
+    }
+
+    /// The three `x-adp-*` headers for one request; `path` includes the query string.
+    pub fn sign(&self, method: &str, path: &str, body: &[u8], now: SystemTime) -> Result<[(&'static str, String); 3]> {
+        let date = timestamp(now);
+        let body = String::from_utf8_lossy(body);
+        let data = format!("{method}\n{path}\n{date}\n{body}\n{}", self.auth.adp_token);
+        let mut sig = vec![0; self.key.public().modulus_len()];
+        self.key
+            .sign(
+                &signature::RSA_PKCS1_SHA256,
+                &ring::rand::SystemRandom::new(),
+                data.as_bytes(),
+                &mut sig,
+            )
+            .map_err(|_| "could not sign the request")?;
+        Ok([
+            ("x-adp-token", self.auth.adp_token.clone()),
+            ("x-adp-alg", "SHA256withRSA:1.0".into()),
+            ("x-adp-signature", format!("{}:{date}", B64.encode(sig))),
+        ])
+    }
+
+    /// Sends a signed request to `base` + `path` (path with query) and returns the response.
+    fn send(
+        &self,
+        method: &str,
+        base: &str,
+        path: &str,
+        body: Option<&Value>,
+        extra: &[(&str, &str)],
+    ) -> Result<ureq::http::Response<ureq::Body>> {
+        let bytes = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+        let url = format!("{base}{path}");
+        let mut request = ureq::http::Request::builder().method(method).uri(&url);
+        for (name, value) in self.sign(method, path, &bytes, SystemTime::now())? {
+            request = request.header(name, value);
+        }
+        for (name, value) in extra {
+            request = request.header(*name, *value);
+        }
+        let accept = if base.starts_with("https://api.") { "application/json" } else { "*/*" };
+        request = request.header("Accept", accept);
+        if body.is_some() {
+            request = request.header("Content-Type", "application/json");
+        }
+        // A GET must go out with no body at all; some of Audible's servers reject even an empty one.
+        let reply = if body.is_some() {
+            self.agent.run(request.body(bytes).map_err(|e| e.to_string())?)
+        } else {
+            self.agent.run(request.body(()).map_err(|e| e.to_string())?)
+        };
+        reply.map_err(|e| format!("{url}: {e}"))
+    }
+
+    /// A JSON API call to `https://api.audible.{domain}/`.
+    pub fn api(&self, method: &str, path: &str, params: &[(&str, &str)], body: Option<&Value>) -> Result<Value> {
+        let path = if params.is_empty() {
+            format!("/{path}")
+        } else {
+            format!("/{path}?{}", query(params))
+        };
+        let base = format!("https://api.audible.{}", self.domain);
+        let mut reply = self.send(method, &base, &path, body, &[])?;
+        let status = reply.status();
+        let text = reply
+            .body_mut()
+            .with_config()
+            .limit(512 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            let message = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(String::from))
+                .unwrap_or_else(|| text.chars().take(200).collect());
+            return Err(format!("Audible said {}: {message}", status.as_u16()));
+        }
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&text).map_err(|e| format!("Audible's answer didn't parse: {e}"))
+    }
+
+    pub fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
+        self.api("GET", path, params, None)
+    }
+
+    /// Every page of a paged list such as `1.0/library`.
+    fn all_pages(&self, path: &str, field: &str, groups: &str) -> Result<Vec<Value>> {
+        let mut items = Vec::new();
+        for page in 1..=100 {
+            let page = page.to_string();
+            let reply = self.get(
+                path,
+                &[("num_results", "1000"), ("page", &page), ("response_groups", groups)],
+            )?;
+            let batch = reply[field].as_array().cloned().unwrap_or_default();
+            let done = batch.len() < 1000;
+            items.extend(batch);
+            if done {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    /// The library, flattened into the shape the rest of the app uses.
+    pub fn library(&self) -> Result<Vec<Value>> {
+        let groups = "contributors,media,product_attrs,product_desc,product_extended_attrs,series,\
+                      relationships,is_finished,percent_complete,pdf_url";
+        Ok(self
+            .all_pages("1.0/library", "items", groups)?
+            .iter()
+            .map(flatten)
+            .collect())
+    }
+
+    pub fn wishlist(&self) -> Result<Vec<Value>> {
+        let groups = "contributors,media,product_attrs,product_desc,product_extended_attrs,series";
+        Ok(self
+            .all_pages("1.0/wishlist", "products", groups)?
+            .iter()
+            .map(flatten)
+            .collect())
+    }
+
+    /// The four bytes that unlock this account's `.aax` files, as 8 hex digits.
+    pub fn activation_bytes(&self) -> Result<String> {
+        let path = format!(
+            "/license/token?{}",
+            query(&[
+                ("player_manuf", "Audible,iPhone"),
+                ("action", "register"),
+                ("player_model", "iPhone")
+            ])
+        );
+        let mut reply = self.send("GET", "https://www.audible.com", &path, None, &[])?;
+        let mut blob = Vec::new();
+        reply
+            .body_mut()
+            .as_reader()
+            .take(1 << 20)
+            .read_to_end(&mut blob)
+            .map_err(|e| e.to_string())?;
+        activation_from_blob(&blob)
+    }
+
+    /// Asks for a download licence. Returns the download address, Audible's codec name and the key and IV.
+    pub fn license(&self, asin: &str) -> Result<License> {
+        check_asin(asin)?;
+        let body = json!({
+            "supported_drm_types": ["Mpeg", "Adrm"],
+            "quality": "High",
+            "consumption_type": "Download",
+            "response_groups": "last_position_heard,pdf_url,content_reference",
+        });
+        let mut id = [0u8; 20];
+        ring::rand::SystemRandom::new()
+            .fill(&mut id)
+            .map_err(|_| "no randomness")?;
+        let id: String = id.iter().map(|b| format!("{b:02X}")).collect();
+        let path = format!("/1.0/content/{asin}/licenserequest");
+        let headers = [
+            ("X-Amzn-RequestId", id.as_str()),
+            ("X-ADP-SW", "37801821"),
+            ("X-ADP-Transport", "WIFI"),
+            ("X-ADP-LTO", "120"),
+            ("X-Device-Type-Id", DEVICE_TYPE),
+            ("device_idiom", "phone"),
+        ];
+        let base = format!("https://api.audible.{}", self.domain);
+        let mut reply = self.send("POST", &base, &path, Some(&body), &headers)?;
+        let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_str(&text).map_err(|_| text.chars().take(200).collect::<String>())?;
+        let content = &value["content_license"];
+        if content["status_code"] == "Denied" || content.is_null() {
+            let why = content["message"]
+                .as_str()
+                .or(value["message"].as_str())
+                .unwrap_or("licence denied");
+            return Err(format!("Audible won't hand this one over: {why}"));
+        }
+        let meta = &content["content_metadata"];
+        let url = meta["content_url"]["offline_url"]
+            .as_str()
+            .ok_or("Audible gave no download address")?;
+        let voucher = content["license_response"].as_str().ok_or("Audible gave no voucher")?;
+        let (key, iv) = decrypt_voucher(
+            &self.auth.info("device", "device_type")?,
+            &self.auth.info("device", "device_serial_number")?,
+            &self.auth.info("customer", "user_id")?,
+            asin,
+            voucher,
+        )?;
+        Ok(License {
+            url: url.into(),
+            codec: meta["content_reference"]["content_format"]
+                .as_str()
+                .unwrap_or("AAX")
+                .into(),
+            key,
+            iv,
+        })
+    }
+
+    /// Opens a signed download stream for an address Audible gave us.
+    pub fn open(&self, url: &str) -> Result<(Box<dyn Read + Send>, Option<u64>)> {
+        let (base, path) = split_url(url)?;
+        let reply = self.send("GET", &base, &path, None, &[])?;
+        if !reply.status().is_success() {
+            return Err(format!("download refused ({})", reply.status().as_u16()));
+        }
+        let length = reply
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        Ok((Box::new(reply.into_body().into_reader()), length))
+    }
+
+    /// The download address of an `.aax` file, for books Audible still offers that way.
+    pub fn aax_url(&self, asin: &str, codec: &str) -> String {
+        format!(
+            "https://www.audible.{}/library/download?{}",
+            self.domain,
+            query(&[("asin", asin), ("codec", codec)])
+        )
+    }
+
+    pub fn pdf_url(&self, asin: &str) -> String {
+        format!("https://www.audible.{}/companion-file/{asin}", self.domain)
+    }
+}
+
+fn split_url(url: &str) -> Result<(String, String)> {
+    let rest = url.strip_prefix("https://").ok_or("only https downloads are allowed")?;
+    let slash = rest.find('/').unwrap_or(rest.len());
+    let path = if slash == rest.len() {
+        "/".into()
+    } else {
+        rest[slash..].to_string()
+    };
+    Ok((format!("https://{}", &rest[..slash]), path))
+}
+
+pub struct License {
+    pub url: String,
+    pub codec: String,
+    pub key: String,
+    pub iv: String,
+}
+
+pub fn check_asin(asin: &str) -> Result<()> {
+    if asin.len() == 10 && asin.chars().all(|c| c.is_ascii_alphanumeric()) {
+        Ok(())
+    } else {
+        Err(format!("odd ASIN {asin:?}"))
+    }
+}
+
+/// The activation bytes inside Audible's licence blob.
+pub fn activation_from_blob(blob: &[u8]) -> Result<String> {
+    let text = String::from_utf8_lossy(blob);
+    if text.contains("BAD_LOGIN") || text.contains("Whoops") || !text.contains("group_id") || blob.len() < 0x238 {
+        return Err("Audible didn't hand over the activation bytes".into());
+    }
+    // The tail is eight 70-byte records, each followed by one separator byte.
+    let tail = &blob[blob.len() - 0x238..];
+    let first = &tail[..4];
+    Ok(format!(
+        "{:08x}",
+        u32::from_le_bytes([first[0], first[1], first[2], first[3]])
+    ))
+}
+
+/// Unlocks the AES key and IV for an `.aaxc` file from Audible's encrypted voucher.
+pub fn decrypt_voucher(
+    device_type: &str,
+    serial: &str,
+    customer: &str,
+    asin: &str,
+    voucher: &str,
+) -> Result<(String, String)> {
+    use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
+    let seed = format!("{device_type}{serial}{customer}{asin}");
+    let digest = ring::digest::digest(&ring::digest::SHA256, seed.as_bytes());
+    let (key, iv) = digest.as_ref().split_at(16);
+    let mut data = B64.decode(voucher.trim()).map_err(|e| format!("voucher: {e}"))?;
+    let usable = data.len() / 16 * 16;
+    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into())
+        .decrypt_padded_mut::<NoPadding>(&mut data[..usable])
+        .map_err(|_| "voucher didn't decrypt")?;
+    let text = String::from_utf8_lossy(plain);
+    let text = text.trim_end_matches('\0');
+    let parsed: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let pick = |name: &str| {
+        parsed[name].as_str().map(String::from).or_else(|| {
+            let marker = format!("\"{name}\":\"");
+            let start = text.find(&marker)? + marker.len();
+            Some(text[start..start + text[start..].find('"')?].to_owned())
+        })
+    };
+    match (pick("key"), pick("iv")) {
+        (Some(key), Some(iv)) if key.len() == 32 && iv.len() == 32 => Ok((key, iv)),
+        _ => Err("voucher didn't decrypt".into()),
+    }
+}
+
+/// One library or wishlist item, flattened into simple fields.
+pub fn flatten(item: &Value) -> Value {
+    let names = |key: &str| {
+        item[key]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|p| p["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    let series = &item["series"][0];
+    let parts: Vec<Value> = item["relationships"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["relationship_type"] == "component" && r["relationship_to_product"] == "child")
+        .filter_map(|r| r["asin"].as_str().map(|a| json!(a)))
+        .collect();
+    json!({
+        "asin": item["asin"],
+        "title": item["title"],
+        "subtitle": item["subtitle"],
+        "authors": names("authors"),
+        "narrators": names("narrators"),
+        "series_title": series["title"],
+        "series_sequence": series["sequence"],
+        "runtime_length_min": item["runtime_length_min"],
+        "release_date": item["release_date"],
+        "purchase_date": item["purchase_date"],
+        "date_added": item["library_status"]["date_added"],
+        "cover_url": item["product_images"]["500"],
+        "percent_complete": item["percent_complete"],
+        "is_finished": item["is_finished"],
+        "extended_product_description": item["publisher_summary"].as_str().or(item["extended_product_description"].as_str()),
+        "content_type": item["content_type"],
+        "content_delivery_type": item["content_delivery_type"],
+        "has_pdf": item["is_pdf_url_available"].as_bool().unwrap_or(false) || item["pdf_url"].is_string(),
+        "codec": best_codec(item),
+        "parts": parts,
+    })
+}
+
+/// The best `.aax` codec Audible offers for an item, if any.
+fn best_codec(item: &Value) -> Option<String> {
+    item["available_codecs"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            let name = c["name"].as_str()?;
+            let (rate, bits) = name.strip_prefix("aax_")?.split_once('_')?;
+            Some((
+                (rate.parse::<u32>().ok()?, bits.parse::<u32>().ok()?),
+                c["enhanced_codec"].as_str()?.to_owned(),
+            ))
+        })
+        .max_by_key(|(quality, _)| *quality)
+        .map(|(_, codec)| codec)
+}
+
+/// The start of a sign-in: the page to open, plus what finishing it needs.
+pub struct Pending {
+    pub url: String,
+    pub verifier: String,
+    pub serial: String,
+    pub country: &'static str,
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "no randomness")?;
+    Ok(bytes)
+}
+
+fn client_id(serial: &str) -> String {
+    format!("{serial}#{DEVICE_TYPE}")
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Builds Amazon's sign-in address for a new device.
+pub fn start_sign_in(country: &str) -> Result<Pending> {
+    let locale = locale(country)?;
+    let verifier = B64URL.encode(random_bytes::<32>()?);
+    let challenge = B64URL.encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()));
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let serial: String = random_bytes::<40>()?
+        .iter()
+        .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+        .collect();
+    let domain = locale.domain;
+    let identity = "http://specs.openid.net/auth/2.0/identifier_select";
+    let params = [
+        ("openid.oa2.response_type", "code"),
+        ("openid.oa2.code_challenge_method", "S256"),
+        ("openid.oa2.code_challenge", challenge.as_str()),
+        (
+            "openid.return_to",
+            &format!("https://www.amazon.{domain}/ap/maplanding"),
+        ),
+        ("openid.assoc_handle", &format!("amzn_audible_ios_{}", locale.country)),
+        ("openid.identity", identity),
+        ("pageId", "amzn_audible_ios"),
+        ("accountStatusPolicy", "P1"),
+        ("openid.claimed_id", identity),
+        ("openid.mode", "checkid_setup"),
+        ("openid.ns.oa2", "http://www.amazon.com/ap/ext/oauth/2"),
+        ("openid.oa2.client_id", &format!("device:{}", client_id(&serial))),
+        ("openid.ns.pape", "http://specs.openid.net/extensions/pape/1.0"),
+        ("marketPlaceId", locale.marketplace),
+        ("openid.oa2.scope", "device_auth_access"),
+        ("forceMobileLayout", "true"),
+        ("openid.ns", "http://specs.openid.net/auth/2.0"),
+        ("openid.pape.max_auth_age", "0"),
+    ];
+    Ok(Pending {
+        url: format!("https://www.amazon.{domain}/ap/signin?{}", query(&params)),
+        verifier,
+        serial,
+        country: locale.country,
+    })
+}
+
+/// The authorization code in the address Amazon lands on after signing in.
+pub fn code_from(address: &str) -> Result<String> {
+    let query = address.split_once('?').map_or("", |(_, q)| q);
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("openid.oa2.authorization_code="))
+        .filter(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~%".contains(c)))
+        .map(String::from)
+        .ok_or_else(|| "that address has no sign-in code in it; copy the whole address of the error page".into())
+}
+
+/// Finishes a sign-in: registers this computer as a device and returns the new sign-in.
+pub fn finish_sign_in(pending: &Pending, address: &str) -> Result<Auth> {
+    let code = code_from(address)?;
+    let domain = locale(pending.country)?.domain;
+    let body = json!({
+        "requested_token_type": ["bearer", "mac_dms", "website_cookies", "store_authentication_cookie"],
+        "cookies": {"website_cookies": [], "domain": format!(".amazon.{domain}")},
+        "registration_data": {
+            "domain": "Device",
+            "app_version": APP_VERSION,
+            "device_serial": pending.serial,
+            "device_type": DEVICE_TYPE,
+            "device_name": "%FIRST_NAME%%FIRST_NAME_POSSESSIVE_STRING%%DUPE_STRATEGY_1ST%Audible for iPhone",
+            "os_version": OS_VERSION,
+            "software_version": SOFTWARE_VERSION,
+            "device_model": "iPhone",
+            "app_name": "Audible",
+        },
+        "auth_data": {
+            "client_id": client_id(&pending.serial),
+            "authorization_code": code,
+            "code_verifier": pending.verifier,
+            "code_algorithm": "SHA-256",
+            "client_domain": "DeviceLegacy",
+        },
+        "requested_extensions": ["device_info", "customer_info"],
+    });
+    let mut reply = ureq::post(format!("https://api.amazon.{domain}/auth/register"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header("Content-Type", "application/json")
+        .send(body.to_string())
+        .map_err(|e| e.to_string())?;
+    let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let success = &value["response"]["success"];
+    if success.is_null() {
+        let why = value["response"]["error"]["message"]
+            .as_str()
+            .unwrap_or("Amazon refused the sign-in");
+        return Err(format!("Sign-in failed: {why}"));
+    }
+    let tokens = &success["tokens"];
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+        + tokens["bearer"]["expires_in"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3600.0);
+    let mut rest = Map::new();
+    rest.insert("access_token".into(), tokens["bearer"]["access_token"].clone());
+    rest.insert("refresh_token".into(), tokens["bearer"]["refresh_token"].clone());
+    rest.insert("expires".into(), json!(expires));
+    rest.insert(
+        "store_authentication_cookie".into(),
+        tokens["store_authentication_cookie"].clone(),
+    );
+    rest.insert("with_username".into(), json!(false));
+    let text = |v: &Value| {
+        v.as_str()
+            .map(String::from)
+            .ok_or("Amazon's answer was missing the device key")
+    };
+    Ok(Auth {
+        adp_token: text(&tokens["mac_dms"]["adp_token"])?,
+        device_private_key: text(&tokens["mac_dms"]["device_private_key"])?,
+        device_info: success["extensions"]["device_info"].clone(),
+        customer_info: success["extensions"]["customer_info"].clone(),
+        locale_code: pending.country.into(),
+        activation_bytes: None,
+        rest,
+    })
+}
+
+/// Where the sign-in lives: the audible-cli folder, so both tools share it.
+pub fn auth_file() -> PathBuf {
+    crate::platform::audible_dir().join("audible.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_match_pythons_format() {
+        let t = UNIX_EPOCH + Duration::from_micros(1_764_961_262_123_456);
+        assert_eq!(timestamp(t), "2025-12-05T19:01:02.123456+00:00Z");
+        assert_eq!(
+            timestamp(UNIX_EPOCH + Duration::from_secs(951_782_400)),
+            "2000-02-29T00:00:00.000000+00:00Z"
+        );
+    }
+
+    #[test]
+    fn client_id_is_hex_of_serial_and_device_type() {
+        assert_eq!(client_id("ab"), "616223413243 5a4a5a474c4b324a4a564d".replace(' ', ""));
+    }
+
+    #[test]
+    fn sign_in_address_carries_the_pkce_challenge() {
+        let pending = start_sign_in("uk").unwrap();
+        assert!(pending.url.starts_with("https://www.amazon.co.uk/ap/signin?"));
+        assert!(pending.url.contains("marketPlaceId=A2I9A3Q2GNFNGQ"));
+        assert_eq!(pending.serial.len(), 40);
+        let challenge = B64URL.encode(ring::digest::digest(&ring::digest::SHA256, pending.verifier.as_bytes()));
+        assert!(pending.url.contains(&format!("openid.oa2.code_challenge={challenge}")));
+        assert!(start_sign_in("xx").is_err());
+    }
+
+    #[test]
+    fn finds_the_code_in_the_landing_address() {
+        let url = "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=ANxyz-123&openid.mode=id_res";
+        assert_eq!(code_from(url).unwrap(), "ANxyz-123");
+        assert!(code_from("https://www.amazon.com/ap/maplanding?x=1").is_err());
+        assert!(code_from("https://x/?openid.oa2.authorization_code=a\"b").is_err());
+    }
+
+    #[test]
+    fn reads_activation_bytes_from_the_blob() {
+        let mut blob = b"group_id=1 ".to_vec();
+        let mut tail = vec![0u8; 0x238];
+        tail[..4].copy_from_slice(&0x1a2b_3c4du32.to_le_bytes());
+        blob.extend(tail);
+        assert_eq!(activation_from_blob(&blob).unwrap(), "1a2b3c4d");
+        assert!(activation_from_blob(b"BAD_LOGIN").is_err());
+    }
+
+    /// Both expected values come from the Python audible library, run on the same inputs.
+    #[test]
+    fn signs_and_unlocks_exactly_like_the_reference() {
+        let der = include_bytes!("../tests/fixtures/throwaway-test-key.der");
+        let key = signature::RsaKeyPair::from_der(der).unwrap();
+        let data = "GET\n/1.0/library?num_results=1\n2025-12-05T19:01:02.123456+00:00Z\n\nADPTOKEN";
+        let mut sig = vec![0; key.public().modulus_len()];
+        key.sign(
+            &signature::RSA_PKCS1_SHA256,
+            &ring::rand::SystemRandom::new(),
+            data.as_bytes(),
+            &mut sig,
+        )
+        .unwrap();
+        assert_eq!(
+            B64.encode(sig),
+            "PUvjOXDLXjG659QL5mxnmiVJqzjV2kxldabt1/S9Fg6gVtiJtEZvTN4X6LYOWJOQYFqXr1YH0za8dvTUeW7YHG4429eA53hgqw+oJ0CRpqJrvRpHshFo6b9onYuYZU3ACCo6wJ3oqAik8rTcm/UBmFHPY3ZUzyqHtMvLIiPgGG0qxAuaR3AR4dlLdj/kiwA1BOGiJHKYxOJ0n9nehqUPBIbe+Kfmz1HPNL2N9MrD8DlgCkeKNwgtyCdYdsG7dOTEN8KXMfrABuZ093hnicVufz3OyKXzNitV/azjf6RyTjJJJ0YTAzD9ag70g8C8opYKfdHrc1O9pN7+ry/zFPhadA=="
+        );
+        let voucher = "mO8T/Wx9+jxzg9c/v8mm7qMUFvEl/NKx5yZyuHA/PPYYt/FsnlX5Cpj3oTuCs8t8Np6cWtCfuor7zO3pwkB91S7Xx55jekRs1F37zceG+D31pxR0U8dyUE6h2g8r3TTdfoyUximGJYKXKaLYDKW8XQ==";
+        let (key, iv) = decrypt_voucher(
+            "A2CZJZGLK2JJVM",
+            "SERIAL123",
+            "amzn1.account.TEST",
+            "B0TESTASIN",
+            voucher,
+        )
+        .unwrap();
+        assert_eq!(key, "00112233445566778899aabbccddeeff");
+        assert_eq!(iv, "ffeeddccbbaa99887766554433221100");
+        assert!(decrypt_voucher("A2CZJZGLK2JJVM", "OTHER", "amzn1.account.TEST", "B0TESTASIN", voucher).is_err());
+    }
+
+    #[test]
+    fn query_values_are_percent_encoded() {
+        assert_eq!(
+            query(&[("a b", "x/y&z"), ("k", "Audible,iPhone")]),
+            "a%20b=x%2Fy%26z&k=Audible%2CiPhone"
+        );
+    }
+
+    #[test]
+    fn picks_the_best_aax_codec() {
+        let item = json!({"available_codecs": [
+            {"name": "aax_22_32", "enhanced_codec": "LC_32_22050_stereo"},
+            {"name": "aax_44_128", "enhanced_codec": "LC_128_44100_stereo"},
+            {"name": "mp4_22_64", "enhanced_codec": "x"}]});
+        assert_eq!(best_codec(&item).as_deref(), Some("LC_128_44100_stereo"));
+    }
+}
