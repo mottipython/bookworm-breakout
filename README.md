@@ -30,22 +30,27 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 - 📚 **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*, plus your **wishlist** (🛒 opens the book on Audible).
 - 📤 **Exports your library** as a spreadsheet (CSV) or a cheeky web page with covers.
+- 🔖 **Exports your bookmarks and clips** from the Audible app, notes included, as a spreadsheet.
 - 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
-- ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over.
+- ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over, in best sound (128 kbps) or pocket size (32 kbps, a quarter of the space).
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
 - 🔖 **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
 - ✂️ **Chops them by chapter** if your player likes small bites.
+- 🧩 **Glues books together**: a whole series in one file, every chapter kept as "Book: Chapter", no re-encoding.
 - ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
 - 🔁 **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.
 - 🎙️ **Podcasts too**: episodes in your library show up and break out like books.
 - 📡 **Pokes Audiobookshelf** to rescan the moment a book breaks out, so it appears right away.
 - 🔄 **Shares your spot with Audible**: pause here, carry on in the Audible app, and the other way round.
-- 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
+- 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges, and where you stopped in each book, even after you move, rename or delete the files.
+- ✏️ **Make it yours**: star books, tag them (`#re-read` shows up in search), hide the ones you never want to see, and fix Audible's title, author, narrator, series or year before it breaks out. All kept on your computer.
 - 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
 - 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 2.5× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
 - 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
-- 🧙 **Walks you through sign-in** in your own browser, and lets you switch accounts. No terminal required.
+- 🆕 **Tells you when a new version is out** (one question to GitHub at start; switch it off under *Gear up*).
+- 🧙 **Walks you through sign-in** in your own browser. No terminal required.
+- 👯 **Several accounts at once**: add a partner's account or another country's store and every shelf shows up together; each book downloads through the account that owns it.
 
 Your original downloads are never touched.
 
@@ -70,6 +75,8 @@ Any other distro (Arch, openSUSE and so on): grab the `.AppImage`, make it execu
 chmod +x Bookworm_Breakout-x86_64.AppImage
 ./Bookworm_Breakout-x86_64.AppImage
 ```
+
+On a Raspberry Pi or other 64-bit ARM Linux, take the `aarch64` (or `arm64`) file instead.
 
 It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and takes the graphics, audio and D-Bus libraries from your system. No FUSE is needed.
 
@@ -163,9 +170,10 @@ bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <outp
 bookworm-breakout ~/Downloads ~/Audiobooks
 bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
 bookworm-breakout --folders '{author}/{series}/{sequence} - {title}' ~/Downloads ~/Audiobooks
+bookworm-breakout --glue book1.m4b book2.m4b book3.m4b 'Whole Trilogy.m4b'
 ```
 
-An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from `audible activation-bytes`.
+An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from the app's Audible sign-in.
 
 Exit codes: `0` all good, `1` some books failed, `2` could not start.
 
@@ -176,7 +184,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | "you're missing ffmpeg" | Only happens with `cargo install`. Run the command the app shows, then reopen it. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
-| Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
+| Several accounts | **Gear up → Add another account.** *Sign this one out* sets an added one aside; *Switch account* signs out of all of them. Sign-ins are kept as backups, never deleted. An `.aax`-only book from an added account needs that account's activation bytes in `AUDIBLE_ACTIVATION_BYTES`. |
 | "The window could not open" | No working graphics driver was found (OpenGL or DirectX/Vulkan/Metal). Update your graphics driver; the `bookworm-breakout` command line works meanwhile. |
 | Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
 | Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |
@@ -192,7 +200,7 @@ Use it for **books you paid for, for your own listening**. Don't share the freed
 
 ## Safety
 
-The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file audible-cli uses), readable only by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
+The sign-in is sealed with a key kept in your system keyring (KWallet/GNOME Keyring, Windows Credential Manager, macOS Keychain). No keyring? It falls back to a plain file readable only by you, as audible-cli does. Details and automated checks: [SECURITY.md](SECURITY.md).
 
 ## Friends and credits
 

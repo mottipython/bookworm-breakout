@@ -1,16 +1,14 @@
 //! Sharing your listening position with Audible, so its own apps pick up where you stopped.
-use bookworm_breakout::{Result, audible};
+use bookworm_breakout::Result;
 
-fn client() -> Result<audible::Client> {
-    audible::Client::load(&audible::auth_file())
-}
+use crate::library::client_for;
 
 /// Where Audible thinks you are, in seconds.
 pub fn fetch(asin: &str) -> Result<Option<f64>> {
-    client()?.position(asin)
+    client_for(asin)?.position(asin)
 }
 
 /// Tells Audible where you are.
 pub fn send(asin: &str, seconds: f64) -> Result<()> {
-    client()?.set_position(asin, seconds)
+    client_for(asin)?.set_position(asin, seconds)
 }

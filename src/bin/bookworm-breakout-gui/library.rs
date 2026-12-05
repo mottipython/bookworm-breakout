@@ -11,7 +11,11 @@ use std::{
 
 pub struct Book {
     pub asin: String,
+    /// Audible's details with the user's fixes applied.
     pub meta: Meta,
+    /// Audible's details as they came.
+    pub audible: Meta,
+    pub mark: crate::marks::Mark,
     pub minutes: u64,
     pub added: String,
     pub cover_url: String,
@@ -35,24 +39,29 @@ pub enum Show {
     Listening,
     Finished,
     Wishlist,
+    Hidden,
 }
 
 impl Show {
-    const ALL: [(Show, &str); 6] = [
+    const ALL: [(Show, &str); 7] = [
         (Show::All, "Everything"),
         (Show::NotFreed, "Still locked up"),
         (Show::NotStarted, "Haven't started"),
         (Show::Listening, "Halfway through"),
         (Show::Finished, "Finished"),
         (Show::Wishlist, "Wishlist"),
+        (Show::Hidden, "Hidden"),
     ];
 
     fn wants(self, book: &Book) -> bool {
+        if self == Show::Hidden || book.mark.hidden {
+            return self == Show::Hidden && book.mark.hidden;
+        }
         if book.wished != (self == Show::Wishlist) {
             return false;
         }
         match self {
-            Show::All | Show::Wishlist => true,
+            Show::All | Show::Wishlist | Show::Hidden => true,
             Show::NotFreed => !book.freed,
             Show::NotStarted => !book.finished && book.percent < 1.0,
             Show::Listening => !book.finished && book.percent >= 1.0,
@@ -82,18 +91,21 @@ impl Sort {
 impl Book {
     pub fn from_json(v: &serde_json::Value) -> Self {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let meta = Meta {
+            title: text("title"),
+            author: text("authors"),
+            narrator: text("narrators"),
+            series: text("series_title"),
+            sequence: text("series_sequence"),
+            year: text("release_date").chars().take(4).collect(),
+            description: strip_html(&text("extended_product_description")),
+            asin: text("asin"),
+        };
         Self {
             asin: text("asin"),
-            meta: Meta {
-                title: text("title"),
-                author: text("authors"),
-                narrator: text("narrators"),
-                series: text("series_title"),
-                sequence: text("series_sequence"),
-                year: text("release_date").chars().take(4).collect(),
-                description: strip_html(&text("extended_product_description")),
-                asin: text("asin"),
-            },
+            audible: meta.clone(),
+            meta,
+            mark: crate::marks::Mark::default(),
             minutes: v["runtime_length_min"].as_u64().unwrap_or(0),
             percent: v["percent_complete"].as_f64().unwrap_or(0.0),
             finished: v["is_finished"].as_bool().unwrap_or(false),
@@ -130,7 +142,15 @@ impl Book {
             (name, "") => name.into(),
             (name, number) => format!("{name} #{number}"),
         };
-        [&m.author, &read_by, &length, &series, &self.progress()]
+        let stars = "★".repeat(usize::from(self.mark.stars));
+        let tags = self
+            .mark
+            .tags
+            .iter()
+            .map(|t| format!("#{t}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        [&stars, &m.author, &read_by, &length, &series, &self.progress(), &tags]
             .into_iter()
             .filter(|s| !s.is_empty())
             .cloned()
@@ -160,32 +180,43 @@ pub fn cache_file() -> PathBuf {
     platform::home().join(".cache/bookworm-breakout/library.json")
 }
 
-/// Books already converted, by ASIN, so renamed folders still count.
-fn ledger_file() -> PathBuf {
-    crate::config_dir().join("freed")
+/// ASINs already freed (`freed`) or downloaded (`grabbed`), one a line, whatever happens to the files.
+fn ledger_file(name: &str) -> PathBuf {
+    crate::config_dir().join(name)
+}
+
+fn ledger(name: &str) -> HashSet<String> {
+    let text = fs::read_to_string(ledger_file(name)).unwrap_or_default();
+    text.lines().map(String::from).collect()
+}
+
+fn note(name: &str, asin: &str) {
+    if ledger(name).contains(asin) {
+        return;
+    }
+    let _ = fs::create_dir_all(crate::config_dir());
+    let line = format!("{asin}\n");
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ledger_file(name))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
 pub fn remember(asin: &str) {
-    let mut known = fs::read_to_string(ledger_file()).unwrap_or_default();
-    if !known.lines().any(|l| l == asin) {
-        known.push_str(asin);
-        known.push('\n');
-        let _ = fs::write(ledger_file(), known);
-    }
+    note("freed", asin);
 }
 
 /// Marks which books are already on disk.
 pub fn refresh(books: &mut [Book], source: &str, output: &str, template: &str) {
     let files = downloaded_files(Path::new(source));
-    let ledger = fs::read_to_string(ledger_file()).unwrap_or_default();
-    let ledger: HashSet<&str> = ledger.lines().collect();
+    let (freed, grabbed) = (ledger("freed"), ledger("grabbed"));
     let known = freed_asins(Path::new(output), 4);
     for book in books {
         let prefix = format!("{}_", book.asin);
-        book.downloaded = files.iter().any(|name| name.starts_with(&prefix));
+        book.downloaded = grabbed.contains(&book.asin) || files.iter().any(|name| name.starts_with(&prefix));
         let dir = book_dir(Path::new(output), template, &book.meta);
-        book.freed =
-            ledger.contains(book.asin.as_str()) || known.contains(&book.asin) || dir.is_dir() || has_parts(&dir);
+        book.freed = freed.contains(&book.asin) || known.contains(&book.asin) || dir.is_dir() || has_parts(&dir);
     }
 }
 
@@ -220,6 +251,7 @@ pub fn grab_books(
     send: &Send,
     picked: &[(String, String)],
     dir: &Path,
+    small: bool,
     convert: Option<(
         &Path,
         &bookworm_breakout::Options,
@@ -230,8 +262,11 @@ pub fn grab_books(
     let mut files = Vec::new();
     for (i, (asin, title)) in picked.iter().enumerate() {
         send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
-        match download(send, asin, dir) {
-            Ok(new) => files.extend(new),
+        match download(send, asin, dir, small) {
+            Ok(new) => {
+                note("grabbed", asin);
+                files.extend(new);
+            }
             Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
             Err(e) => send.log(format!("fail  {title}: {e}")),
         }
@@ -246,7 +281,7 @@ pub fn grab_books(
 pub fn pick_new(books: &mut [Book]) -> usize {
     let mut count = 0;
     for book in books {
-        book.picked = !book.wished && !book.downloaded && !book.freed;
+        book.picked = !book.wished && !book.downloaded && !book.freed && !book.mark.hidden;
         count += usize::from(book.picked);
     }
     count
@@ -266,20 +301,68 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Every signed-in account's shelf and wishlist. A book owned twice is listed once, under the first account.
 pub fn fetch_list() -> Result<Vec<Book>> {
-    let client = audible::Client::load(&audible::auth_file())?;
-    let items = client.library()?;
-    // Kept so the player can tell which Audible book a freed file is, and downloads know the parts.
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut wished = Vec::new();
+    for (i, path) in audible::accounts().iter().enumerate() {
+        // The main sign-in goes through stored() so a plain one gets sealed.
+        let client = if i == 0 {
+            audible::Client::stored()
+        } else {
+            audible::Client::load(path)
+        };
+        let account = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let shelf = client.and_then(|c| Ok((c.library()?, c.wishlist().unwrap_or_default())));
+        let (owned, wishes) = match shelf {
+            Ok(found) => found,
+            // An added account failing must not hide the others' books.
+            Err(e) if i > 0 => {
+                eprintln!("{account}: {e}");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        for mut item in owned {
+            let asin = item["asin"].clone();
+            if !items.iter().any(|known| known["asin"] == asin) {
+                item["account"] = account.clone().into();
+                items.push(item);
+            }
+        }
+        wished.extend(wishes);
+    }
+    // Kept so the player can tell which Audible book a freed file is, and downloads know the parts and account.
     let _ = cache_file().parent().map(fs::create_dir_all);
     let _ = fs::write(cache_file(), serde_json::to_string(&items).unwrap_or_default());
     let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
-    // The wishlist is an extra: a failure here only leaves it out.
-    let wished = client.wishlist().unwrap_or_default();
-    books.extend(wished.iter().map(|item| Book {
-        wished: true,
-        ..Book::from_json(item)
-    }));
+    let mut seen = std::collections::HashSet::new();
+    books.extend(
+        wished
+            .iter()
+            .filter(|item| seen.insert(item["asin"].as_str().unwrap_or_default().to_owned()))
+            .map(|item| Book {
+                wished: true,
+                ..Book::from_json(item)
+            }),
+    );
+    crate::marks::attach(&mut books);
     Ok(books)
+}
+
+/// The client of the account that owns `asin`, by the last library listing; the main one otherwise.
+pub fn client_for(asin: &str) -> Result<audible::Client> {
+    let owner = fs::read_to_string(cache_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .and_then(|items| {
+            let item = items.into_iter().find(|i| i["asin"] == asin)?;
+            audible::account_file(item["account"].as_str()?)
+        });
+    match owner {
+        Some(path) if path != audible::auth_file() => audible::Client::load(&path),
+        _ => audible::Client::stored(),
+    }
 }
 
 /// A thumbnail, from the cache if possible.
@@ -310,8 +393,12 @@ fn fetch_covers(send: Send, wanted: Vec<(String, String)>) {
 }
 
 /// Downloads a book, every part of one Audible sells in parts, and its PDF.
-fn download(send: &Send, asin: &str, dir: &Path) -> Result<Vec<PathBuf>> {
-    let client = audible::Client::load(&audible::auth_file())?;
+/// `small` asks for Audible's Normal quality: about a quarter of the size.
+fn download(send: &Send, asin: &str, dir: &Path, small: bool) -> Result<Vec<PathBuf>> {
+    let mut client = client_for(asin)?;
+    if small {
+        client.quality = "Normal";
+    }
     let item = client.item(asin)?;
     let files = client.download(&item, dir, &|done| {
         send.send(Msg::Progress(done));
@@ -347,6 +434,41 @@ impl App {
         });
     }
 
+    /// Saves every bookmark, clip and note from the Audible app as a spreadsheet.
+    fn export_bookmarks(&mut self, ctx: &egui::Context) {
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Spreadsheet (CSV)", &["csv"])
+            .set_file_name("my-bookmarks.csv")
+            .save_file()
+        else {
+            return;
+        };
+        let books: Vec<(String, String, String)> = self
+            .books
+            .iter()
+            .filter(|b| !b.wished)
+            .map(|b| (b.asin.clone(), b.meta.title.clone(), b.meta.author.clone()))
+            .collect();
+        self.job(ctx, move |send| {
+            send.log("Collecting your bookmarks and clips...");
+            let mut rows = Vec::new();
+            for (i, (asin, title, author)) in books.iter().enumerate() {
+                if send.cancelled() {
+                    return send.log("Chickened out of the bookmark export.");
+                }
+                send.send(Msg::Progress(i as f32 / books.len().max(1) as f32));
+                match client_for(asin).and_then(|c| c.annotations(asin)) {
+                    Ok(list) => rows.extend(list.into_iter().map(|a| (title.clone(), author.clone(), a))),
+                    Err(e) => send.log(format!("{title}: {e}")),
+                }
+            }
+            send.log(match fs::write(&file, crate::export::bookmarks_csv(&rows)) {
+                Ok(()) => format!("Exported {} bookmarks and clips to {}", rows.len(), file.display()),
+                Err(e) => format!("Couldn't export: {e}"),
+            });
+        });
+    }
+
     pub fn load(&mut self, ctx: &egui::Context) {
         self.job(ctx, |send| {
             send.log("Peeking at your shelf...");
@@ -371,9 +493,10 @@ impl App {
         let (dir, out, options) = (self.source.clone(), self.output.clone(), self.options.clone());
         let metas = metas(&self.books);
         let shelf = self.shelf();
+        let small = self.saved.small_downloads;
         self.job(ctx, move |send| {
             let out = then_convert.then_some((Path::new(&out), &options, &metas, &shelf));
-            grab_books(send, &picked, Path::new(&dir), out);
+            grab_books(send, &picked, Path::new(&dir), small, out);
         });
     }
 
@@ -387,6 +510,7 @@ impl App {
             return;
         }
         self.toolbar(ui);
+        self.edit_window(ui.ctx());
         card(ui, ORANGE, |ui| {
             ui.set_min_height(ui.available_height() - 44.0);
             let filter = self.filter.to_lowercase();
@@ -407,10 +531,88 @@ impl App {
                 .auto_shrink(false)
                 .show_rows(ui, 56.0, shown.len(), |ui, rows| {
                     for i in rows {
-                        row(ui, &mut self.books[shown[i]]);
+                        if row(ui, &mut self.books[shown[i]]) {
+                            self.editing = Some(self.books[shown[i]].asin.clone());
+                        }
                     }
                 });
         });
+    }
+
+    /// The pencil's window: stars, tags, hiding, and fixes to Audible's details.
+    fn edit_window(&mut self, ctx: &egui::Context) {
+        let Some(asin) = self.editing.clone() else { return };
+        let Some(book) = self.books.iter_mut().find(|b| b.asin == asin) else {
+            self.editing = None;
+            return;
+        };
+        let before = book.mark.clone();
+        let mut open = true;
+        egui::Window::new(&book.audible.title)
+            .id(egui::Id::new("edit-book"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Stars");
+                    for n in 1..=5u8 {
+                        let lit = n <= book.mark.stars;
+                        let star = egui::RichText::new(if lit { "★" } else { "☆" }).color(ORANGE);
+                        if ui.add(egui::Button::new(star).frame(false)).clicked() {
+                            book.mark.stars = if book.mark.stars == n { 0 } else { n };
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Tags");
+                    let mut text = book.mark.tags.join(", ");
+                    let field = egui::TextEdit::singleline(&mut text)
+                        .hint_text("sci-fi, re-read")
+                        .margin(6);
+                    if ui.add(field.desired_width(260.0)).changed() {
+                        book.mark.tags = crate::marks::tags(&text);
+                    }
+                });
+                ui.checkbox(
+                    &mut book.mark.hidden,
+                    "Hide it (and skip it when grabbing the new stuff)",
+                );
+                ui.separator();
+                ui.colored_label(
+                    MUTED,
+                    "Fix the details. Blank keeps Audible's. Used for folders and tags when it breaks out.",
+                );
+                let audible = book.audible.clone();
+                let shown = [
+                    &audible.title,
+                    &audible.author,
+                    &audible.narrator,
+                    &audible.series,
+                    &audible.sequence,
+                    &audible.year,
+                ];
+                egui::Grid::new("fix").num_columns(2).show(ui, |ui| {
+                    for ((name, value), theirs) in book.mark.fix.fields().into_iter().zip(shown) {
+                        ui.label(name);
+                        ui.add(
+                            egui::TextEdit::singleline(value)
+                                .hint_text(theirs.as_str())
+                                .desired_width(260.0),
+                        );
+                        ui.end_row();
+                    }
+                });
+            });
+        if book.mark != before {
+            book.meta = book.mark.fix.apply(&book.audible);
+            if let Err(e) = crate::marks::save(&asin, &book.mark) {
+                self.log.push(format!("Couldn't save your marks: {e}"));
+            }
+        }
+        if !open {
+            self.editing = None;
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -437,6 +639,13 @@ impl App {
             }
             if ui.button("Export").clicked() {
                 self.export();
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Export bookmarks"))
+                .on_hover_text("Bookmarks, clips and notes from the Audible app, as a spreadsheet")
+                .clicked()
+            {
+                self.export_bookmarks(ui.ctx());
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -493,7 +702,9 @@ impl App {
     }
 }
 
-fn row(ui: &mut egui::Ui, book: &mut Book) {
+/// One book in the list; true when its pencil was pressed.
+fn row(ui: &mut egui::Ui, book: &mut Book) -> bool {
+    let mut edit = false;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 56.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -506,6 +717,10 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
             } else {
                 ui.checkbox(&mut book.picked, "");
             }
+            edit = ui
+                .small_button("✏")
+                .on_hover_text("Stars, tags, hide, fix the details")
+                .clicked();
             let size = egui::vec2(52.0, 52.0);
             match &book.cover {
                 Some(cover) => {
@@ -543,6 +758,7 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
             });
         },
     );
+    edit
 }
 
 pub fn set_cover(books: &mut [Book], ctx: &egui::Context, asin: &str, image: egui::ColorImage) {

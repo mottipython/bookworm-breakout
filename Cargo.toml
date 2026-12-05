@@ -1,6 +1,6 @@
 [package]
 name = "bookworm-breakout"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 
 description = "Download your own Audible books and convert them to M4B for Audiobookshelf"
@@ -20,6 +20,7 @@ base64 = "0.22"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+keyring = "4.2"
 
 [profile.release]
 lto = true

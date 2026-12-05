@@ -214,7 +214,7 @@ fn real_chapters(input: &Path, asin: &str, seconds: f64) -> Vec<Chapter> {
     if asin.len() != 10 {
         return Vec::new();
     }
-    let reply = audible::Client::load(&audible::auth_file()).and_then(|c| c.chapters(asin));
+    let reply = audible::Client::stored().and_then(|c| c.chapters(asin));
     reply
         .map(|r| parse_chapters(&r.to_string(), seconds))
         .unwrap_or_default()
@@ -885,5 +885,217 @@ mod tests {
         let json = format!(r#"{{"content_license":{{"license_response":{{"key":"{hex}","iv":"{hex}"}}}}}}"#);
         assert_eq!(parse_voucher(&json), Some((hex.into(), hex.into())));
         assert_eq!(parse_voucher("{}"), None);
+    }
+}
+
+/// The audio stream's codec, sample rate and channels, which a lossless merge needs to match.
+fn audio_shape(file: &Path) -> Result<String> {
+    let text = run(command(tool("ffprobe"))
+        .args(["-v", "error", "-select_streams", "a:0"])
+        .args([
+            "-show_entries",
+            "stream=codec_name,sample_rate,channels",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file))?;
+    Ok(text.trim().to_owned())
+}
+
+/// Chapters for books glued end to end: each book's own chapters as "Book: Chapter",
+/// or one chapter per book when it has none.
+pub fn merged_chapters(books: &[(String, f64, Vec<Chapter>)]) -> Vec<Chapter> {
+    let mut out = Vec::new();
+    let mut offset = 0.0;
+    for (title, seconds, chapters) in books {
+        if chapters.is_empty() {
+            out.push(Chapter {
+                start: offset,
+                end: offset + seconds,
+                title: title.clone(),
+            });
+        }
+        for c in chapters {
+            out.push(Chapter {
+                start: offset + c.start,
+                end: offset + c.end.min(*seconds),
+                title: if c.title.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title}: {}", c.title)
+                },
+            });
+        }
+        offset += seconds;
+    }
+    out
+}
+
+/// Glues freed books (all M4B or all MP3, same sound settings) into one file without re-encoding.
+/// The cover comes from the first book. `progress` gets 0.0 to 1.0 and returns false to cancel.
+pub fn merge(files: &[PathBuf], output: &Path, meta: &Meta, progress: &dyn Fn(f32) -> bool) -> Result<String> {
+    if files.len() < 2 {
+        return Err("pick at least two books to glue together".into());
+    }
+    let mp3 = files.iter().all(|f| has_extension(f, "mp3"));
+    if !mp3 && !files.iter().all(|f| ["m4b", "m4a"].iter().any(|e| has_extension(f, e))) {
+        return Err("glue M4Bs with M4Bs or MP3s with MP3s, not a mix".into());
+    }
+    let shape = audio_shape(&files[0])?;
+    let mut books = Vec::new();
+    for file in files {
+        if audio_shape(file)? != shape {
+            return Err(format!(
+                "{} sounds different from the first book (another quality?), so it can't be glued without re-encoding",
+                file.display()
+            ));
+        }
+        let info = probe(file)?;
+        let title = if info.meta.title.is_empty() {
+            file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+        } else {
+            info.meta.title
+        };
+        books.push((title, info.seconds, info.chapters));
+    }
+    let total: f64 = books.iter().map(|b| b.1).sum();
+    let work = std::env::temp_dir().join(format!("bookworm-merge-{}", std::process::id()));
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let list = work.join("list.txt");
+    let quoted: String = files
+        .iter()
+        .map(|f| {
+            let path = fs::canonicalize(f).unwrap_or_else(|_| f.clone());
+            format!("file '{}'\n", path.to_string_lossy().replace('\'', r"'\''"))
+        })
+        .collect();
+    let chapters = work.join("chapters.txt");
+    let written = fs::write(&list, format!("ffconcat version 1.0\n{quoted}"))
+        .and_then(|()| fs::write(&chapters, ffmetadata(&merged_chapters(&books))));
+    if let Err(e) = written {
+        let _ = fs::remove_dir_all(&work);
+        return Err(e.to_string());
+    }
+    let part = output.with_extension("part");
+    let mut args: Vec<String> = owned(&["-f", "concat", "-safe", "0", "-i"]).collect();
+    args.push(list.display().to_string());
+    args.extend(["-i".into(), chapters.display().to_string()]);
+    args.extend(["-i".into(), files[0].display().to_string()]);
+    args.extend(owned(&[
+        "-map",
+        "0:a",
+        "-map",
+        "2:v?",
+        "-map_metadata",
+        "1",
+        "-map_chapters",
+        "1",
+    ]));
+    args.extend(owned(&["-c", "copy", "-disposition:v", "attached_pic"]));
+    args.extend(tags(meta));
+    args.extend(owned(if mp3 {
+        &["-id3v2_version", "3", "-f", "mp3"]
+    } else {
+        &["-f", "mp4"]
+    }));
+    args.push(part.display().to_string());
+    let result = ffmpeg(&args, &|seconds| progress((seconds / total.max(1.0)) as f32));
+    let _ = fs::remove_dir_all(&work);
+    if let Err(e) = result {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    fs::rename(&part, output).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Glued {} books into {} ({:.1} h)",
+        files.len(),
+        output.display(),
+        total / 3600.0
+    ))
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn merged_chapters_follow_each_other() {
+        let one = vec![
+            Chapter {
+                start: 0.0,
+                end: 10.0,
+                title: "Opening".into(),
+            },
+            Chapter {
+                start: 10.0,
+                end: 25.0,
+                title: String::new(),
+            },
+        ];
+        let list = merged_chapters(&[("Book 1".into(), 20.0, one), ("Book 2".into(), 5.0, Vec::new())]);
+        let got: Vec<_> = list.iter().map(|c| (c.start, c.end, c.title.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (0.0, 10.0, "Book 1: Opening"),
+                (10.0, 20.0, "Book 1"),
+                (20.0, 25.0, "Book 2")
+            ]
+        );
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn glues_two_books_losslessly() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-glue-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = |name: &str, secs: &str| {
+            let path = dir.join(name);
+            let ok = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=frequency=440:duration={secs}"),
+                ])
+                .args([
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "-metadata",
+                    &format!("title={name}"),
+                    "-f",
+                    "mp4",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            path
+        };
+        let files = [book("one.m4b", "3"), book("it's two.m4b", "2")];
+        let out = dir.join("glued.m4b");
+        let meta = Meta {
+            title: "Both".into(),
+            ..Meta::default()
+        };
+        merge(&files, &out, &meta, &|_| true).unwrap();
+        let info = probe(&out).unwrap();
+        assert!((info.seconds - 5.0).abs() < 0.2, "{}", info.seconds);
+        assert_eq!(info.chapters.len(), 2);
+        let titles: Vec<_> = info.chapters.iter().map(|c| c.title.clone()).collect();
+        assert_eq!(titles, ["one.m4b", "it's two.m4b"]);
+        assert!(merge(&[files[0].clone(), dir.join("x.mp3")], &out, &meta, &|_| true).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

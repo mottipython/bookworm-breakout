@@ -1,7 +1,7 @@
 #![no_main]
 //! Book tags become folder names, so they must never escape the output folder.
 //! File names and metadata.opf text are untrusted too.
-use bookworm_breakout::{Meta, asin_of, book_dir, clean, opf, opf_asin, parse_bytes, parse_chapters, parse_voucher, report::scrub};
+use bookworm_breakout::{Meta, audible::parse_annotations, asin_of, book_dir, clean, opf, opf_asin, parse_bytes, parse_chapters, parse_voucher, report::scrub};
 use libfuzzer_sys::fuzz_target;
 use std::path::{Component, Path};
 
@@ -19,6 +19,10 @@ fuzz_target!(|input: (&str, &str, &str)| {
     let clean_text = scrub(text);
     assert!(clean_text.chars().count() <= 300);
     assert_eq!(scrub(&clean_text), clean_text);
+    if let Ok(json) = serde_json::from_str(text) {
+        let list = parse_annotations(&json);
+        assert!(list.windows(2).all(|w| w[0].start <= w[1].start || w[0].start.is_nan() || w[1].start.is_nan()));
+    }
     let mut last = 0.0;
     for c in parse_chapters(text, 3600.0) {
         assert!(c.start >= last && c.end > c.start && c.end <= 3600.0 && !c.title.is_empty());

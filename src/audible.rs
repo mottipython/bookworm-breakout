@@ -7,7 +7,11 @@ use crate::{
     report::{self, coded},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
-use ring::{rand::SecureRandom, signature};
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+    signature,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -110,8 +114,14 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// Reads a sign-in file, plain JSON or sealed with the keyring key.
     pub fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.starts_with(SEALED) {
+            let plain = open(&keyring_key(false)?, &bytes)?;
+            return serde_json::from_slice(&plain).map_err(|e| format!("{}: {e}", path.display()));
+        }
+        let text = String::from_utf8_lossy(&bytes);
         // Older tools saved this file readable by everyone; the device key inside should not be.
         #[cfg(unix)]
         {
@@ -123,20 +133,65 @@ impl Auth {
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Writes plain JSON, readable only by the owner.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        write_private(
+            path,
+            serde_json::to_string_pretty(self)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )
+    }
+
+    /// Saves the sign-in where the app looks for it: sealed when the system keyring works,
+    /// else plain JSON as audible-cli writes it.
+    pub fn store(&self) -> Result<()> {
+        if let Some(path) = override_file() {
+            return self.save(&path);
         }
-        let part = path.with_extension("json.part");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&part).map_err(|e| e.to_string())?;
-        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&part, path).map_err(|e| e.to_string())
+        self.store_to(&sealed_file(), &plain_file())
+    }
+
+    /// Saves one more account next to the main one and returns its file.
+    pub fn store_extra(&self) -> Result<PathBuf> {
+        let dir = crate::platform::audible_dir();
+        let taken = extra_accounts();
+        let n = (1..)
+            .find(|n| !taken.iter().any(|f| account_number(f) == Some(*n)))
+            .unwrap_or(1);
+        let (sealed, plain) = (
+            dir.join(format!("bookworm-account-{n}.sealed")),
+            dir.join(format!("bookworm-account-{n}.json")),
+        );
+        self.store_to(&sealed, &plain)?;
+        Ok(if sealed.exists() { sealed } else { plain })
+    }
+
+    fn store_to(&self, sealed: &Path, plain: &Path) -> Result<()> {
+        match self.seal_to(sealed) {
+            Ok(()) => Ok(()),
+            // A sealed file we can't refresh must not be shadowed by a stale one, so only fall back without it.
+            Err(e) if sealed.exists() => Err(e),
+            Err(_) => self.save(plain),
+        }
+    }
+
+    fn seal(&self) -> Result<()> {
+        self.seal_to(&sealed_file())
+    }
+
+    fn seal_to(&self, path: &Path) -> Result<()> {
+        let text = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        write_private(path, &seal(&keyring_key(true)?, &text)?)
+    }
+
+    /// The account holder's name and store, for telling accounts apart. Never the email.
+    pub fn label(&self) -> String {
+        let name = self.customer_info["given_name"]
+            .as_str()
+            .or(self.customer_info["name"].as_str())
+            .unwrap_or("Audible");
+        format!("{name} ({})", self.locale_code)
     }
 
     fn info(&self, section: &str, key: &str) -> Result<String> {
@@ -209,6 +264,8 @@ pub struct Client {
     key: signature::RsaKeyPair,
     domain: &'static str,
     agent: ureq::Agent,
+    /// `High` (the default) or `Normal`, Audible's smaller download.
+    pub quality: &'static str,
 }
 
 impl Client {
@@ -226,11 +283,23 @@ impl Client {
             key,
             domain,
             agent,
+            quality: "High",
         })
     }
 
     pub fn load(path: &Path) -> Result<Self> {
         Self::new(Auth::load(path)?)
+    }
+
+    /// The app's own sign-in. A plain one is sealed into the keyring the first time;
+    /// the plain file stays, since audible-cli may use it.
+    pub fn stored() -> Result<Self> {
+        let path = auth_file();
+        let auth = Auth::load(&path)?;
+        if path == plain_file() && override_file().is_none() {
+            let _ = auth.seal();
+        }
+        Self::new(auth)
     }
 
     pub fn domain(&self) -> &str {
@@ -430,7 +499,7 @@ impl Client {
         check_asin(asin)?;
         let body = json!({
             "supported_drm_types": ["Mpeg", "Adrm"],
-            "quality": "High",
+            "quality": self.quality,
             "consumption_type": "Download",
             "response_groups": "last_position_heard,pdf_url,content_reference",
         });
@@ -473,6 +542,7 @@ impl Client {
             voucher,
         )?;
         Ok(License {
+            size: meta["content_reference"]["content_size_in_bytes"].as_u64(),
             url: url.into(),
             codec: meta["content_reference"]["content_format"]
                 .as_str()
@@ -583,6 +653,25 @@ impl Client {
     }
 
     /// Where Audible thinks you are in a book, in seconds.
+    /// Bookmarks, clips and notes saved in the Audible app for one title, oldest first.
+    pub fn annotations(&self, asin: &str) -> Result<Vec<Annotation>> {
+        let path = format!(
+            "/FionaCDEServiceEngine/sidecar?{}",
+            query(&[("type", "AUDI"), ("key", asin)])
+        );
+        let mut reply = self.send("GET", "https://cde-ta-g7g.amazon.com", &path, None, &[])?;
+        let status = reply.status();
+        let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        if status.as_u16() == 404 {
+            return Ok(Vec::new());
+        }
+        if !status.is_success() {
+            return Err(format!("Audible said {} to the bookmarks request", status.as_u16()));
+        }
+        let json: Value = serde_json::from_str(&text).map_err(|e| format!("bookmarks didn't parse: {e}"))?;
+        Ok(parse_annotations(&json))
+    }
+
     pub fn position(&self, asin: &str) -> Result<Option<f64>> {
         check_asin(asin)?;
         let reply = self.get("1.0/annotations/lastpositions", &[("asins", asin)])?;
@@ -666,15 +755,6 @@ fn file_title(title: &str) -> String {
     out.trim_matches('_').chars().take(80).collect()
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    file.write_all(data).map_err(|e| e.to_string())
-}
-
 /// Copies a download into `path` through a `.part` file, so a stopped download leaves nothing behind.
 fn save_stream(
     mut from: Box<dyn Read + Send>,
@@ -718,15 +798,14 @@ fn save_stream(
 
 /// Activation bytes for `.aax` files: from the sign-in file, or fetched once and saved there.
 pub fn saved_activation_bytes() -> Result<String> {
-    let path = auth_file();
-    let client = Client::load(&path).map_err(|_| "not signed in to Audible yet")?;
+    let client = Client::stored().map_err(|_| "not signed in to Audible yet")?;
     if let Some(bytes) = client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
         return Ok(bytes);
     }
     let bytes = client.activation_bytes()?;
     let mut auth = client.auth;
     auth.activation_bytes = Some(bytes.clone());
-    auth.save(&path)?;
+    auth.store()?;
     Ok(bytes)
 }
 
@@ -746,6 +825,8 @@ pub struct License {
     pub codec: String,
     pub key: String,
     pub iv: String,
+    /// What Audible says the download weighs, when it says.
+    pub size: Option<u64>,
 }
 
 pub fn check_asin(asin: &str) -> Result<()> {
@@ -1049,19 +1130,233 @@ fn register(pending: &Pending, address: &str) -> Result<Auth> {
     })
 }
 
-/// Where the sign-in lives: the audible-cli folder, so both tools share it.
+/// One bookmark, clip or note from the Audible app. Times are in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Annotation {
+    pub kind: &'static str,
+    pub start: f64,
+    pub end: Option<f64>,
+    pub created: String,
+    pub title: String,
+    pub note: String,
+}
+
+/// The `payload.records` of a sidecar answer; the last-heard marker is skipped.
+pub fn parse_annotations(json: &Value) -> Vec<Annotation> {
+    let seconds = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| v.as_f64())
+            .map(|ms| ms / 1000.0)
+    };
+    let mut list: Vec<Annotation> = json["payload"]["records"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            let kind = match r["type"].as_str()? {
+                "audible.bookmark" => "bookmark",
+                "audible.clip" => "clip",
+                "audible.note" => "note",
+                _ => return None,
+            };
+            let text = |key: &str| r["metadata"][key].as_str().unwrap_or_default().to_owned();
+            Some(Annotation {
+                kind,
+                start: seconds(&r["startPosition"])?,
+                end: seconds(&r["endPosition"]),
+                created: r["creationTime"].as_str().unwrap_or_default().to_owned(),
+                title: text("title"),
+                note: text("note"),
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| a.start.total_cmp(&b.start));
+    list
+}
+
+/// Where the sign-in lives: the sealed file when there is one, else audible-cli's plain `audible.json`.
 ///
 /// `BOOKWORM_AUDIBLE_AUTH` points at a different file, which the daily canary uses.
 pub fn auth_file() -> PathBuf {
-    if let Some(path) = std::env::var_os("BOOKWORM_AUDIBLE_AUTH").filter(|p| !p.is_empty()) {
-        return path.into();
-    }
+    override_file().unwrap_or_else(|| {
+        let sealed = sealed_file();
+        if sealed.exists() { sealed } else { plain_file() }
+    })
+}
+
+fn override_file() -> Option<PathBuf> {
+    std::env::var_os("BOOKWORM_AUDIBLE_AUTH")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+fn plain_file() -> PathBuf {
     crate::platform::audible_dir().join("audible.json")
+}
+
+fn sealed_file() -> PathBuf {
+    crate::platform::audible_dir().join("bookworm-sign-in.sealed")
+}
+
+/// Accounts added after the main one: `bookworm-account-<n>.sealed` (or `.json` without a keyring).
+pub fn extra_accounts() -> Vec<PathBuf> {
+    if override_file().is_some() {
+        return Vec::new();
+    }
+    let mut list: Vec<PathBuf> = fs::read_dir(crate::platform::audible_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| account_number(p).is_some())
+        .collect();
+    list.sort_by_key(|p| account_number(p));
+    list
+}
+
+fn account_number(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("bookworm-account-")?;
+    let number = rest.strip_suffix(".sealed").or_else(|| rest.strip_suffix(".json"))?;
+    number.parse().ok()
+}
+
+/// Every signed-in account: the main one first, then the added ones.
+pub fn accounts() -> Vec<PathBuf> {
+    let main = auth_file();
+    main.exists()
+        .then_some(main)
+        .into_iter()
+        .chain(extra_accounts())
+        .collect()
+}
+
+/// The sign-in file an account name (a file name from [`accounts`]) points at, if it is one of ours.
+pub fn account_file(name: &str) -> Option<PathBuf> {
+    accounts()
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|f| f.to_string_lossy() == name))
+}
+
+/// audible-cli's plain sign-in, when it is still there next to a sealed one.
+pub fn plain_copy_left() -> Option<PathBuf> {
+    (override_file().is_none() && sealed_file().exists())
+        .then(plain_file)
+        .filter(|p| p.exists())
+}
+
+const SEALED: &[u8] = b"bookworm-sealed-v1\n";
+
+/// The 32-byte key that seals the sign-in, kept in the system keyring and made on first use.
+fn keyring_key(create: bool) -> Result<[u8; 32]> {
+    let entry = keyring::Entry::new("bookworm-breakout", "sign-in key").map_err(|e| format!("keyring: {e}"))?;
+    match entry.get_secret() {
+        Ok(key) => key
+            .try_into()
+            .map_err(|_| "keyring: the stored key is the wrong length".into()),
+        Err(keyring::Error::NoEntry) if create => {
+            let mut key = [0u8; 32];
+            SystemRandom::new().fill(&mut key).map_err(|_| "no randomness")?;
+            entry.set_secret(&key).map_err(|e| format!("keyring: {e}"))?;
+            Ok(key)
+        }
+        Err(e) => Err(format!("keyring: {e}")),
+    }
+}
+
+fn gcm(key: &[u8; 32]) -> Result<aead::LessSafeKey> {
+    Ok(aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| "bad sealing key")?,
+    ))
+}
+
+/// AES-256-GCM: header, 12-byte nonce, ciphertext and tag.
+fn seal(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; aead::NONCE_LEN];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| "no randomness")?;
+    let mut data = plain.to_vec();
+    gcm(key)?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(SEALED),
+            &mut data,
+        )
+        .map_err(|_| "sealing failed")?;
+    Ok([SEALED, &nonce, &data].concat())
+}
+
+fn open(key: &[u8; 32], file: &[u8]) -> Result<Vec<u8>> {
+    let body = file.strip_prefix(SEALED).ok_or("not a sealed sign-in")?;
+    if body.len() < aead::NONCE_LEN {
+        return Err("the sealed sign-in is cut short".into());
+    }
+    let (nonce, data) = body.split_at(aead::NONCE_LEN);
+    let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| "bad nonce")?;
+    let mut data = data.to_vec();
+    let plain = gcm(key)?
+        .open_in_place(nonce, aead::Aad::from(SEALED), &mut data)
+        .map_err(|_| "the sealed sign-in does not match the keyring key (damaged, or a different keyring)")?;
+    Ok(plain.to_vec())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let part = path.with_extension("part");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&part).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&part, path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_bookmarks_and_clips_from_the_sidecar() {
+        let json = json!({"payload": {"records": [
+            {"type": "audible.clip", "startPosition": "65000", "endPosition": "90500",
+             "creationTime": "2026-01-02 03:04:05.0", "metadata": {"note": "good bit", "title": "Clip"}},
+            {"type": "audible.last_heard", "startPosition": "1"},
+            {"type": "audible.bookmark", "startPosition": "1000", "creationTime": "x"},
+        ]}});
+        let list = parse_annotations(&json);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].kind, list[0].start, list[0].end), ("bookmark", 1.0, None));
+        assert_eq!(
+            (list[1].kind, list[1].end, list[1].note.as_str()),
+            ("clip", Some(90.5), "good bit")
+        );
+    }
+
+    #[test]
+    fn numbers_added_accounts() {
+        assert_eq!(account_number(Path::new("/x/bookworm-account-12.sealed")), Some(12));
+        assert_eq!(account_number(Path::new("bookworm-account-3.json")), Some(3));
+        assert_eq!(account_number(Path::new("bookworm-account-x.json")), None);
+        assert_eq!(account_number(Path::new("audible.json")), None);
+    }
+
+    #[test]
+    fn sealed_sign_in_round_trips_and_rejects_tampering() {
+        let key = [7u8; 32];
+        let sealed = seal(&key, b"{\"adp_token\":\"x\"}").unwrap();
+        assert!(sealed.starts_with(SEALED));
+        assert_eq!(open(&key, &sealed).unwrap(), b"{\"adp_token\":\"x\"}");
+        assert!(open(&[8u8; 32], &sealed).is_err());
+        let mut bent = sealed.clone();
+        *bent.last_mut().unwrap() ^= 1;
+        assert!(open(&key, &bent).is_err());
+        assert!(open(&key, &sealed[..SEALED.len() + 4]).is_err());
+    }
 
     #[test]
     fn timestamps_match_pythons_format() {

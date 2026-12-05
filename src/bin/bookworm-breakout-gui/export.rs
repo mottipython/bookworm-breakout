@@ -1,5 +1,6 @@
 //! The library as a spreadsheet or a web page.
 use crate::library::Book;
+use bookworm_breakout::audible::Annotation;
 
 fn cell(text: &str) -> String {
     // A leading = + - or @ would run as a formula in a spreadsheet.
@@ -12,12 +13,14 @@ fn cell(text: &str) -> String {
 }
 
 pub fn csv(books: &[&Book]) -> String {
-    let mut out =
-        String::from("Title,Author,Narrator,Series,Number,Year,Minutes,Added,Progress,Freed,ASIN,Description\n");
+    let mut out = String::from(
+        "Title,Author,Narrator,Series,Number,Year,Minutes,Added,Progress,Freed,Stars,Tags,ASIN,Description\n",
+    );
     for b in books {
         let m = &b.meta;
         let minutes = b.minutes.to_string();
         let freed = if b.freed { "yes" } else { "no" };
+        let (stars, tags) = (b.mark.stars.to_string(), b.mark.tags.join(", "));
         let row = [
             &m.title,
             &m.author,
@@ -29,8 +32,36 @@ pub fn csv(books: &[&Book]) -> String {
             &b.added,
             &b.progress(),
             freed,
+            &stars,
+            &tags,
             &b.asin,
             &m.description,
+        ];
+        out.push_str(&row.map(cell).join(","));
+        out.push('\n');
+    }
+    out
+}
+
+fn clock(seconds: f64) -> String {
+    let s = seconds as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Bookmarks, clips and notes as a spreadsheet, one row each, grouped by book.
+pub fn bookmarks_csv(rows: &[(String, String, Annotation)]) -> String {
+    let mut out = String::from("Book,Author,Kind,At,Until,Saved,Title,Note\n");
+    for (book, author, a) in rows {
+        let until = a.end.map(clock).unwrap_or_default();
+        let row = [
+            book,
+            author,
+            a.kind,
+            &clock(a.start),
+            &until,
+            &a.created,
+            &a.title,
+            &a.note,
         ];
         out.push_str(&row.map(cell).join(","));
         out.push('\n');

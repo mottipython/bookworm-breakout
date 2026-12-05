@@ -9,7 +9,7 @@ use std::{io::Read, process::Command};
 #[test]
 #[ignore = "talks to Audible with a real account"]
 fn real_account_end_to_end() {
-    let client = Client::load(&auth_file()).expect("signed in");
+    let client = Client::stored().expect("signed in");
     let library = client.library().expect("library");
     println!("library: {} items", library.len());
     assert!(!library.is_empty());
@@ -184,4 +184,56 @@ fn canary() {
         (!parsed.is_empty()).then_some(()).ok_or("no chapters came back".into())
     });
     println!("canary passed");
+}
+
+/// Prints only the shape of the bookmarks answer for every title: counts per kind, never the text.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn annotations_shape() {
+    let client = Client::stored().expect("signed in");
+    let mut kinds = std::collections::BTreeMap::new();
+    let mut titles = 0;
+    for book in client.library().expect("library") {
+        let list = client.annotations(book["asin"].as_str().unwrap()).expect("annotations");
+        titles += usize::from(!list.is_empty());
+        for a in list {
+            *kinds.entry(a.kind).or_insert(0) += 1;
+        }
+    }
+    println!("titles with annotations: {titles}; by kind: {kinds:?}");
+}
+
+/// Asks for one title at both qualities and prints codec and size only.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn quality_choice() {
+    let mut client = Client::stored().expect("signed in");
+    let asin = std::env::var("LIVE_ASIN").unwrap_or_else(|_| "B09VJ85G7V".into());
+    for quality in ["High", "Normal"] {
+        client.quality = quality;
+        let l = client.license(&asin).expect("licence");
+        println!("{quality}: codec {}, {:?} bytes", l.codec, l.size);
+    }
+}
+
+/// Adds the same account a second time in a throwaway folder (set AUDIBLE_CONFIG_DIR) and lists both.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn second_account() {
+    use bookworm_breakout::audible::{Auth, accounts};
+    let auth = Auth::load(&auth_file()).expect("signed in");
+    let extra = auth.store_extra().expect("store extra");
+    let all = accounts();
+    println!(
+        "accounts: {}, extra is sealed: {}",
+        all.len(),
+        extra.extension().is_some_and(|e| e == "sealed")
+    );
+    for path in all {
+        println!(
+            "library via {}: {} items",
+            path.file_name().unwrap().to_string_lossy(),
+            Client::load(&path).unwrap().library().unwrap().len()
+        );
+    }
 }

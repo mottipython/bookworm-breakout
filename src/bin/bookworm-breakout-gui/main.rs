@@ -5,10 +5,12 @@ mod abs;
 mod background;
 mod export;
 mod library;
+mod marks;
 mod player;
 mod settings;
 mod spot;
 mod theme;
+mod update;
 
 use bookworm_breakout::{
     CANCELLED, Meta, Options, activation_for, audible, book_dir, convert, inputs, platform, report,
@@ -38,6 +40,8 @@ pub enum Msg {
     Progress(f32),
     /// Audiobookshelf libraries, as (id, name).
     Libraries(Vec<(String, String)>),
+    /// A newer release's tag.
+    Update(String),
     Idle,
 }
 
@@ -95,6 +99,14 @@ pub struct App {
     pending_sync: bool,
     started: bool,
     confirm_switch: bool,
+    /// A newer release's tag, once GitHub has answered.
+    update: Option<String>,
+    /// The book whose pencil window is open.
+    editing: Option<String>,
+    /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
+    accounts: Vec<(PathBuf, String)>,
+    /// The sign-in under way adds an account instead of replacing the main one.
+    adding: bool,
     cancel: Arc<AtomicBool>,
     player: player::Player,
     tx: mpsc::Sender<Msg>,
@@ -199,6 +211,10 @@ impl App {
             pending_sync: false,
             started: false,
             confirm_switch: false,
+            update: None,
+            editing: None,
+            accounts: Vec::new(),
+            adding: false,
             cancel: Arc::new(AtomicBool::new(false)),
             player: player::Player::new(),
             tx,
@@ -251,6 +267,7 @@ impl App {
                         .push(format!("Audiobookshelf answered: {} book librar(ies).", list.len()));
                     self.abs_libraries = list;
                 }
+                Msg::Update(tag) => self.update = Some(tag),
                 Msg::Idle => {
                     self.busy = false;
                     self.progress = None;
@@ -269,14 +286,69 @@ impl App {
             return;
         };
         let reply = std::mem::take(&mut self.reply);
+        let adding = std::mem::take(&mut self.adding);
+        self.accounts.clear();
         self.job(ctx, move |send| {
-            let signed =
-                audible::finish_sign_in(&pending, reply.trim()).and_then(|auth| auth.save(&audible::auth_file()));
-            match signed.and_then(|()| audible::saved_activation_bytes()) {
-                Ok(_) => send.log("Signed in. Go raid your shelf."),
+            let auth = audible::finish_sign_in(&pending, reply.trim());
+            let signed = if adding {
+                auth.and_then(|a| a.store_extra()).map(|_| ())
+            } else {
+                auth.and_then(|a| a.store())
+                    .and_then(|()| audible::saved_activation_bytes().map(|_| ()))
+            };
+            match signed {
+                Ok(()) if adding => send.log("Another account joined the party. Look again on the shelf."),
+                Ok(()) => send.log("Signed in. Go raid your shelf."),
                 Err(e) => send.log(e),
             }
         });
+    }
+
+    /// The signed-in accounts and their names, read again when the list was cleared.
+    fn accounts(&mut self, ui: &mut egui::Ui) {
+        if self.accounts.is_empty() && !self.busy {
+            self.accounts = audible::accounts()
+                .into_iter()
+                .map(|path| {
+                    let label = audible::Auth::load(&path).map_or_else(|_| "an account".into(), |a| a.label());
+                    (path, label)
+                })
+                .collect();
+        }
+        let mut drop = None;
+        for (i, (path, label)) in self.accounts.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.colored_label(MUTED, format!("Signed in: {label}"));
+                if i > 0 && ui.small_button("Sign this one out").clicked() {
+                    drop = Some(path.clone());
+                }
+            });
+        }
+        if let Some(path) = drop {
+            // Kept beside the others under a name the app no longer reads, like the main switch.
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let aside = path.with_file_name(format!("{name}.signed-out-{stamp}"));
+            self.log.push(match fs::rename(&path, &aside) {
+                Ok(()) => format!("Signed out. The sign-in is kept as {}", aside.display()),
+                Err(e) => format!("Couldn't sign out: {e}"),
+            });
+            self.accounts.clear();
+        }
+        if self.adding {
+            self.sign_in(ui);
+            if ui.button("Never mind").clicked() {
+                (self.adding, self.login) = (false, None);
+            }
+        } else if ui
+            .button("Add another account")
+            .on_hover_text("Another Audible account or store. Its books join the shelf.")
+            .clicked()
+        {
+            self.adding = true;
+        }
     }
 
     fn setup(&mut self, ui: &mut egui::Ui) {
@@ -294,6 +366,24 @@ impl App {
             step(ui, 1, "Show your library card", signed_in());
             if signed_in() {
                 ui.colored_label(MUTED, "Signed in to Audible. Go raid your shelf.");
+                self.accounts(ui);
+                if let Some(plain) = audible::plain_copy_left() {
+                    ui.colored_label(
+                        MUTED,
+                        format!(
+                            "Your sign-in is locked with the system keyring now. An unlocked copy is still at {} (audible-cli reads it).",
+                            plain.display()
+                        ),
+                    );
+                    if ui.button("Remove the unlocked copy").clicked() {
+                        match fs::remove_file(&plain) {
+                            Ok(()) => self.log.push(
+                                "Removed the unlocked sign-in. audible-cli will need its own sign-in now.".into(),
+                            ),
+                            Err(e) => self.log.push(format!("Couldn't remove {}: {e}", plain.display())),
+                        }
+                    }
+                }
                 self.switch_account(ui);
                 return;
             }
@@ -301,10 +391,21 @@ impl App {
         });
         card(ui, PINK, |ui| self.audiobookshelf(ui));
         card(ui, TEAL, |ui| self.watcher(ui));
+        self.update_check(ui);
     }
 
     pub fn shelf(&self) -> abs::Server {
         self.saved.shelf()
+    }
+
+    fn update_check(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .checkbox(&mut self.saved.check_updates, "Tell me when a new version is out")
+            .on_hover_text("Asks GitHub once when the app starts. Nothing about you or your books is sent.")
+            .changed()
+        {
+            self.saved.save();
+        }
     }
 
     fn watcher(&mut self, ui: &mut egui::Ui) {
@@ -492,6 +593,16 @@ impl App {
             });
             ui.checkbox(&mut self.options.split, "Chop into one file per chapter");
             ui.horizontal(|ui| {
+                ui.label("Download");
+                let before = self.saved.small_downloads;
+                ui.selectable_value(&mut self.saved.small_downloads, false, "Best sound (128 kbps)");
+                ui.selectable_value(&mut self.saved.small_downloads, true, "Pocket size (32 kbps, a quarter the space)")
+                    .on_hover_text("Audible's Normal quality. Fine for speech, not for music. Books already downloaded stay as they are.");
+                if before != self.saved.small_downloads {
+                    self.saved.save();
+                }
+            });
+            ui.horizontal(|ui| {
                 ui.label("Folders");
                 let field = egui::TextEdit::singleline(&mut self.options.template).margin(8);
                 ui.add(field.desired_width(f32::INFINITY));
@@ -528,6 +639,57 @@ impl App {
                 let _ = fs::create_dir_all(&self.output);
                 platform::open_folder(Path::new(&self.output));
             }
+            if ui
+                .button("Glue books together")
+                .on_hover_text(
+                    "Join freed books, a whole series say, into one file with every chapter. No re-encoding.",
+                )
+                .clicked()
+            {
+                self.glue(ui.ctx());
+            }
+        });
+    }
+
+    /// Joins freed books into one, in file-name order, named after the file the user saves.
+    fn glue(&mut self, ctx: &egui::Context) {
+        let Some(mut files) = rfd::FileDialog::new()
+            .set_title("Pick the books to glue, in any order (they go by file name)")
+            .add_filter("Freed books", &["m4b", "m4a", "mp3"])
+            .set_directory(&self.output)
+            .pick_files()
+        else {
+            return;
+        };
+        files.sort();
+        let ext = files[0]
+            .extension()
+            .map_or("m4b".into(), |e| e.to_string_lossy().into_owned());
+        let Some(output) = rfd::FileDialog::new()
+            .set_title("Name the glued book")
+            .set_directory(&self.output)
+            .set_file_name(format!("Glued.{ext}"))
+            .save_file()
+        else {
+            return;
+        };
+        self.job(ctx, move |send| {
+            send.log(format!("Gluing {} books...", files.len()));
+            let first = bookworm_breakout::probe(&files[0]).map(|i| i.meta).unwrap_or_default();
+            let meta = Meta {
+                title: output.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                description: String::new(),
+                ..first
+            };
+            let progress = |p| {
+                send.send(Msg::Progress(p));
+                !send.cancelled()
+            };
+            send.log(match bookworm_breakout::merge(&files, &output, &meta, &progress) {
+                Err(e) if e == CANCELLED => "Chickened out of the gluing.".into(),
+                Err(e) => format!("Couldn't glue: {e}"),
+                Ok(line) => line,
+            });
         });
     }
 
@@ -557,6 +719,13 @@ impl App {
                 (Tab::Listen, "4. Have a listen"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, name);
+            }
+            if let Some(tag) = &self.update
+                && ui
+                    .button(egui::RichText::new(format!("{tag} is out! Grab it")).color(ORANGE))
+                    .clicked()
+            {
+                platform::open_url(update::PAGE);
             }
             if self.busy {
                 ui.spinner();
@@ -606,6 +775,15 @@ impl eframe::App for App {
         self.receive(ui.ctx());
         if !self.started {
             self.started = true;
+            if self.saved.check_updates {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                thread::spawn(move || {
+                    if let Some(tag) = update::newer() {
+                        let _ = tx.send(Msg::Update(tag));
+                        ctx.request_repaint();
+                    }
+                });
+            }
             if self.autosync && signed_in() {
                 self.pending_sync = true;
                 self.load(ui.ctx());
