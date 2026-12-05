@@ -43,7 +43,13 @@ pub fn code_of(line: &str) -> Option<&str> {
 /// Removes what is personal from an error text: paths, ASINs, emails, tokens and URL queries.
 pub fn scrub(text: &str) -> String {
     let words: Vec<String> = text.split_whitespace().map(scrub_word).collect();
-    words.join(" ").chars().take(300).collect()
+    words
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 fn scrub_word(word: &str) -> String {
@@ -73,22 +79,23 @@ fn scrub_word(word: &str) -> String {
 }
 
 fn mask_asins(text: &str) -> String {
-    let mut out = String::new();
-    let mut run = String::new();
-    for c in text.chars().chain(std::iter::once('\0')) {
-        if c.is_ascii_alphanumeric() {
-            run.push(c);
-            continue;
-        }
+    let flush = |run: &str| {
         let digits = run.bytes().filter(u8::is_ascii_digit).count();
         let asin = run.len() == 10 && digits > 0 && (digits == 10 || run.starts_with('B'));
-        out.push_str(if asin { "<asin>" } else { &run });
-        run.clear();
-        if c != '\0' {
+        if asin { "<asin>" } else { run }.to_owned()
+    };
+    let mut out = String::new();
+    let mut run = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            run.push(c);
+        } else {
+            out.push_str(&flush(&run));
+            run.clear();
             out.push(c);
         }
     }
-    out
+    out + &flush(&run)
 }
 
 fn encode(text: &str) -> String {
@@ -158,7 +165,7 @@ mod tests {
     fn scrub_keeps_plain_errors_and_caps_length() {
         assert_eq!(scrub("Audible said 403: no way"), "Audible said 403: no way");
         assert_eq!(scrub("ISBN 0123456789 and B000000000x"), "ISBN <asin> and B000000000x");
-        assert_eq!(scrub(&"word ".repeat(200)).chars().count(), 300);
+        assert_eq!(scrub(&"word ".repeat(200)).chars().count(), 299);
         assert_eq!(scrub(""), "");
     }
 
