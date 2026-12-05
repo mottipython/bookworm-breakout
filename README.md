@@ -42,7 +42,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 🎙️ **Podcasts too**: episodes in your library show up and break out like books.
 - 📡 **Pokes Audiobookshelf** to rescan the moment a book breaks out, so it appears right away.
 - 🔄 **Shares your spot with Audible**: pause here, carry on in the Audible app, and the other way round.
-- 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
+- 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges, and where you stopped in each book, even after you move, rename or delete the files.
 - ✏️ **Make it yours**: star books, tag them (`#re-read` shows up in search), hide the ones you never want to see, and fix Audible's title, author, narrator, series or year before it breaks out. All kept on your computer.
 - 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.

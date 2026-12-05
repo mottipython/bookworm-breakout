@@ -86,6 +86,18 @@ struct Entry {
     author: String,
     /// One file, or a folder of chapter files in order.
     files: Vec<PathBuf>,
+    /// Audible's id from the book folder's metadata.opf, so saved spots survive moves and renames.
+    asin: Option<String>,
+}
+
+impl Entry {
+    /// What a saved spot or bookmark for file `i` is filed under: the ASIN when known, else the path.
+    fn key(&self, i: usize) -> String {
+        match &self.asin {
+            Some(asin) => format!("asin:{asin}#{i}"),
+            None => self.files[i].to_string_lossy().into_owned(),
+        }
+    }
 }
 
 /// A chapter of the whole book: inside one file, or a whole chapter file.
@@ -202,15 +214,19 @@ fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
         return entries.push(Entry {
             name: name_of(book),
             author,
+            asin: book.and_then(read_asin),
             files,
         });
     }
+    // A metadata.opf names the book only when its folder holds just the one file.
+    let asin = (files.len() == 1).then(|| read_asin(dir)).flatten();
     for file in files {
         let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let author = name_of(file.parent().and_then(Path::parent));
         entries.push(Entry {
             name,
             author,
+            asin: asin.clone(),
             files: vec![file],
         });
     }
@@ -326,7 +342,31 @@ impl Player {
     }
 
     fn file_key(&self) -> Option<String> {
-        self.current_file().map(|f| f.to_string_lossy().into_owned())
+        let t = self.track.as_ref()?;
+        let entry = self.entries.get(t.entry)?;
+        (t.file < entry.files.len()).then(|| entry.key(t.file))
+    }
+
+    /// Moves spots and bookmarks saved under a file's path to its ASIN key, once per book.
+    fn adopt_keys(&mut self) {
+        let mut moved = false;
+        for entry in self.entries.iter().filter(|e| e.asin.is_some()) {
+            for (i, file) in entry.files.iter().enumerate() {
+                let path = file.to_string_lossy().into_owned();
+                if let Some(spot) = self.positions.remove(&path) {
+                    self.positions.entry(entry.key(i)).or_insert(spot);
+                    moved = true;
+                }
+                if let Some(marks) = self.bookmarks.remove(&path) {
+                    self.bookmarks.entry(entry.key(i)).or_default().extend(marks);
+                    moved = true;
+                }
+            }
+        }
+        if moved {
+            self.save();
+            self.save_bookmarks();
+        }
     }
 
     /// Seconds into the current file.
@@ -608,6 +648,7 @@ impl Player {
             }
             scan(&root, 5, &mut self.entries);
             self.scanned_from = Some(root);
+            self.adopt_keys();
         }
         let ctx = ui.ctx().clone();
         if self.hiccup.swap(false, Ordering::Relaxed) && self.device.is_some() {
@@ -978,7 +1019,7 @@ impl Player {
                         continue;
                     }
                     let now = self.track.as_ref().is_some_and(|t| t.entry == i);
-                    let saved = self.positions.get(&*entry.files[0].to_string_lossy()).copied();
+                    let saved = self.positions.get(&entry.key(0)).copied();
                     ui.horizontal(|ui| {
                         let mut title = egui::RichText::new(&entry.name);
                         if now {
@@ -996,9 +1037,9 @@ impl Player {
             });
         if let Some(i) = clicked {
             // For chapter files, carry on in the last one you were in.
-            let files = &self.entries[i].files;
-            let started = |f: &PathBuf| self.positions.get(&*f.to_string_lossy()).is_some_and(|s| *s > 1.0);
-            let file = files.iter().rposition(started).unwrap_or(0);
+            let entry = &self.entries[i];
+            let started = |f: usize| self.positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0);
+            let file = (0..entry.files.len()).rposition(started).unwrap_or(0);
             let ctx = ui.ctx().clone();
             if let Err(e) = self.open(&ctx, i, file, None) {
                 log.push(e);

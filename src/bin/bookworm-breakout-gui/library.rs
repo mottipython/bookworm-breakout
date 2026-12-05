@@ -180,32 +180,43 @@ pub fn cache_file() -> PathBuf {
     platform::home().join(".cache/bookworm-breakout/library.json")
 }
 
-/// Books already converted, by ASIN, so renamed folders still count.
-fn ledger_file() -> PathBuf {
-    crate::config_dir().join("freed")
+/// ASINs already freed (`freed`) or downloaded (`grabbed`), one a line, whatever happens to the files.
+fn ledger_file(name: &str) -> PathBuf {
+    crate::config_dir().join(name)
+}
+
+fn ledger(name: &str) -> HashSet<String> {
+    let text = fs::read_to_string(ledger_file(name)).unwrap_or_default();
+    text.lines().map(String::from).collect()
+}
+
+fn note(name: &str, asin: &str) {
+    if ledger(name).contains(asin) {
+        return;
+    }
+    let _ = fs::create_dir_all(crate::config_dir());
+    let line = format!("{asin}\n");
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ledger_file(name))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
 pub fn remember(asin: &str) {
-    let mut known = fs::read_to_string(ledger_file()).unwrap_or_default();
-    if !known.lines().any(|l| l == asin) {
-        known.push_str(asin);
-        known.push('\n');
-        let _ = fs::write(ledger_file(), known);
-    }
+    note("freed", asin);
 }
 
 /// Marks which books are already on disk.
 pub fn refresh(books: &mut [Book], source: &str, output: &str, template: &str) {
     let files = downloaded_files(Path::new(source));
-    let ledger = fs::read_to_string(ledger_file()).unwrap_or_default();
-    let ledger: HashSet<&str> = ledger.lines().collect();
+    let (freed, grabbed) = (ledger("freed"), ledger("grabbed"));
     let known = freed_asins(Path::new(output), 4);
     for book in books {
         let prefix = format!("{}_", book.asin);
-        book.downloaded = files.iter().any(|name| name.starts_with(&prefix));
+        book.downloaded = grabbed.contains(&book.asin) || files.iter().any(|name| name.starts_with(&prefix));
         let dir = book_dir(Path::new(output), template, &book.meta);
-        book.freed =
-            ledger.contains(book.asin.as_str()) || known.contains(&book.asin) || dir.is_dir() || has_parts(&dir);
+        book.freed = freed.contains(&book.asin) || known.contains(&book.asin) || dir.is_dir() || has_parts(&dir);
     }
 }
 
@@ -252,7 +263,10 @@ pub fn grab_books(
     for (i, (asin, title)) in picked.iter().enumerate() {
         send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
         match download(send, asin, dir, small) {
-            Ok(new) => files.extend(new),
+            Ok(new) => {
+                note("grabbed", asin);
+                files.extend(new);
+            }
             Err(e) if e == bookworm_breakout::CANCELLED => return send.log("Chickened out."),
             Err(e) => send.log(format!("fail  {title}: {e}")),
         }

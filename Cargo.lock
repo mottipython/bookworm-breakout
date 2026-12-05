@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "bookworm-breakout"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
