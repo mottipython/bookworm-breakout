@@ -15,6 +15,23 @@ fn real_account_end_to_end() {
         .filter(|b| b["parts"].as_array().is_some_and(|p| !p.is_empty()))
         .count();
     println!("multi-part books: {parts}");
+    if let Some(book) = library
+        .iter()
+        .find(|b| b["parts"].as_array().is_some_and(|p| !p.is_empty()))
+    {
+        let parts: Vec<&str> = book["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        println!(
+            "{} parts; whole book licensed through the parent: {}",
+            parts.len(),
+            client.license(book["asin"].as_str().unwrap()).is_ok()
+        );
+    }
+    println!("wishlist: {} items", client.wishlist().expect("wishlist").len());
 
     let bytes = client.activation_bytes().expect("activation bytes");
     let stored = client.auth.activation_bytes.clone();

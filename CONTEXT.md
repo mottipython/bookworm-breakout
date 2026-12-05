@@ -11,7 +11,7 @@
 - `abs.rs` Audiobookshelf (`GET /api/libraries`, `POST /api/libraries/{id}/scan`, bearer token); tested against a fake server.
 - `spot.rs` Audible positions: read `1.0/annotations/lastpositions?asins=`, write `PUT 1.0/lastpositions/{asin}` with `acr` from content metadata. Audible's runtime matches the freed file's length. The write side has not been run against the real account.
 - `background.rs` watcher: `--tray` (`--now` checks at once); port 47211 is the single-instance lock and control channel; ksni tray on Linux only (no GTK needed), no icon elsewhere; autostart via `~/.config/autostart`, the `HKCU\...\Run` key, or a LaunchAgent.
-- Multi-part books: the parent's `relationships` (component children, ordered by `sort`) list the parts; each is licensed and saved under its own ASIN.
+- Multi-part books: Audible refuses part ASINs now and licenses the whole book through the parent ASIN, so only the parent is downloaded. Podcasts: shows (`Periodical`/`PodcastParent` with children) are swapped for their episodes via `1.0/library?parent_asin=`. The wishlist pages from 0, 50 a page; the library from 1, 1000 a page.
 - Freed detection: ledger, the template folder, ASINs in any `metadata.opf` under the output, or "Title Part N" folders.
 - Not yet tried: PDF companions (no PDFs in the owner's library); window sign-in on a fresh account; Windows and macOS by hand; the player by ear; auto-grab on launch.
 - Linux build needs `alsa-lib-devel` (Fedora) or `libasound2-dev` (Debian).

@@ -183,6 +183,6 @@ The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file au
 
 ## Friends and credits
 
-Built on [ffmpeg](https://ffmpeg.org/) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Want a more mature tool? Try [Libation](https://github.com/rmcrackan/Libation) or [OpenAudible](https://openaudible.org/).
+Built on [ffmpeg](https://ffmpeg.org/) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Hat tip to [Libation](https://github.com/rmcrackan/Libation) and [OpenAudible](https://openaudible.org/), who broke out first.
 
 The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code is [MIT](LICENSE).

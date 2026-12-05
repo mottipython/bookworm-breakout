@@ -325,16 +325,28 @@ impl Client {
     }
 
     /// Every page of a paged list such as `1.0/library`.
-    fn all_pages(&self, path: &str, field: &str, groups: &str) -> Result<Vec<Value>> {
+    /// The library counts pages from 1 and takes 1000 a page; the wishlist counts from 0 and takes 50.
+    fn all_pages(
+        &self,
+        path: &str,
+        field: &str,
+        groups: &str,
+        (first, size): (u32, usize),
+        extra: &[(&str, &str)],
+    ) -> Result<Vec<Value>> {
         let mut items = Vec::new();
-        for page in 1..=100 {
+        let per_page = size.to_string();
+        for page in first..first + 200 {
             let page = page.to_string();
-            let reply = self.get(
-                path,
-                &[("num_results", "1000"), ("page", &page), ("response_groups", groups)],
-            )?;
+            let mut params = vec![
+                ("num_results", per_page.as_str()),
+                ("page", page.as_str()),
+                ("response_groups", groups),
+            ];
+            params.extend_from_slice(extra);
+            let reply = self.get(path, &params)?;
             let batch = reply[field].as_array().cloned().unwrap_or_default();
-            let done = batch.len() < 1000;
+            let done = batch.len() < size;
             items.extend(batch);
             if done {
                 break;
@@ -343,21 +355,28 @@ impl Client {
         Ok(items)
     }
 
-    /// The library, flattened into the shape the rest of the app uses.
+    /// The library, flattened into the shape the rest of the app uses. Podcasts are swapped for their episodes.
     pub fn library(&self) -> Result<Vec<Value>> {
         let groups = "contributors,media,product_attrs,product_desc,product_extended_attrs,series,\
                       relationships,is_finished,percent_complete,pdf_url";
-        Ok(self
-            .all_pages("1.0/library", "items", groups)?
-            .iter()
-            .map(flatten)
-            .collect())
+        let mut items = Vec::new();
+        for item in self.all_pages("1.0/library", "items", groups, (1, 1000), &[])? {
+            if !is_podcast(&item) {
+                items.push(flatten(&item));
+                continue;
+            }
+            let asin = item["asin"].as_str().unwrap_or_default();
+            check_asin(asin)?;
+            let episodes = self.all_pages("1.0/library", "items", groups, (1, 1000), &[("parent_asin", asin)])?;
+            items.extend(episodes.iter().map(flatten));
+        }
+        Ok(items)
     }
 
     pub fn wishlist(&self) -> Result<Vec<Value>> {
         let groups = "contributors,media,product_attrs,product_desc,product_extended_attrs,series";
         Ok(self
-            .all_pages("1.0/wishlist", "products", groups)?
+            .all_pages("1.0/wishlist", "products", groups, (0, 50), &[])?
             .iter()
             .map(flatten)
             .collect())
@@ -472,62 +491,19 @@ impl Client {
 }
 
 impl Client {
-    /// Downloads a book, or every part of one Audible sells in parts, plus its companion PDF.
-    /// `progress` gets 0 to 1 and returns false to stop. Files already in `dir` are kept, not fetched again.
-    /// `item` is a flattened library entry (see [`flatten`]); its parts, PDF flag and AAX codec are used.
+    /// Downloads a book plus its companion PDF. Books Audible once sold in parts come whole
+    /// through the parent ASIN; it refuses part ASINs ("Audio Part asins are no longer supported").
+    /// `progress` gets 0 to 1 and returns false to stop. A book already in `dir` is not fetched again.
+    /// `item` is a flattened library entry (see [`flatten`]); its PDF flag and AAX codec are used.
     pub fn download(&self, item: &Value, dir: &Path, progress: &dyn Fn(f32) -> bool) -> Result<Vec<PathBuf>> {
         let text = |key: &str| item[key].as_str().unwrap_or_default();
         let (asin, title) = (text("asin"), text("title"));
         check_asin(asin)?;
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let parts: Vec<&str> = item["parts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let ids = if parts.is_empty() { vec![asin] } else { parts };
-        let count = ids.len() as f32;
-        let mut files = Vec::new();
-        for (i, id) in ids.iter().enumerate() {
-            check_asin(id)?;
-            if let Some(found) = already_there(dir, id) {
-                files.push(found);
-                continue;
-            }
-            let name = if ids.len() > 1 {
-                format!("{title} Part {}", i + 1)
-            } else {
-                title.to_owned()
-            };
-            let step = |done: f32| progress((i as f32 + done) / count);
-            let path = match self.license(id) {
-                Ok(license) => {
-                    let path = dir.join(format!(
-                        "{id}_{}-{}.aaxc",
-                        file_title(&name),
-                        file_title(&license.codec)
-                    ));
-                    let (stream, length) = self.open(&license.url)?;
-                    save_stream(stream, length, &path, &step)?;
-                    let voucher = json!({"content_license": {"asin": id, "license_response": {"key": license.key, "iv": license.iv}}});
-                    write_private(&path.with_extension("voucher"), voucher.to_string().as_bytes())?;
-                    path
-                }
-                // Older books may only come as `.aax`, unlocked with the activation bytes.
-                Err(e) => {
-                    let codec = text("codec");
-                    if ids.len() > 1 || codec.is_empty() || e.contains("won't hand") {
-                        return Err(e);
-                    }
-                    let path = dir.join(format!("{id}_{}-{}.aax", file_title(&name), file_title(codec)));
-                    let (stream, length) = self.open(&self.aax_url(id, codec))?;
-                    save_stream(stream, length, &path, &step)?;
-                    path
-                }
-            };
-            files.push(path);
-        }
+        let files = match already_there(dir, asin) {
+            Some(found) => vec![found],
+            None => vec![self.fetch_audio(asin, title, text("codec"), dir, progress)?],
+        };
         if item["has_pdf"].as_bool().unwrap_or(false) {
             let pdf = dir.join(format!("{asin}_{}.pdf", file_title(title)));
             if !pdf.exists()
@@ -573,6 +549,40 @@ impl Client {
         let body = json!({"acr": acr, "asin": asin, "position_ms": (seconds * 1000.0) as u64});
         self.api("PUT", &format!("1.0/lastpositions/{asin}"), &[], Some(&body))
             .map(|_| ())
+    }
+}
+
+impl Client {
+    fn fetch_audio(
+        &self,
+        asin: &str,
+        title: &str,
+        codec: &str,
+        dir: &Path,
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<PathBuf> {
+        match self.license(asin) {
+            Ok(license) => {
+                let path = dir.join(format!(
+                    "{asin}_{}-{}.aaxc",
+                    file_title(title),
+                    file_title(&license.codec)
+                ));
+                let (stream, length) = self.open(&license.url)?;
+                save_stream(stream, length, &path, progress)?;
+                let voucher = json!({"content_license": {"asin": asin, "license_response": {"key": license.key, "iv": license.iv}}});
+                write_private(&path.with_extension("voucher"), voucher.to_string().as_bytes())?;
+                Ok(path)
+            }
+            // Older books may only come as `.aax`, unlocked with the activation bytes.
+            Err(e) if !codec.is_empty() && !e.contains("won't hand") => {
+                let path = dir.join(format!("{asin}_{}-{}.aax", file_title(title), file_title(codec)));
+                let (stream, length) = self.open(&self.aax_url(asin, codec))?;
+                save_stream(stream, length, &path, progress)?;
+                Ok(path)
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -735,6 +745,15 @@ pub fn decrypt_voucher(
         (Some(key), Some(iv)) if key.len() == 32 && iv.len() == 32 => Ok((key, iv)),
         _ => Err("voucher didn't decrypt".into()),
     }
+}
+
+/// A podcast show, whose episodes are the things to download.
+fn is_podcast(item: &Value) -> bool {
+    let kind = item["content_delivery_type"].as_str().unwrap_or_default();
+    let has_children = item["relationships"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|r| r["relationship_to_product"] == "child"));
+    (kind == "Periodical" || kind == "PodcastParent" || item["content_type"] == "Podcast") && has_children
 }
 
 /// One library or wishlist item, flattened into simple fields.

@@ -35,7 +35,9 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [x] Setup becomes one card: pick a store, sign in, paste the address.
 - [~] Live check against the owner's account: library, activation bytes, positions, and an AAXC download through
       `Client::download` that the CLI converts to a playable M4B with cover and opf (done 2026-12-05).
-      Still to try: a fresh sign-in through the window, a multi-part book, an AAX-only book, a PDF, the window end to end.
+      Multi-part books: Audible now refuses part ASINs ("Audio Part asins are no longer supported") and licenses
+      the whole book through the parent, so downloads use the parent only. Library count matches audible-cli (13).
+      Still to try: a fresh sign-in through the window, an AAX-only book, a PDF, a podcast, the window end to end.
 
 ## 3. ffmpeg in every package
 
