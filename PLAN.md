@@ -45,6 +45,7 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [ ] macOS: LGPL build compiled in CI (arm64 and x86_64), cached.
 - [ ] Ship as `ffmpeg`/`ffprobe` next to the app (`/usr/lib/bookworm-breakout/` in RPM/DEB); `platform::tool` looks there first.
 - [ ] Include ffmpeg's licence and a source link in every package.
+- [x] AppImage for other Linux distros (`packaging/linux/appimage.sh`, `appimage` release job); ffmpeg goes in once the ffmpeg task lands.
 
 ## 4. Knowing when Amazon breaks it
 
