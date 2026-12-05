@@ -13,6 +13,7 @@ use std::{
 
 pub mod audible;
 pub mod platform;
+pub mod report;
 use platform::{command, tool};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -283,7 +284,7 @@ pub fn activation_bytes() -> Result<String> {
         Ok(v) => v,
         Err(_) => audible::saved_activation_bytes()?,
     };
-    parse_bytes(&text).ok_or_else(|| "no activation bytes; sign in first".into())
+    parse_bytes(&text).ok_or_else(|| report::coded(report::ACTIVATION, "no activation bytes; sign in first"))
 }
 
 /// The key and IV from the `.voucher` file saved beside an `.aaxc`.
@@ -308,7 +309,7 @@ fn unlock(input: &Path, activation: Option<&str>) -> Result<Vec<String>> {
         let (key, iv) = parse_voucher(&text).ok_or("unreadable voucher file")?;
         return Ok(vec!["-audible_key".into(), key, "-audible_iv".into(), iv]);
     }
-    let bytes = activation.ok_or("no activation bytes; sign in first")?;
+    let bytes = activation.ok_or_else(|| report::coded(report::ACTIVATION, "no activation bytes; sign in first"))?;
     Ok(vec!["-activation_bytes".into(), bytes.into()])
 }
 
@@ -377,7 +378,14 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64) -> bool) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
+        .map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::NotFound {
+                report::FFMPEG_MISSING
+            } else {
+                report::CONVERT
+            };
+            report::coded(code, format!("ffmpeg: {e}"))
+        })?;
     // Drained on the side so a chatty ffmpeg cannot stall.
     let stderr = child.stderr.take();
     let errors = thread::spawn(move || {
@@ -404,7 +412,10 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64) -> bool) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(format!("ffmpeg: {}", errors.lines().last().unwrap_or("failed")))
+        Err(report::coded(
+            report::CONVERT,
+            format!("ffmpeg: {}", errors.lines().last().unwrap_or("failed")),
+        ))
     }
 }
 

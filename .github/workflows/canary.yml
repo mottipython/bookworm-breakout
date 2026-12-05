@@ -1,0 +1,65 @@
+name: Audible canary
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    # The secret is never exposed to pull requests or other branches.
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      AUDIBLE_CANARY_AUTH: ${{ secrets.AUDIBLE_CANARY_AUTH }}
+      CANARY_ASIN: ${{ vars.CANARY_ASIN }}
+    steps:
+      - name: Skip without the secret
+        if: env.AUDIBLE_CANARY_AUTH == ''
+        run: echo "::notice::canary skipped: no AUDIBLE_CANARY_AUTH secret"
+      - uses: actions/checkout@v7
+        if: env.AUDIBLE_CANARY_AUTH != ''
+      - name: System libraries
+        if: env.AUDIBLE_CANARY_AUTH != ''
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libasound2-dev ffmpeg
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.AUDIBLE_CANARY_AUTH != ''
+      - uses: Swatinem/rust-cache@v2
+        if: env.AUDIBLE_CANARY_AUTH != ''
+      - name: Run the canary
+        if: env.AUDIBLE_CANARY_AUTH != ''
+        run: |
+          umask 077
+          auth=$(mktemp)
+          printf '%s' "$AUDIBLE_CANARY_AUTH" >"$auth"
+          export BOOKWORM_AUDIBLE_AUTH="$auth"
+          set +e
+          cargo test --release --test live canary -- --ignored --nocapture >canary.log 2>&1
+          status=$?
+          rm -f "$auth"
+          grep -E '^(canary|test )' canary.log || true
+          exit $status
+      - name: Open, update or close the canary issue
+        if: always() && env.AUDIBLE_CANARY_AUTH != ''
+        run: |
+          existing=$(gh issue list --label canary --state open --json number --jq '.[0].number // empty')
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "${{ job.status }}" = success ]; then
+            [ -z "$existing" ] || gh issue close "$existing" --comment "The canary passes again: $run_url"
+            exit 0
+          fi
+          step=$(grep -E '^canary FAILED' canary.log | head -1 | cut -c1-400)
+          [ -n "$step" ] || step="canary FAILED at: the run did not finish (see the run log)"
+          body=$(printf 'The daily Audible canary failed.\n\n```\n%s\n```\n\nRun: %s' "$step" "$run_url")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Audible canary failed" --label canary --body "$body"
+          fi

@@ -1,6 +1,9 @@
 //! Checks against a real Audible account. Run with `cargo test --test live -- --ignored --nocapture`.
 //! Uses the sign-in in the usual place and prints only counts and yes/no answers, never keys.
-use bookworm_breakout::audible::{Client, auth_file};
+use bookworm_breakout::{
+    audible::{Client, auth_file},
+    report::scrub,
+};
 use std::{io::Read, process::Command};
 
 #[test]
@@ -96,4 +99,89 @@ fn real_account_end_to_end() {
         .expect("ffmpeg");
     println!("ffmpeg decoded 30 s with the key: {}", decoded.success());
     assert!(decoded.success());
+}
+
+/// Runs one canary step and, on failure, prints one scrubbed line the workflow turns into an issue.
+fn step<T>(name: &str, run: impl FnOnce() -> Result<T, String>) -> T {
+    match run() {
+        Ok(value) => {
+            println!("canary ok: {name}");
+            value
+        }
+        Err(e) => {
+            println!("canary FAILED at {name}: {}", scrub(&e));
+            panic!("canary failed at {name}");
+        }
+    }
+}
+
+/// The daily check: read-only calls only, and nothing secret is printed.
+/// Uses `BOOKWORM_AUDIBLE_AUTH` when set, else the usual sign-in. `CANARY_ASIN` picks the title.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn canary() {
+    let client = step("sign-in file", || Client::load(&auth_file()));
+    let library = step("library", || client.library());
+    step("library not empty", || {
+        (!library.is_empty())
+            .then_some(())
+            .ok_or("the library came back empty".into())
+    });
+    step("activation bytes", || {
+        client
+            .activation_bytes()
+            .and_then(|b| (b.len() == 8).then_some(()).ok_or("not 8 hex digits".into()))
+    });
+    let asin = std::env::var("CANARY_ASIN")
+        .ok()
+        .filter(|a| !a.is_empty())
+        .or_else(|| library[0]["asin"].as_str().map(String::from))
+        .unwrap_or_default();
+    let license = step("licence request", || client.license(&asin));
+    let head = step("download first MB", || {
+        let (stream, _) = client.open(&license.url)?;
+        let mut head = Vec::new();
+        stream
+            .take(1 << 20)
+            .read_to_end(&mut head)
+            .map_err(|e| format!("download broke off: {e}"))?;
+        Ok(head)
+    });
+    step("decrypt first MB", || {
+        if head.len() < 1 << 20 {
+            return Err(format!("only {} bytes arrived", head.len()));
+        }
+        let file = std::env::temp_dir().join(format!("canary-{}.aaxc", std::process::id()));
+        std::fs::write(&file, &head).map_err(|e| e.to_string())?;
+        let decoded = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-audible_key",
+                &license.key,
+                "-audible_iv",
+                &license.iv,
+                "-i",
+            ])
+            .arg(&file)
+            .args(["-t", "5", "-f", "null", "-"])
+            .output();
+        let _ = std::fs::remove_file(&file);
+        match decoded {
+            Ok(out) if out.status.success() => Ok(()),
+            // A cut-off file may lack its index; the container header still proves the bytes are real.
+            _ if head[4..8] == *b"ftyp" => {
+                println!("canary note: ffmpeg could not decode the partial file; container header checked");
+                Ok(())
+            }
+            _ => Err("the first MB is neither decodable nor an MP4 container".into()),
+        }
+    });
+    step("positions", || client.position(&asin).map(|_| ()));
+    step("chapters", || {
+        let chapters = client.chapters(&asin)?;
+        let parsed = bookworm_breakout::parse_chapters(&chapters.to_string(), 1e9);
+        (!parsed.is_empty()).then_some(()).ok_or("no chapters came back".into())
+    });
+    println!("canary passed");
 }

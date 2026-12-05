@@ -10,7 +10,9 @@ mod settings;
 mod spot;
 mod theme;
 
-use bookworm_breakout::{CANCELLED, Meta, Options, activation_for, audible, book_dir, convert, inputs, platform};
+use bookworm_breakout::{
+    CANCELLED, Meta, Options, activation_for, audible, book_dir, convert, inputs, platform, report,
+};
 use eframe::egui;
 use library::{Book, Show, Sort};
 use std::{
@@ -579,8 +581,21 @@ impl App {
                 if self.log.is_empty() {
                     ui.colored_label(MUTED, "The bookworm is napping. zzz");
                 }
-                for line in &self.log {
-                    ui.label(egui::RichText::new(line).small().color(MUTED));
+                let last_coded = self.log.iter().rposition(|l| report::code_of(l).is_some());
+                for (i, line) in self.log.iter().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(line).small().color(MUTED));
+                        if last_coded == Some(i)
+                            && ui
+                                .small_button(egui::RichText::new("Tattle to the devs").color(ORANGE))
+                                .on_hover_text(
+                                    "Opens a pre-filled GitHub issue: error code, app version, OS. Nothing personal.",
+                                )
+                                .clicked()
+                        {
+                            platform::open_url(&report::issue_url(line));
+                        }
+                    });
                 }
             });
     }

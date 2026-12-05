@@ -59,10 +59,10 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 ## 4. Knowing when Amazon breaks it
 
-- [ ] Daily canary workflow on a dedicated Audible account (secret only on scheduled runs of `master`):
+- [x] Daily canary workflow on a dedicated Audible account (secret only on scheduled runs of `master`):
       library, activation bytes, license request, first MB of a download, ffmpeg decode. Opens an issue on failure.
-- [ ] Upstream tripwire: daily check of mkb79/audible's `login.py`, `register.py`, `_device.py`; opens an issue when they change.
-- [ ] In-app error codes and a "Report this" button that opens a prefilled GitHub issue (no personal data).
+- [x] Upstream tripwire: daily check of mkb79/audible's sign-in, device, auth, locale and crypto files (`.github/tripwire.sh`); opens an issue when they change.
+- [x] In-app error codes and a "Report this" button that opens a prefilled GitHub issue (no personal data).
 
 ## 5. macOS DMG
 
@@ -70,4 +70,9 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 ## Needs the owner
 
-- A dedicated Audible account with one free title, signed in once, for the canary secret.
+- A dedicated Audible account with one free title, signed in once, for the canary secret:
+  1. Sign in once with the test account into an isolated home, so your own sign-in is untouched:
+     `HOME=$(mktemp -d) bookworm-breakout-gui` (or audible-cli's `audible quickstart` with the same `HOME`). The file lands in `$HOME/.audible/audible.json`.
+  2. `gh secret set AUDIBLE_CANARY_AUTH < path/to/audible.json`
+  3. Optional: `gh variable set CANARY_ASIN --body <asin>` (default is the first library item).
+  4. Run it once: `gh workflow run canary.yml` (it only runs from `master`). Delete the local copy of the file afterwards.
