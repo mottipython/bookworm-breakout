@@ -72,8 +72,10 @@ Then find **Bookworm Breakout** in your app menu.
 ### 🍎 macOS
 
 1. `brew install ffmpeg`
-2. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
-3. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
+2. Download the DMG for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
+3. Open it and drag **Bookworm Breakout** onto Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
+
+Prefer a zip? `bookworm-breakout-macos-<arch>.zip` holds the same app.
 
 > **Fresh paint:** Linux is where this gets used. The Windows and macOS builds compile and pass tests in CI but have not been hand-tested yet. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
 

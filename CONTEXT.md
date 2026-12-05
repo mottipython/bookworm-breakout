@@ -4,6 +4,7 @@
 - `src/bin/bookworm-breakout-gui/` window: `library.rs` shelf and downloads, `player.rs` player (ffmpeg pipes PCM to rodio; rodio's own M4B decoder fails on these files), `theme.rs`.
 - `src/audible.rs` talks to Audible directly (no Python): locales, the `audible.json` sign-in (shared with audible-cli, unknown keys kept), request signing with `ring`, library/wishlist flattened to the old export keys plus `parts`, `codec`, `has_pdf`, activation bytes, licence + voucher decrypt, AAXC download with AAX fallback, PDFs, positions, PKCE sign-in and device registration. GETs must go out with no body at all, or www.audible.com answers 400. `tests/live.rs` (ignored) checks it against a real account; the unit test vectors came from the Python library.
 - ffmpeg's `-movflags +use_metadata_tags` drops the cover, so series goes in `metadata.opf` instead.
+- `packaging/macos/dmg.sh <target>` runs after `bundle.sh`: unzips its app, builds `dist/Bookworm-Breakout-<arch>.dmg` with `dmgbuild` (no Finder scripting) using `dmg/settings.py` and a multi-res TIFF from `dmg/background*.png` (`dmg/render.sh` redraws them). `dmg-shot.sh` screenshots the mounted window in CI (best effort).
 - Release: bump `version` in `Cargo.toml`, tag `vX.Y.Z`, push the tag.
 - Blurbs need response groups `product_desc,product_extended_attrs` together; `product_desc` alone returns none.
 - Player: one Track per book; chapters span files for split books; a cpal error callback sets `hiccup` and the device is reopened on Play.
