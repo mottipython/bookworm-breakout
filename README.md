@@ -45,6 +45,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
 - 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 2.5× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
 - 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
+- 🆕 **Tells you when a new version is out** (one question to GitHub at start; switch it off under *Gear up*).
 - 🧙 **Walks you through sign-in** in your own browser, and lets you switch accounts. No terminal required.
 
 Your original downloads are never touched.

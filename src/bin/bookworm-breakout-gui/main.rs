@@ -9,6 +9,7 @@ mod player;
 mod settings;
 mod spot;
 mod theme;
+mod update;
 
 use bookworm_breakout::{
     CANCELLED, Meta, Options, activation_for, audible, book_dir, convert, inputs, platform, report,
@@ -38,6 +39,8 @@ pub enum Msg {
     Progress(f32),
     /// Audiobookshelf libraries, as (id, name).
     Libraries(Vec<(String, String)>),
+    /// A newer release's tag.
+    Update(String),
     Idle,
 }
 
@@ -95,6 +98,8 @@ pub struct App {
     pending_sync: bool,
     started: bool,
     confirm_switch: bool,
+    /// A newer release's tag, once GitHub has answered.
+    update: Option<String>,
     cancel: Arc<AtomicBool>,
     player: player::Player,
     tx: mpsc::Sender<Msg>,
@@ -199,6 +204,7 @@ impl App {
             pending_sync: false,
             started: false,
             confirm_switch: false,
+            update: None,
             cancel: Arc::new(AtomicBool::new(false)),
             player: player::Player::new(),
             tx,
@@ -251,6 +257,7 @@ impl App {
                         .push(format!("Audiobookshelf answered: {} book librar(ies).", list.len()));
                     self.abs_libraries = list;
                 }
+                Msg::Update(tag) => self.update = Some(tag),
                 Msg::Idle => {
                     self.busy = false;
                     self.progress = None;
@@ -317,10 +324,21 @@ impl App {
         });
         card(ui, PINK, |ui| self.audiobookshelf(ui));
         card(ui, TEAL, |ui| self.watcher(ui));
+        self.update_check(ui);
     }
 
     pub fn shelf(&self) -> abs::Server {
         self.saved.shelf()
+    }
+
+    fn update_check(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .checkbox(&mut self.saved.check_updates, "Tell me when a new version is out")
+            .on_hover_text("Asks GitHub once when the app starts. Nothing about you or your books is sent.")
+            .changed()
+        {
+            self.saved.save();
+        }
     }
 
     fn watcher(&mut self, ui: &mut egui::Ui) {
@@ -574,6 +592,13 @@ impl App {
             ] {
                 ui.selectable_value(&mut self.tab, tab, name);
             }
+            if let Some(tag) = &self.update
+                && ui
+                    .button(egui::RichText::new(format!("{tag} is out! Grab it")).color(ORANGE))
+                    .clicked()
+            {
+                platform::open_url(update::PAGE);
+            }
             if self.busy {
                 ui.spinner();
                 if ui.button("Chicken out").clicked() {
@@ -622,6 +647,15 @@ impl eframe::App for App {
         self.receive(ui.ctx());
         if !self.started {
             self.started = true;
+            if self.saved.check_updates {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                thread::spawn(move || {
+                    if let Some(tag) = update::newer() {
+                        let _ = tx.send(Msg::Update(tag));
+                        ctx.request_repaint();
+                    }
+                });
+            }
             if self.autosync && signed_in() {
                 self.pending_sync = true;
                 self.load(ui.ctx());
