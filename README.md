@@ -12,13 +12,19 @@
 ![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS-2bd4c4)
 [![License](https://img.shields.io/badge/license-MIT-ff5c7a)](LICENSE)
 
-Your audiobooks are sitting in a little locked cage. This is the worm with the key.
+Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
 
 [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
 
 </div>
 
-![The library tab, with covers and status badges](docs/library.png)
+<div align="center">
+
+<a href="https://github.com/mottipython/bookworm-breakout/raw/master/docs/tour.mp4"><img src="docs/tour.gif" width="720" alt="An 85-second tour: gear up, raid the shelf, break out, have a listen"></a>
+
+🤖 **[Watch the tour with sound](https://github.com/mottipython/bookworm-breakout/raw/master/docs/tour.mp4)**, narrated by a robot who takes its job very seriously.
+
+</div>
 
 ## What it does
 

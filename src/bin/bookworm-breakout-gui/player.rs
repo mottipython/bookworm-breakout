@@ -718,7 +718,9 @@ impl Player {
                 let mut spot = self.scrub.unwrap_or(now).clamp(chapter_start, chapter_end);
                 ui.horizontal(|ui| {
                     ui.label(clock(spot - chapter_start));
-                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(80.0);
+                    // Leave room for the time left and the gaps either side of the slider.
+                    let spacing = ui.spacing().item_spacing.x;
+                    ui.spacing_mut().slider_width = (ui.available_width() - 72.0 - 2.0 * spacing).max(80.0);
                     let range = chapter_start..=chapter_end.max(chapter_start + 1.0);
                     let slider = ui.add(egui::Slider::new(&mut spot, range).show_value(false));
                     ui.label(format!("-{}", clock(chapter_end - spot)));
@@ -740,6 +742,8 @@ impl Player {
             });
         });
         ui.add_space(4.0);
+        // Side by side when there is room, otherwise the settings go under the buttons.
+        let wide = ui.available_width() >= 800.0;
         ui.horizontal(|ui| {
             if round(ui, "⏮", "Previous chapter (or start of this one)") {
                 let back = chapter.map_or(0, |i| {
@@ -777,53 +781,69 @@ impl Player {
             {
                 self.jump_chapter(&ctx, i + 1, log);
             }
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Speed");
-                    let before = self.speed;
-                    egui::ComboBox::from_id_salt("speed")
-                        .selected_text(format!("{}x", self.speed))
-                        .show_ui(ui, |ui| {
-                            for speed in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
-                                ui.selectable_value(&mut self.speed, speed, format!("{speed}x"));
-                            }
-                        });
-                    if before != self.speed {
-                        // Measure where we were at the old speed, then carry on from there.
-                        let (new, old) = (self.speed, before);
-                        self.speed = old;
-                        let spot = self.position();
-                        self.speed = new;
-                        if let Err(e) = self.restart(spot) {
-                            log.push(e);
-                        }
-                    }
-                    self.sleep_menu(ui, chapter_end);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Volume");
-                    ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false));
-                    if let Some((_, p)) = &self.device {
-                        p.set_volume(self.volume);
-                    }
-                    let known = self.track.as_ref().is_some_and(|t| t.asin.is_some());
-                    ui.add_enabled(known, egui::Checkbox::new(&mut self.sync, "Share my spot with Audible"))
-                        .on_disabled_hover_text(
-                            "Bookworm doesn't know which Audible book this is. Load your library once, then reopen it.",
-                        );
-                    if ui.button("Bookmark").clicked()
-                        && let Some(key) = self.file_key()
-                    {
-                        let label = chapter_title.replace(['\t', '\n', '\r'], " ");
-                        let list = self.bookmarks.entry(key).or_default();
-                        list.push((now, if label.is_empty() { "Bookmark".into() } else { label }));
-                        list.sort_by(|a, b| a.0.total_cmp(&b.0));
-                        self.save_bookmarks();
-                        log.push(format!("Bookmarked {}.", clock(book_spot)));
+            if wide {
+                ui.add_space(12.0);
+                ui.vertical(|ui| self.settings(ui, chapter_end, &chapter_title, now, book_spot, log));
+            }
+        });
+        if !wide {
+            self.settings(ui, chapter_end, &chapter_title, now, book_spot, log);
+        }
+    }
+
+    /// Speed, sleep, bookmark, volume and Audible sharing.
+    fn settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        chapter_end: f64,
+        chapter_title: &str,
+        now: f64,
+        book_spot: f64,
+        log: &mut Vec<String>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.label("Speed");
+            let before = self.speed;
+            egui::ComboBox::from_id_salt("speed")
+                .selected_text(format!("{}x", self.speed))
+                .show_ui(ui, |ui| {
+                    for speed in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+                        ui.selectable_value(&mut self.speed, speed, format!("{speed}x"));
                     }
                 });
-            });
+            if before != self.speed {
+                // Measure where we were at the old speed, then carry on from there.
+                let (new, old) = (self.speed, before);
+                self.speed = old;
+                let spot = self.position();
+                self.speed = new;
+                if let Err(e) = self.restart(spot) {
+                    log.push(e);
+                }
+            }
+            self.sleep_menu(ui, chapter_end);
+            if ui.button("Bookmark").clicked()
+                && let Some(key) = self.file_key()
+            {
+                let label = chapter_title.replace(['\t', '\n', '\r'], " ");
+                let list = self.bookmarks.entry(key).or_default();
+                list.push((now, if label.is_empty() { "Bookmark".into() } else { label }));
+                list.sort_by(|a, b| a.0.total_cmp(&b.0));
+                self.save_bookmarks();
+                log.push(format!("Bookmarked {}.", clock(book_spot)));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Volume");
+            ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false));
+            if let Some((_, p)) = &self.device {
+                p.set_volume(self.volume);
+            }
+            let known = self.track.as_ref().is_some_and(|t| t.asin.is_some());
+            ui.add_enabled(known, egui::Checkbox::new(&mut self.sync, "Share my spot with Audible"))
+                .on_disabled_hover_text(
+                    "Bookworm doesn't know which Audible book this is. Load your library once, then reopen it.",
+                );
         });
     }
 
@@ -870,17 +890,18 @@ impl Player {
             for i in range {
                 let (title, length) = &rows[i];
                 let now = current == Some(i);
-                ui.horizontal(|ui| {
+                let size = egui::vec2(ui.available_width(), 26.0);
+                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.colored_label(MUTED, clock(*length));
                     let marker = if now { "▶" } else { " " };
                     let mut text = egui::RichText::new(format!("{marker}  {:>3}.  {title}", i + 1));
                     if now {
-                        text = text.color(ORANGE);
+                        text = text.color(PLUM).strong();
                     }
-                    if ui.selectable_label(now, text).clicked() {
-                        clicked = Some(i);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.colored_label(MUTED, clock(*length));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui.selectable_label(now, text).clicked() {
+                            clicked = Some(i);
+                        }
                     });
                 });
             }
