@@ -82,6 +82,19 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [x] Linux ARM (aarch64) builds: RPM, DEB and AppImage on `ubuntu-22.04-arm`, BtbN linuxarm64 ffmpeg.
 - [-] Dolby Atmos: dropped. No title in the owner's library has it, and Audible ships it under Widevine, which needs device keys the app doesn't have.
 
+## 7. Bookworm, the newest *arr (0.10)
+
+A web app in a Docker image that sits beside Sonarr, Radarr, Audiobookshelf and friends.
+
+- [ ] Headless server binary (`bookworm-breakout-server`) on the same core: shelf, grab, bust out, glue, bookmarks export, watcher loop.
+- [ ] Web UI in the same cheeky style, served by the binary; works on a phone.
+- [ ] Sign-in through the browser (paste the landing address, as in the window).
+- [ ] Settings and sign-in under `/config`; books in `/downloads` and `/audiobooks` volumes. No keyring in a container, so the sign-in is a mode-600 file and the volume is the secret.
+- [ ] Login for the web UI (password or API key, *arr-style), binds to the container port only; reverse-proxy friendly base URL.
+- [ ] `PUID`/`PGID`/`TZ` like linuxserver.io images; healthcheck; multi-arch image (amd64, arm64) with ffmpeg, published to GHCR on release.
+- [ ] Example `docker-compose.yml` next to Audiobookshelf, and the Audiobookshelf rescan hook pointed at its container name.
+- [ ] Security baseline: image scan in CI, no root at runtime, fuzz the HTTP inputs.
+
 ## Needs the owner
 
 - A dedicated Audible account with one free title, signed in once, for the canary secret:
