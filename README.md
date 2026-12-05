@@ -14,7 +14,7 @@
 
 Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
 
-[**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
+[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
 
 </div>
 
