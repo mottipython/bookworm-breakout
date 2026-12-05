@@ -1,20 +1,15 @@
 //! Window for setting up audible-cli, downloading your books and converting them.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod abs;
 mod background;
-mod export;
+pub(crate) use bookworm_breakout::shelf::{abs, export, marks, settings};
 mod library;
-mod marks;
 mod player;
-mod settings;
 mod spot;
 mod theme;
 mod update;
 
-use bookworm_breakout::{
-    CANCELLED, Meta, Options, activation_for, audible, book_dir, convert, inputs, platform, report,
-};
+use bookworm_breakout::{CANCELLED, Meta, Options, audible, book_dir, inputs, platform, report};
 use eframe::egui;
 use library::{Book, Show, Sort};
 use std::{
@@ -51,6 +46,20 @@ pub struct Send {
     tx: mpsc::Sender<Msg>,
     ctx: egui::Context,
     cancel: Arc<AtomicBool>,
+}
+
+impl library::Report for Send {
+    fn log(&self, line: String) {
+        self.send(Msg::Log(line));
+    }
+
+    fn progress(&self, done: f32) {
+        self.send(Msg::Progress(done));
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 impl Send {
@@ -103,6 +112,8 @@ pub struct App {
     update: Option<String>,
     /// The book whose pencil window is open.
     editing: Option<String>,
+    /// Book covers by ASIN, once loaded.
+    covers: HashMap<String, egui::TextureHandle>,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
     accounts: Vec<(PathBuf, String)>,
     /// The sign-in under way adds an account instead of replacing the main one.
@@ -113,57 +124,10 @@ pub struct App {
     rx: mpsc::Receiver<Msg>,
 }
 
-pub fn config_dir() -> PathBuf {
-    platform::home().join(".config/bookworm-breakout")
-}
+pub use platform::config_dir;
 
 fn signed_in() -> bool {
     audible::auth_file().exists()
-}
-
-pub fn convert_all(
-    send: &Send,
-    files: &[PathBuf],
-    out: &Path,
-    options: &Options,
-    metas: &HashMap<String, Meta>,
-    shelf: &abs::Server,
-) {
-    let key = match activation_for(files) {
-        Ok(key) => key,
-        Err(e) => return send.log(e),
-    };
-    let mut failed = 0;
-    for (i, file) in files.iter().enumerate() {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        send.log(format!("Busting out {} of {}: {name}", i + 1, files.len()));
-        let asin = bookworm_breakout::asin_of(file).unwrap_or_default();
-        let known = metas.get(&asin).cloned().unwrap_or_default();
-        let progress = |p| {
-            send.send(Msg::Progress(p));
-            !send.cancelled()
-        };
-        match convert(file, out, key.as_deref(), options, &known, &progress) {
-            Ok(line) => {
-                if metas.contains_key(&asin) {
-                    library::remember(&asin);
-                }
-                send.log(line);
-            }
-            Err(e) if e == CANCELLED => return send.log("Chickened out. The half-done file was tidied away."),
-            Err(e) => {
-                failed += 1;
-                send.log(format!("fail  {name}: {e}"));
-            }
-        }
-    }
-    send.log(format!("Finished: {} of {} free.", files.len() - failed, files.len()));
-    if files.len() > failed && shelf.ready() {
-        send.log(match shelf.scan() {
-            Ok(()) => "Told Audiobookshelf to look for the new arrivals.".into(),
-            Err(e) => e,
-        });
-    }
 }
 
 /// The command that installs whatever is missing on this system.
@@ -213,6 +177,7 @@ impl App {
             confirm_switch: false,
             update: None,
             editing: None,
+            covers: HashMap::new(),
             accounts: Vec::new(),
             adding: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -257,7 +222,10 @@ impl App {
                     library::sort(&mut self.books, self.sort);
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                 }
-                Msg::Cover(asin, image) => library::set_cover(&mut self.books, ctx, &asin, image),
+                Msg::Cover(asin, image) => {
+                    let texture = ctx.load_texture(&asin, image, egui::TextureOptions::LINEAR);
+                    self.covers.insert(asin, texture);
+                }
                 Msg::Progress(p) => self.progress = Some(p),
                 Msg::Libraries(list) => {
                     if list.len() == 1 {
@@ -631,7 +599,7 @@ impl App {
                 let metas = library::metas(&self.books);
                 let shelf = self.shelf();
                 self.job(ui.ctx(), move |send| match inputs(&[source]) {
-                    Ok(files) => convert_all(send, &files, &out, &options, &metas, &shelf),
+                    Ok(files) => library::convert_all(send, &files, &out, &options, &metas, &shelf),
                     Err(e) => send.log(e),
                 });
             }

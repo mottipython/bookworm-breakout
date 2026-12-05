@@ -1,5 +1,5 @@
 //! Everything the app remembers between runs, kept in one JSON file.
-use bookworm_breakout::{DEFAULT_TEMPLATE, platform};
+use crate::{DEFAULT_TEMPLATE, platform};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -50,12 +50,12 @@ impl Default for Settings {
 }
 
 fn file() -> PathBuf {
-    crate::config_dir().join("settings.json")
+    crate::platform::config_dir().join("settings.json")
 }
 
 /// The line-per-setting file that versions before 0.7 wrote.
 fn legacy() -> Option<Settings> {
-    let text = fs::read_to_string(crate::config_dir().join("folders")).ok()?;
+    let text = fs::read_to_string(crate::platform::config_dir().join("folders")).ok()?;
     let mut lines = text.lines().map(String::from);
     let mut s = Settings::default();
     let mut next = |into: &mut String| {
@@ -82,8 +82,8 @@ pub fn load() -> Settings {
 }
 
 impl Settings {
-    pub fn shelf(&self) -> crate::abs::Server {
-        crate::abs::Server {
+    pub fn shelf(&self) -> super::abs::Server {
+        super::abs::Server {
             url: self.abs_url.clone(),
             token: self.abs_token.clone(),
             library: self.abs_library.clone(),
@@ -94,7 +94,7 @@ impl Settings {
         let Ok(text) = serde_json::to_string_pretty(self) else {
             return;
         };
-        let _ = fs::create_dir_all(crate::config_dir());
+        let _ = fs::create_dir_all(crate::platform::config_dir());
         let path = file();
         let _ = fs::write(&path, text);
         // The file can hold an Audiobookshelf token.

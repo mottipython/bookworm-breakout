@@ -1,6 +1,6 @@
 //! The library as a spreadsheet or a web page.
-use crate::library::Book;
-use bookworm_breakout::audible::Annotation;
+use super::Book;
+use crate::audible::Annotation;
 
 fn cell(text: &str) -> String {
     // A leading = + - or @ would run as a formula in a spreadsheet.

@@ -14,6 +14,7 @@ use std::{
 pub mod audible;
 pub mod platform;
 pub mod report;
+pub mod shelf;
 use platform::{command, tool};
 
 pub type Result<T> = std::result::Result<T, String>;

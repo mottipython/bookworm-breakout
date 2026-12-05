@@ -1,7 +1,7 @@
 //! What the user adds to a book: stars, tags, hiding, and fixes to Audible's details.
 //! Kept on this computer only, in `marks.json`; nothing goes back to Audible.
-use crate::library::Book;
-use bookworm_breakout::Meta;
+use super::Book;
+use crate::Meta;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf};
 
@@ -53,7 +53,7 @@ impl Fix {
 }
 
 fn file() -> PathBuf {
-    crate::config_dir().join("marks.json")
+    crate::platform::config_dir().join("marks.json")
 }
 
 fn load() -> HashMap<String, Mark> {
@@ -80,7 +80,7 @@ pub fn save(asin: &str, mark: &Mark) -> std::io::Result<()> {
     } else {
         marks.insert(asin.to_owned(), mark.clone());
     }
-    fs::create_dir_all(crate::config_dir())?;
+    fs::create_dir_all(crate::platform::config_dir())?;
     fs::write(file(), serde_json::to_string_pretty(&marks).unwrap_or_default())
 }
 
