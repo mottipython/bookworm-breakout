@@ -20,6 +20,7 @@ pub trait Report: Sync {
     fn cancelled(&self) -> bool;
 }
 
+#[derive(Clone)]
 pub struct Book {
     pub asin: String,
     /// Audible's details with the user's fixes applied.
@@ -435,6 +436,60 @@ pub fn convert_all(
     }
 }
 
+/// Every bookmark, clip and note of the owned books, as (title, author, annotation) for
+/// [`export::bookmarks_csv`]. `None` when cancelled.
+pub fn bookmarks(send: &dyn Report, books: &[&Book]) -> Option<Vec<(String, String, audible::Annotation)>> {
+    let mut rows = Vec::new();
+    for (i, book) in books.iter().filter(|b| !b.wished).enumerate() {
+        if send.cancelled() {
+            return None;
+        }
+        send.progress(i as f32 / books.len().max(1) as f32);
+        let (title, author) = (&book.meta.title, &book.meta.author);
+        match client_for(&book.asin).and_then(|c| c.annotations(&book.asin)) {
+            Ok(list) => rows.extend(list.into_iter().map(|a| (title.clone(), author.clone(), a))),
+            Err(e) => send.log(format!("{title}: {e}")),
+        }
+    }
+    send.progress(1.0);
+    Some(rows)
+}
+
+/// The read-only part of the daily canary, for a server to run on its own account:
+/// each step's name and whether it passed. Stops at the first failure.
+pub fn self_check() -> Vec<(&'static str, Result<()>)> {
+    check_with(audible::Client::stored())
+}
+
+fn check_with(client: Result<audible::Client>) -> Vec<(&'static str, Result<()>)> {
+    let mut steps = Vec::new();
+    let client = match client {
+        Ok(c) => c,
+        Err(e) => return vec![("sign-in", Err(e))],
+    };
+    steps.push(("sign-in", Ok(())));
+    let library = client.library();
+    let first = library
+        .as_ref()
+        .ok()
+        .and_then(|l| l.first())
+        .and_then(|i| i["asin"].as_str())
+        .map(String::from);
+    let library = library.and_then(|_| first.clone().map(|_| ()).ok_or("the library came back empty".into()));
+    let ok = library.is_ok();
+    steps.push(("library", library));
+    if !ok {
+        return steps;
+    }
+    let bytes = client.activation_bytes().map(|_| ());
+    let ok = bytes.is_ok();
+    steps.push(("activation bytes", bytes));
+    if ok && let Some(asin) = first {
+        steps.push(("licence request", client.license(&asin).map(|_| ())));
+    }
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,5 +512,13 @@ mod tests {
         assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         assert!(!has_parts(&out.join("Neal Stephenson/Anath")));
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn self_check_stops_without_a_sign_in() {
+        let steps = check_with(Err("not signed in".into()));
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0, "sign-in");
+        assert!(steps[0].1.is_err());
     }
 }

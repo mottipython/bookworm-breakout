@@ -1,5 +1,5 @@
 //! Command line front end.
-use bookworm_breakout::{Meta, Options, Result, activation_for, convert, inputs, is_book, merge, probe};
+use bookworm_breakout::{Meta, Options, Result, activation_for, convert, glue, inputs, is_book};
 use std::{env, path::PathBuf, process::ExitCode};
 
 const USAGE: &str = "usage: bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <output-folder>
@@ -17,12 +17,7 @@ fn main_inner() -> Result<bool> {
     if env::args_os().nth(1).is_some_and(|a| a == "--glue") {
         let mut files: Vec<PathBuf> = args.skip(1).map(PathBuf::from).collect();
         let output = files.pop().filter(|_| files.len() >= 2).ok_or(USAGE)?;
-        let meta = Meta {
-            title: output.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            description: String::new(),
-            ..probe(&files[0]).map(|i| i.meta).unwrap_or_default()
-        };
-        println!("{}", merge(&files, &output, &meta, &|_| true)?);
+        println!("{}", glue(&files, &output, &|_| true)?);
         return Ok(true);
     }
     while let Some(arg) = args.next() {

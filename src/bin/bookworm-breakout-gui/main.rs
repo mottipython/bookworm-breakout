@@ -643,17 +643,11 @@ impl App {
         };
         self.job(ctx, move |send| {
             send.log(format!("Gluing {} books...", files.len()));
-            let first = bookworm_breakout::probe(&files[0]).map(|i| i.meta).unwrap_or_default();
-            let meta = Meta {
-                title: output.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-                description: String::new(),
-                ..first
-            };
             let progress = |p| {
                 send.send(Msg::Progress(p));
                 !send.cancelled()
             };
-            send.log(match bookworm_breakout::merge(&files, &output, &meta, &progress) {
+            send.log(match bookworm_breakout::glue(&files, &output, &progress) {
                 Err(e) if e == CANCELLED => "Chickened out of the gluing.".into(),
                 Err(e) => format!("Couldn't glue: {e}"),
                 Ok(line) => line,

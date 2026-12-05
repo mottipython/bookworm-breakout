@@ -9,18 +9,29 @@ repository = "https://github.com/mottipython/bookworm-breakout"
 authors = ["Motti Schleider"]
 
 [dependencies]
-eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
-rfd = "0.18"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
-rodio = { version = "0.23", default-features = false, features = ["playback"] }
 ureq = "3"
 ring = "0.17"
 base64 = "0.22"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-keyring = "4.2"
+keyring = { version = "4.2", optional = true }
+# Window only; the server builds with --no-default-features.
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"], optional = true }
+rfd = { version = "0.18", optional = true }
+rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+
+[features]
+default = ["gui", "keyring"]
+gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni"]
+# Seal the sign-in with a key from the system keyring; without it the sign-in stays a mode-600 file.
+keyring = ["dep:keyring"]
+
+[[bin]]
+name = "bookworm-breakout-gui"
+required-features = ["gui"]
 
 [profile.release]
 lto = true
@@ -58,4 +69,4 @@ xdg-utils = "*"
 winresource = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"], optional = true }

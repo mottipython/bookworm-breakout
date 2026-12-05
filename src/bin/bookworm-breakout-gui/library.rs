@@ -63,25 +63,12 @@ impl App {
         else {
             return;
         };
-        let books: Vec<(String, String, String)> = self
-            .books
-            .iter()
-            .filter(|b| !b.wished)
-            .map(|b| (b.asin.clone(), b.meta.title.clone(), b.meta.author.clone()))
-            .collect();
+        let books: Vec<Book> = self.books.iter().filter(|b| !b.wished).cloned().collect();
         self.job(ctx, move |send| {
             send.log("Collecting your bookmarks and clips...");
-            let mut rows = Vec::new();
-            for (i, (asin, title, author)) in books.iter().enumerate() {
-                if send.cancelled() {
-                    return send.log("Chickened out of the bookmark export.");
-                }
-                send.send(Msg::Progress(i as f32 / books.len().max(1) as f32));
-                match client_for(asin).and_then(|c| c.annotations(asin)) {
-                    Ok(list) => rows.extend(list.into_iter().map(|a| (title.clone(), author.clone(), a))),
-                    Err(e) => send.log(format!("{title}: {e}")),
-                }
-            }
+            let Some(rows) = bookmarks(send, &books.iter().collect::<Vec<_>>()) else {
+                return send.log("Chickened out of the bookmark export.");
+            };
             send.log(match fs::write(&file, crate::export::bookmarks_csv(&rows)) {
                 Ok(()) => format!("Exported {} bookmarks and clips to {}", rows.len(), file.display()),
                 Err(e) => format!("Couldn't export: {e}"),

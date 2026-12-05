@@ -86,7 +86,8 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 A web app in a Docker image that sits beside Sonarr, Radarr, Audiobookshelf and friends.
 
-- [ ] Headless server binary (`bookworm-breakout-server`) on the same core: shelf, grab, bust out, glue, bookmarks export, watcher loop.
+- [x] Core builds headless: `gui` and `keyring` features (default on), CI `headless` job.
+- [~] Headless server binary (`bookworm-arr`, its own repo, path dependency on this branch for now) on the same core: shelf, grab, bust out, glue, bookmarks export, watcher loop.
 - [ ] Web UI in the same cheeky style, served by the binary; works on a phone.
 - [ ] Sign-in through the browser (paste the landing address, as in the window).
 - [ ] Settings and sign-in under `/config`; books in `/downloads` and `/audiobooks` volumes. No keyring in a container, so the sign-in is a mode-600 file and the volume is the secret.
