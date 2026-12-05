@@ -9,6 +9,8 @@ Only the latest release receives fixes.
 | `cargo audit` | push, pull request, weekly | [Security](.github/workflows/security.yml) |
 | Snyk Code (needs the `SNYK_TOKEN` secret) | push, pull request, weekly | [Security](.github/workflows/security.yml) |
 | Fuzzing with AddressSanitizer | weekly and on demand | [Security](.github/workflows/security.yml) |
+| Daily Audible canary (needs the `AUDIBLE_CANARY_AUTH` secret) | daily, `master` only | [Canary](.github/workflows/canary.yml) |
+| Upstream tripwire on mkb79/audible's sign-in and crypto files | daily | [Tripwire](.github/workflows/tripwire.yml) |
 | Dependency updates | weekly | [Dependabot](.github/dependabot.yml) |
 
 ## Design notes
@@ -26,3 +28,5 @@ Only the latest release receives fixes.
 - "Switch account" renames the old sign-in folder; it never deletes it.
 - Release packages bundle ffmpeg and ffprobe. Linux and Windows use a pinned BtbN LGPL build whose SHA-256 is checked in `packaging/fetch-ffmpeg.sh`; macOS builds ffmpeg and LAME from checksum-pinned source tarballs in CI (`packaging/macos/build-ffmpeg.sh`). The app looks next to itself before PATH, so a replaced bundled binary runs with the app's rights.
 - The activation bytes are passed to `ffmpeg` as an argument, so other local users could see them in the process list.
+- The canary signs in with a dedicated test account's `audible.json`, stored as the `AUDIBLE_CANARY_AUTH` secret. The workflow runs only on schedule or manual dispatch on `master`, never on pull requests or other branches; it writes the secret to a mode 600 temp file, deletes it afterwards, and prints no keys, tokens, vouchers or signed URLs. Failures reach a public issue only as a step name plus an error text passed through `report::scrub`. Use an account with nothing valuable on it.
+- Error codes (`BB-LIB-01` and friends) and the "Tattle to the devs" button: the button only opens a pre-filled issue page in your browser; nothing is sent until you submit it. The text goes through `report::scrub` first, which replaces paths, ASINs, emails, long token-like strings and URL query strings, and caps the length. It is unit-tested and fuzzed.

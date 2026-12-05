@@ -1,0 +1,43 @@
+name: Upstream tripwire
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tripwire:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare upstream files with the stored hashes
+        run: |
+          changed=$(.github/tripwire.sh check)
+          echo "$changed" >changed.txt
+          if [ -z "$changed" ]; then echo "Upstream unchanged."; fi
+      - name: Open or update the upstream-changed issue
+        run: |
+          [ -s changed.txt ] || exit 0
+          {
+            echo "These files in [mkb79/audible](https://github.com/mkb79/audible) no longer match \`.github/tripwire.sha256\`:"
+            echo
+            while read -r f; do
+              echo "- \`$f\` ([history](https://github.com/mkb79/audible/commits/master/$f))"
+            done <changed.txt
+            echo
+            echo "Review the changes against \`src/audible.rs\`. Then run \`.github/tripwire.sh update\`, commit \`.github/tripwire.sha256\` and close this issue."
+          } >body.md
+          existing=$(gh issue list --label upstream-changed --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file body.md
+          else
+            gh issue create --title "Upstream audible library changed" --label upstream-changed --body-file body.md
+          fi

@@ -2,7 +2,10 @@
 //!
 //! Written from the protocol, which Audible's own iPhone app uses: the app registers as a
 //! device and signs each API request with the device's private key.
-use crate::Result;
+use crate::{
+    Result,
+    report::{self, coded},
+};
 use base64::{Engine, engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use ring::{rand::SecureRandom, signature};
 use serde::{Deserialize, Serialize};
@@ -357,6 +360,10 @@ impl Client {
 
     /// The library, flattened into the shape the rest of the app uses. Podcasts are swapped for their episodes.
     pub fn library(&self) -> Result<Vec<Value>> {
+        self.library_items().map_err(|e| coded(report::LIBRARY, e))
+    }
+
+    fn library_items(&self) -> Result<Vec<Value>> {
         let groups = "contributors,media,product_attrs,product_desc,product_extended_attrs,series,\
                       relationships,is_finished,percent_complete,pdf_url";
         let mut items = Vec::new();
@@ -384,6 +391,10 @@ impl Client {
 
     /// The four bytes that unlock this account's `.aax` files, as 8 hex digits.
     pub fn activation_bytes(&self) -> Result<String> {
+        self.fetch_activation_bytes().map_err(|e| coded(report::ACTIVATION, e))
+    }
+
+    fn fetch_activation_bytes(&self) -> Result<String> {
         let path = format!(
             "/license/token?{}",
             query(&[
@@ -405,6 +416,17 @@ impl Client {
 
     /// Asks for a download licence. Returns the download address, Audible's codec name and the key and IV.
     pub fn license(&self, asin: &str) -> Result<License> {
+        self.request_license(asin).map_err(|e| {
+            let code = if e.contains("won't hand") {
+                report::LICENCE_DENIED
+            } else {
+                report::LICENCE_ERROR
+            };
+            coded(code, e)
+        })
+    }
+
+    fn request_license(&self, asin: &str) -> Result<License> {
         check_asin(asin)?;
         let body = json!({
             "supported_drm_types": ["Mpeg", "Adrm"],
@@ -464,9 +486,14 @@ impl Client {
     /// Opens a signed download stream for an address Audible gave us.
     pub fn open(&self, url: &str) -> Result<(Box<dyn Read + Send>, Option<u64>)> {
         let (base, path) = split_url(url)?;
-        let reply = self.send("GET", &base, &path, None, &[])?;
+        let reply = self
+            .send("GET", &base, &path, None, &[])
+            .map_err(|e| coded(report::DOWNLOAD, e))?;
         if !reply.status().is_success() {
-            return Err(format!("download refused ({})", reply.status().as_u16()));
+            return Err(coded(
+                report::DOWNLOAD,
+                format!("download refused ({})", reply.status().as_u16()),
+            ));
         }
         let length = reply
             .headers()
@@ -684,7 +711,7 @@ fn save_stream(
         Ok(()) => fs::rename(&part, path).map_err(|e| e.to_string()),
         Err(e) => {
             let _ = fs::remove_file(&part);
-            Err(e)
+            Err(coded(report::DOWNLOAD, e))
         }
     }
 }
@@ -756,11 +783,13 @@ pub fn decrypt_voucher(
     let seed = format!("{device_type}{serial}{customer}{asin}");
     let digest = ring::digest::digest(&ring::digest::SHA256, seed.as_bytes());
     let (key, iv) = digest.as_ref().split_at(16);
-    let mut data = B64.decode(voucher.trim()).map_err(|e| format!("voucher: {e}"))?;
+    let mut data = B64
+        .decode(voucher.trim())
+        .map_err(|e| coded(report::VOUCHER, format!("voucher: {e}")))?;
     let usable = data.len() / 16 * 16;
     let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into())
         .decrypt_padded_mut::<NoPadding>(&mut data[..usable])
-        .map_err(|_| "voucher didn't decrypt")?;
+        .map_err(|_| coded(report::VOUCHER, "voucher didn't decrypt"))?;
     let text = String::from_utf8_lossy(plain);
     let text = text.trim_end_matches('\0');
     let parsed: Value = serde_json::from_str(text).unwrap_or(Value::Null);
@@ -773,7 +802,7 @@ pub fn decrypt_voucher(
     };
     match (pick("key"), pick("iv")) {
         (Some(key), Some(iv)) if key.len() == 32 && iv.len() == 32 => Ok((key, iv)),
-        _ => Err("voucher didn't decrypt".into()),
+        _ => Err(coded(report::VOUCHER, "voucher didn't decrypt")),
     }
 }
 
@@ -931,11 +960,20 @@ pub fn code_from(address: &str) -> Result<String> {
         .find_map(|pair| pair.strip_prefix("openid.oa2.authorization_code="))
         .filter(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~%".contains(c)))
         .map(String::from)
-        .ok_or_else(|| "that address has no sign-in code in it; copy the whole address of the error page".into())
+        .ok_or_else(|| {
+            coded(
+                report::SIGN_IN,
+                "that address has no sign-in code in it; copy the whole address of the error page",
+            )
+        })
 }
 
 /// Finishes a sign-in: registers this computer as a device and returns the new sign-in.
 pub fn finish_sign_in(pending: &Pending, address: &str) -> Result<Auth> {
+    register(pending, address).map_err(|e| coded(report::REGISTER, e))
+}
+
+fn register(pending: &Pending, address: &str) -> Result<Auth> {
     let code = code_from(address)?;
     let domain = locale(pending.country)?.domain;
     let body = json!({
@@ -1012,7 +1050,12 @@ pub fn finish_sign_in(pending: &Pending, address: &str) -> Result<Auth> {
 }
 
 /// Where the sign-in lives: the audible-cli folder, so both tools share it.
+///
+/// `BOOKWORM_AUDIBLE_AUTH` points at a different file, which the daily canary uses.
 pub fn auth_file() -> PathBuf {
+    if let Some(path) = std::env::var_os("BOOKWORM_AUDIBLE_AUTH").filter(|p| !p.is_empty()) {
+        return path.into();
+    }
     crate::platform::audible_dir().join("audible.json")
 }
 

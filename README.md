@@ -180,6 +180,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
 | Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |
 | A book will not download | "Audible won't hand this one over" means it was borrowed, returned, or left Plus. Books sold in parts download every part. |
+| An error with a code like `BB-LIB-01` | Press **Tattle to the devs** beside it in the log. It opens a GitHub issue pre-filled with the code, app version and system, plus the error text with paths, ASINs, emails and tokens stripped. You review it before sending. |
 | Audiobookshelf says 401 | The token is wrong or expired; make a new API key. |
 | No tray icon on GNOME | Install the *AppIndicator and KStatusNotifierItem Support* extension. The watcher works without it. |
 | "Share my spot" is greyed out | Bookworm doesn't know which Audible book this is. Load your library once, then reopen the book. |

@@ -1,0 +1,35 @@
+name: Bug report
+description: Something broke, usually because Audible changed. The app's "Tattle to the devs" button fills this in.
+labels: [bug]
+body:
+  - type: input
+    id: code
+    attributes:
+      label: Error code
+      description: The BB-XXX-00 code from the app's log.
+      placeholder: BB-LIB-01
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: System
+      placeholder: linux x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error text
+      description: Already scrubbed of paths, ASINs, emails and tokens. Check it before sending.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: What were you doing?
