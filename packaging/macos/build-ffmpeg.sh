@@ -15,7 +15,7 @@ cd "$root/src"
 fetch() { curl -fsSL --retry 3 -o "$1" "$2" && echo "$3  $1" | shasum -a 256 -c -; tar -xf "$1"; }
 fetch lame.tar.gz "https://downloads.sourceforge.net/project/lame/lame/$lame_version/lame-$lame_version.tar.gz" "$lame_sha"
 fetch ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$ffmpeg_version.tar.xz" "$ffmpeg_sha"
-cc="clang -arch $arch"
+cc="clang -arch $([ "$arch" = aarch64 ] && echo arm64 || echo "$arch")"
 (
     cd "lame-$lame_version"
     ./configure --prefix="$prefix" --host="$arch-apple-darwin" --disable-shared --enable-static \
