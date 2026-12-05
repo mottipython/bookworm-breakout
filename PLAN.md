@@ -36,7 +36,8 @@ is written but untested; `[~]` items are written but not yet wired into the app.
       `Client::download` that the CLI converts to a playable M4B with cover and opf (done 2026-12-05).
       Multi-part books: Audible now refuses part ASINs ("Audio Part asins are no longer supported") and licenses
       the whole book through the parent, so downloads use the parent only. Library count matches audible-cli (13).
-      Still to try: a fresh sign-in through the window, an AAX-only book, a PDF, a podcast, the window end to end.
+      Fresh sign-in through the window passed 2026-12-05 (new device registered, activation bytes saved, live checks green).
+      Still to try: an AAX-only book, a PDF, a podcast.
 
 ## Chapters
 
