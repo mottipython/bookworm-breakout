@@ -177,6 +177,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
 | Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
+| "The window could not open" | No working graphics driver was found (OpenGL or DirectX/Vulkan/Metal). Update your graphics driver; the `bookworm-breakout` command line works meanwhile. |
 | Player is silent | Check your sound output; the player needs ffmpeg like everything else. |
 | Auto-grab keeps grabbing old books | It skips books with a *FREE!* badge. Converted somewhere else? Point *Set free to* at that folder. |
 | A book will not download | "Audible won't hand this one over" means it was borrowed, returned, or left Plus. Books sold in parts download every part. |
