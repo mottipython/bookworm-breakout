@@ -50,6 +50,10 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [x] Ship as `ffmpeg`/`ffprobe` next to the app (`/usr/lib/bookworm-breakout/` in RPM/DEB); `platform::tool` looks there first.
 - [x] Include ffmpeg's licence and a source link in every package.
 
+## Windows installer
+
+- [x] Inno Setup installer (per-user, cheeky wizard art and messages) built in the release workflow next to the zip.
+
 ## 4. Knowing when Amazon breaks it
 
 - [ ] Daily canary workflow on a dedicated Audible account (secret only on scheduled runs of `master`):

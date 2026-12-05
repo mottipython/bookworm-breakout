@@ -66,8 +66,9 @@ Then find **Bookworm Breakout** in your app menu.
 
 ### 🪟 Windows
 
-1. Download `bookworm-breakout-windows-x86_64.zip` and unzip it.
-2. Run `bookworm-breakout-gui.exe`. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
+1. Download `bookworm-breakout-setup-x86_64.exe` and run it. No admin needed; it installs for you alone and adds a Start menu entry. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
+
+Prefer portable? Unzip `bookworm-breakout-windows-x86_64.zip` anywhere and run `bookworm-breakout-gui.exe`.
 
 ### 🍎 macOS
 
