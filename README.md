@@ -101,6 +101,21 @@ Prefer a zip? `bookworm-breakout-macos-<arch>.zip` holds the same app.
 cargo install --git https://github.com/mottipython/bookworm-breakout
 ```
 
+## Run it in Docker instead
+
+Got a home server with Sonarr, Radarr or Audiobookshelf? **[Bookworm, the newest *arr](https://github.com/mottipython/bookworm-arr)** is the same worm as a web app in a container: it lives at port 8484, keeps watch on its own and drops freed books straight into your Audiobookshelf folder.
+
+```yaml
+  bookworm:
+    image: ghcr.io/mottipython/bookworm-arr:latest
+    environment: [PUID=1000, PGID=1000, TZ=Etc/UTC]
+    volumes:
+      - ./bookworm/config:/config
+      - ./downloads/audible:/downloads
+      - ./media/audiobooks:/audiobooks
+    ports: ["127.0.0.1:8484:8484"]
+```
+
 ## The great escape in 3 steps
 
 ### 1. Gear up
