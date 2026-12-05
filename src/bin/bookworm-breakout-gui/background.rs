@@ -295,8 +295,11 @@ mod icon {
     }
 
     fn open_window() {
-        if let Ok(exe) = bookworm_breakout::platform::current_exe() {
-            let _ = bookworm_breakout::platform::command(exe).spawn();
+        let Ok(exe) = bookworm_breakout::platform::current_exe() else {
+            return;
+        };
+        if let Ok(mut child) = bookworm_breakout::platform::command(exe).spawn() {
+            std::thread::spawn(move || child.wait());
         }
     }
 
