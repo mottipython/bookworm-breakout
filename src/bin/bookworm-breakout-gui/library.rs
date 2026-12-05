@@ -11,7 +11,11 @@ use std::{
 
 pub struct Book {
     pub asin: String,
+    /// Audible's details with the user's fixes applied.
     pub meta: Meta,
+    /// Audible's details as they came.
+    pub audible: Meta,
+    pub mark: crate::marks::Mark,
     pub minutes: u64,
     pub added: String,
     pub cover_url: String,
@@ -35,24 +39,26 @@ pub enum Show {
     Listening,
     Finished,
     Wishlist,
+    Hidden,
 }
 
 impl Show {
-    const ALL: [(Show, &str); 6] = [
+    const ALL: [(Show, &str); 7] = [
         (Show::All, "Everything"),
         (Show::NotFreed, "Still locked up"),
         (Show::NotStarted, "Haven't started"),
         (Show::Listening, "Halfway through"),
         (Show::Finished, "Finished"),
         (Show::Wishlist, "Wishlist"),
+        (Show::Hidden, "Hidden"),
     ];
 
     fn wants(self, book: &Book) -> bool {
-        if book.wished != (self == Show::Wishlist) {
+        if book.wished != (self == Show::Wishlist) || book.mark.hidden != (self == Show::Hidden) {
             return false;
         }
         match self {
-            Show::All | Show::Wishlist => true,
+            Show::All | Show::Wishlist | Show::Hidden => true,
             Show::NotFreed => !book.freed,
             Show::NotStarted => !book.finished && book.percent < 1.0,
             Show::Listening => !book.finished && book.percent >= 1.0,
@@ -82,18 +88,21 @@ impl Sort {
 impl Book {
     pub fn from_json(v: &serde_json::Value) -> Self {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let meta = Meta {
+            title: text("title"),
+            author: text("authors"),
+            narrator: text("narrators"),
+            series: text("series_title"),
+            sequence: text("series_sequence"),
+            year: text("release_date").chars().take(4).collect(),
+            description: strip_html(&text("extended_product_description")),
+            asin: text("asin"),
+        };
         Self {
             asin: text("asin"),
-            meta: Meta {
-                title: text("title"),
-                author: text("authors"),
-                narrator: text("narrators"),
-                series: text("series_title"),
-                sequence: text("series_sequence"),
-                year: text("release_date").chars().take(4).collect(),
-                description: strip_html(&text("extended_product_description")),
-                asin: text("asin"),
-            },
+            audible: meta.clone(),
+            meta,
+            mark: crate::marks::Mark::default(),
             minutes: v["runtime_length_min"].as_u64().unwrap_or(0),
             percent: v["percent_complete"].as_f64().unwrap_or(0.0),
             finished: v["is_finished"].as_bool().unwrap_or(false),
@@ -130,7 +139,15 @@ impl Book {
             (name, "") => name.into(),
             (name, number) => format!("{name} #{number}"),
         };
-        [&m.author, &read_by, &length, &series, &self.progress()]
+        let stars = "★".repeat(usize::from(self.mark.stars));
+        let tags = self
+            .mark
+            .tags
+            .iter()
+            .map(|t| format!("#{t}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        [&stars, &m.author, &read_by, &length, &series, &self.progress(), &tags]
             .into_iter()
             .filter(|s| !s.is_empty())
             .cloned()
@@ -247,7 +264,7 @@ pub fn grab_books(
 pub fn pick_new(books: &mut [Book]) -> usize {
     let mut count = 0;
     for book in books {
-        book.picked = !book.wished && !book.downloaded && !book.freed;
+        book.picked = !book.wished && !book.downloaded && !book.freed && !book.mark.hidden;
         count += usize::from(book.picked);
     }
     count
@@ -280,6 +297,7 @@ pub fn fetch_list() -> Result<Vec<Book>> {
         wished: true,
         ..Book::from_json(item)
     }));
+    crate::marks::attach(&mut books);
     Ok(books)
 }
 
@@ -432,6 +450,7 @@ impl App {
             return;
         }
         self.toolbar(ui);
+        self.edit_window(ui.ctx());
         card(ui, ORANGE, |ui| {
             ui.set_min_height(ui.available_height() - 44.0);
             let filter = self.filter.to_lowercase();
@@ -452,10 +471,88 @@ impl App {
                 .auto_shrink(false)
                 .show_rows(ui, 56.0, shown.len(), |ui, rows| {
                     for i in rows {
-                        row(ui, &mut self.books[shown[i]]);
+                        if row(ui, &mut self.books[shown[i]]) {
+                            self.editing = Some(self.books[shown[i]].asin.clone());
+                        }
                     }
                 });
         });
+    }
+
+    /// The pencil's window: stars, tags, hiding, and fixes to Audible's details.
+    fn edit_window(&mut self, ctx: &egui::Context) {
+        let Some(asin) = self.editing.clone() else { return };
+        let Some(book) = self.books.iter_mut().find(|b| b.asin == asin) else {
+            self.editing = None;
+            return;
+        };
+        let before = book.mark.clone();
+        let mut open = true;
+        egui::Window::new(&book.audible.title)
+            .id(egui::Id::new("edit-book"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Stars");
+                    for n in 1..=5u8 {
+                        let lit = n <= book.mark.stars;
+                        let star = egui::RichText::new(if lit { "★" } else { "☆" }).color(ORANGE);
+                        if ui.add(egui::Button::new(star).frame(false)).clicked() {
+                            book.mark.stars = if book.mark.stars == n { 0 } else { n };
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Tags");
+                    let mut text = book.mark.tags.join(", ");
+                    let field = egui::TextEdit::singleline(&mut text)
+                        .hint_text("sci-fi, re-read")
+                        .margin(6);
+                    if ui.add(field.desired_width(260.0)).changed() {
+                        book.mark.tags = crate::marks::tags(&text);
+                    }
+                });
+                ui.checkbox(
+                    &mut book.mark.hidden,
+                    "Hide it (and skip it when grabbing the new stuff)",
+                );
+                ui.separator();
+                ui.colored_label(
+                    MUTED,
+                    "Fix the details. Blank keeps Audible's. Used for folders and tags when it breaks out.",
+                );
+                let audible = book.audible.clone();
+                let shown = [
+                    &audible.title,
+                    &audible.author,
+                    &audible.narrator,
+                    &audible.series,
+                    &audible.sequence,
+                    &audible.year,
+                ];
+                egui::Grid::new("fix").num_columns(2).show(ui, |ui| {
+                    for ((name, value), theirs) in book.mark.fix.fields().into_iter().zip(shown) {
+                        ui.label(name);
+                        ui.add(
+                            egui::TextEdit::singleline(value)
+                                .hint_text(theirs.as_str())
+                                .desired_width(260.0),
+                        );
+                        ui.end_row();
+                    }
+                });
+            });
+        if book.mark != before {
+            book.meta = book.mark.fix.apply(&book.audible);
+            if let Err(e) = crate::marks::save(&asin, &book.mark) {
+                self.log.push(format!("Couldn't save your marks: {e}"));
+            }
+        }
+        if !open {
+            self.editing = None;
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -545,7 +642,9 @@ impl App {
     }
 }
 
-fn row(ui: &mut egui::Ui, book: &mut Book) {
+/// One book in the list; true when its pencil was pressed.
+fn row(ui: &mut egui::Ui, book: &mut Book) -> bool {
+    let mut edit = false;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 56.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -558,6 +657,10 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
             } else {
                 ui.checkbox(&mut book.picked, "");
             }
+            edit = ui
+                .small_button("✏")
+                .on_hover_text("Stars, tags, hide, fix the details")
+                .clicked();
             let size = egui::vec2(52.0, 52.0);
             match &book.cover {
                 Some(cover) => {
@@ -595,6 +698,7 @@ fn row(ui: &mut egui::Ui, book: &mut Book) {
             });
         },
     );
+    edit
 }
 
 pub fn set_cover(books: &mut [Book], ctx: &egui::Context, asin: &str, image: egui::ColorImage) {

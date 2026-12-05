@@ -42,6 +42,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 📡 **Pokes Audiobookshelf** to rescan the moment a book breaks out, so it appears right away.
 - 🔄 **Shares your spot with Audible**: pause here, carry on in the Audible app, and the other way round.
 - 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges.
+- ✏️ **Make it yours**: star books, tag them (`#re-read` shows up in search), hide the ones you never want to see, and fix Audible's title, author, narrator, series or year before it breaks out. All kept on your computer.
 - 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
 - 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 2.5× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.

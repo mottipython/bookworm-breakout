@@ -5,6 +5,7 @@ mod abs;
 mod background;
 mod export;
 mod library;
+mod marks;
 mod player;
 mod settings;
 mod spot;
@@ -100,6 +101,8 @@ pub struct App {
     confirm_switch: bool,
     /// A newer release's tag, once GitHub has answered.
     update: Option<String>,
+    /// The book whose pencil window is open.
+    editing: Option<String>,
     cancel: Arc<AtomicBool>,
     player: player::Player,
     tx: mpsc::Sender<Msg>,
@@ -205,6 +208,7 @@ impl App {
             started: false,
             confirm_switch: false,
             update: None,
+            editing: None,
             cancel: Arc::new(AtomicBool::new(false)),
             player: player::Player::new(),
             tx,
