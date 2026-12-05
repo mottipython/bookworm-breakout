@@ -4,6 +4,8 @@ on:
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
+  push:
+    branches: [rust-audible-watch]
 
 permissions:
   contents: read
