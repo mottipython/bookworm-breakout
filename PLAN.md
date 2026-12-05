@@ -1,0 +1,50 @@
+# Plan: no Python, ffmpeg included (branch `rust-audible`)
+
+Goal: one download per OS that just works. Talk to Audible from Rust instead of audible-cli,
+and ship ffmpeg inside every package. Merge into `master` with a pull request once it works end to end.
+
+## 1. Audible in Rust (`src/audible/`)
+
+mkb79/audible and audible-cli are AGPL-3.0. To keep Bookworm under MIT, this is a fresh implementation
+written from the protocol facts listed below (endpoints, constants, algorithms), not a translation of their code.
+If the owner prefers, relicensing Bookworm as AGPL-3.0 removes the question entirely.
+
+- [ ] Locales: country code, domain, marketplace id (us, uk, de, fr, ca, it, au, in, jp, es, br).
+- [ ] Sign-in file: read and write the same `audible.json` audible-cli uses, so existing sign-ins keep working.
+- [ ] Request signing: `x-adp-token`, `x-adp-alg: SHA256withRSA:1.0`,
+      `x-adp-signature: base64(RSA-SHA256(method\npath\ndate\nbody\nadp_token)):date`.
+- [ ] Sign-in: PKCE (`code_verifier`, S256 challenge), random 40-character serial,
+      client id `hex(serial + "#A2CZJZGLK2JJVM")`, OAuth URL, then `POST https://api.amazon.{domain}/auth/register`.
+- [ ] Library and wishlist (paged `1.0/library`, `1.0/wishlist`), blurbs, parts (`relationships`), podcasts.
+- [ ] Activation bytes: signed `GET https://www.audible.com/license/token?player_manuf=Audible,iPhone&action=register&player_model=iPhone`,
+      last 0x238 bytes, 8 blocks of 70 bytes plus a separator, first 4 bytes little endian as hex.
+- [ ] Downloads: AAXC through `POST 1.0/content/{asin}/licenserequest` (offline URL + voucher),
+      voucher = AES-128-CBC, key/iv = SHA-256(device_type + serial + customer_id + asin) split 16/16;
+      AAX through `https://www.audible.{domain}/library/download?asin=&codec=`; companion PDFs;
+      multi-part books by part ASIN. Stream to `.part`, progress, cancel, resume-safe rename.
+- [ ] Listening positions (read and write), content metadata.
+- [ ] Test vectors produced by the Python library for signing, vouchers, activation bytes, PKCE and the OAuth URL.
+
+## 2. Swap the app over
+
+- [ ] GUI, watcher and CLI use `src/audible/`; delete the venv install step, `login.py` and `platform::audible()`.
+- [ ] Setup becomes one card: pick a store, sign in, paste the address.
+- [ ] Live check against the owner's account: library, activation bytes match, one small AAX and one AAXC download match audible-cli's bytes.
+
+## 3. ffmpeg in every package
+
+- [ ] Linux and Windows: BtbN LGPL builds, fetched and checksum-pinned in the release workflow.
+- [ ] macOS: LGPL build compiled in CI (arm64 and x86_64), cached.
+- [ ] Ship as `ffmpeg`/`ffprobe` next to the app (`/usr/lib/bookworm-breakout/` in RPM/DEB); `platform::tool` looks there first.
+- [ ] Include ffmpeg's licence and a source link in every package.
+
+## 4. Knowing when Amazon breaks it
+
+- [ ] Daily canary workflow on a dedicated Audible account (secret only on scheduled runs of `master`):
+      library, activation bytes, license request, first MB of a download, ffmpeg decode. Opens an issue on failure.
+- [ ] Upstream tripwire: daily check of mkb79/audible's `login.py`, `register.py`, `_device.py`; opens an issue when they change.
+- [ ] In-app error codes and a "Report this" button that opens a prefilled GitHub issue (no personal data).
+
+## Needs the owner
+
+- A dedicated Audible account with one free title, signed in once, for the canary secret.
