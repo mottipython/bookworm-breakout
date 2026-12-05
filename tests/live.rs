@@ -31,6 +31,25 @@ fn real_account_end_to_end() {
         license.codec,
         license.url.split('/').nth(2).unwrap_or("?")
     );
+    println!(
+        "listening position known: {}",
+        client.position(&asin).expect("position").is_some()
+    );
+    let item = client.item(&asin).expect("item");
+    println!("item lookup has a title: {}", item["title"].is_string());
+    if let Ok(dir) = std::env::var("LIVE_DIR") {
+        let files = client
+            .download(&item, std::path::Path::new(&dir), &|_| true)
+            .expect("app download");
+        println!(
+            "app download gave {} file(s), voucher saved: {}",
+            files.len(),
+            files
+                .iter()
+                .all(|f| f.extension().is_some_and(|e| e == "aax") || f.with_extension("voucher").exists())
+        );
+        assert!(!files.is_empty());
+    }
     let Ok(out) = std::env::var("LIVE_OUT") else { return };
     let (mut stream, length) = client.open(&license.url).expect("download");
     let mut data = Vec::new();

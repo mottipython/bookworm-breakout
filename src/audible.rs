@@ -109,6 +109,14 @@ pub struct Auth {
 impl Auth {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Older tools saved this file readable by everyone; the device key inside should not be.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            }
+        }
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -466,22 +474,19 @@ impl Client {
 impl Client {
     /// Downloads a book, or every part of one Audible sells in parts, plus its companion PDF.
     /// `progress` gets 0 to 1 and returns false to stop. Files already in `dir` are kept, not fetched again.
-    pub fn download(
-        &self,
-        asin: &str,
-        title: &str,
-        parts: &[String],
-        has_pdf: bool,
-        dir: &Path,
-        progress: &dyn Fn(f32) -> bool,
-    ) -> Result<Vec<PathBuf>> {
+    /// `item` is a flattened library entry (see [`flatten`]); its parts, PDF flag and AAX codec are used.
+    pub fn download(&self, item: &Value, dir: &Path, progress: &dyn Fn(f32) -> bool) -> Result<Vec<PathBuf>> {
+        let text = |key: &str| item[key].as_str().unwrap_or_default();
+        let (asin, title) = (text("asin"), text("title"));
         check_asin(asin)?;
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let ids: Vec<&str> = if parts.is_empty() {
-            vec![asin]
-        } else {
-            parts.iter().map(String::as_str).collect()
-        };
+        let parts: Vec<&str> = item["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let ids = if parts.is_empty() { vec![asin] } else { parts };
         let count = ids.len() as f32;
         let mut files = Vec::new();
         for (i, id) in ids.iter().enumerate() {
@@ -495,21 +500,35 @@ impl Client {
             } else {
                 title.to_owned()
             };
-            let license = self.license(id)?;
-            let path = dir.join(format!(
-                "{id}_{}-{}.aaxc",
-                file_title(&name),
-                file_title(&license.codec)
-            ));
-            let voucher =
-                json!({"content_license": {"asin": id, "license_response": {"key": license.key, "iv": license.iv}}});
-            write_private(&path.with_extension("voucher"), voucher.to_string().as_bytes())?;
-            let (stream, length) = self.open(&license.url)?;
-            let base = i as f32;
-            save_stream(stream, length, &path, &|done| progress((base + done) / count))?;
+            let step = |done: f32| progress((i as f32 + done) / count);
+            let path = match self.license(id) {
+                Ok(license) => {
+                    let path = dir.join(format!(
+                        "{id}_{}-{}.aaxc",
+                        file_title(&name),
+                        file_title(&license.codec)
+                    ));
+                    let (stream, length) = self.open(&license.url)?;
+                    save_stream(stream, length, &path, &step)?;
+                    let voucher = json!({"content_license": {"asin": id, "license_response": {"key": license.key, "iv": license.iv}}});
+                    write_private(&path.with_extension("voucher"), voucher.to_string().as_bytes())?;
+                    path
+                }
+                // Older books may only come as `.aax`, unlocked with the activation bytes.
+                Err(e) => {
+                    let codec = text("codec");
+                    if ids.len() > 1 || codec.is_empty() || e.contains("won't hand") {
+                        return Err(e);
+                    }
+                    let path = dir.join(format!("{id}_{}-{}.aax", file_title(&name), file_title(codec)));
+                    let (stream, length) = self.open(&self.aax_url(id, codec))?;
+                    save_stream(stream, length, &path, &step)?;
+                    path
+                }
+            };
             files.push(path);
         }
-        if has_pdf {
+        if item["has_pdf"].as_bool().unwrap_or(false) {
             let pdf = dir.join(format!("{asin}_{}.pdf", file_title(title)));
             if !pdf.exists()
                 && let Ok((stream, length)) = self.open(&self.pdf_url(asin))
@@ -518,6 +537,42 @@ impl Client {
             }
         }
         Ok(files)
+    }
+}
+
+impl Client {
+    /// One library item, flattened, with what a download needs.
+    pub fn item(&self, asin: &str) -> Result<Value> {
+        check_asin(asin)?;
+        let groups = "product_attrs,relationships,media,pdf_url";
+        let reply = self.get(&format!("1.0/library/{asin}"), &[("response_groups", groups)])?;
+        Ok(flatten(&reply["item"]))
+    }
+
+    /// Where Audible thinks you are in a book, in seconds.
+    pub fn position(&self, asin: &str) -> Result<Option<f64>> {
+        check_asin(asin)?;
+        let reply = self.get("1.0/annotations/lastpositions", &[("asins", asin)])?;
+        let heard = &reply["asin_last_position_heard_annots"][0]["last_position_heard"];
+        if heard["status"] != "Exists" {
+            return Ok(None);
+        }
+        Ok(heard["position_ms"].as_f64().map(|ms| ms / 1000.0))
+    }
+
+    /// Tells Audible where you are in a book.
+    pub fn set_position(&self, asin: &str, seconds: f64) -> Result<()> {
+        check_asin(asin)?;
+        let meta = self.get(
+            &format!("1.0/content/{asin}/metadata"),
+            &[("response_groups", "content_reference")],
+        )?;
+        let acr = meta["content_metadata"]["content_reference"]["acr"]
+            .as_str()
+            .ok_or("Audible gave no content reference")?;
+        let body = json!({"acr": acr, "asin": asin, "position_ms": (seconds * 1000.0) as u64});
+        self.api("PUT", &format!("1.0/lastpositions/{asin}"), &[], Some(&body))
+            .map(|_| ())
     }
 }
 

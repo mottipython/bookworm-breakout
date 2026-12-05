@@ -50,7 +50,7 @@ Your original downloads are never touched.
 
 ## Install
 
-Everyone needs **ffmpeg** and **Python 3** as sidekicks. The app tells you if one is missing.
+Everyone needs **ffmpeg** as a sidekick. The app tells you if it is missing.
 
 ### 🐧 Linux
 
@@ -65,13 +65,13 @@ Then find **Bookworm Breakout** in your app menu.
 
 ### 🪟 Windows
 
-1. `winget install Gyan.FFmpeg Python.Python.3.13`
+1. `winget install Gyan.FFmpeg`
 2. Download `bookworm-breakout-windows-x86_64.zip` and unzip it.
 3. Run `bookworm-breakout-gui.exe`. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
 
 ### 🍎 macOS
 
-1. `brew install ffmpeg python`
+1. `brew install ffmpeg`
 2. Download the zip for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
 3. Unzip and drag **Bookworm Breakout** to Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**.
 
@@ -89,11 +89,10 @@ cargo install --git https://github.com/mottipython/bookworm-breakout
 
 ![The setup tab](docs/setup.png)
 
-1. **Install it**: fetches [audible-cli](https://github.com/mkb79/audible-cli) into a private folder.
-2. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. Your browser opens Amazon's sign-in page.
-3. After signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
+1. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. Your browser opens Amazon's sign-in page.
+2. After signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
 
-Already used `audible quickstart`? You're signed in; skip ahead.
+Already used audible-cli's `audible quickstart`? Bookworm reads the same sign-in, so you're in; skip ahead.
 
 **Optional extras on the same page:**
 
@@ -163,8 +162,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 
 | Symptom | Try this |
 | --- | --- |
-| "you're missing ffmpeg" or "Python" | Run the command the app shows, then reopen it. |
-| `ensurepip is not available` | On Debian or Ubuntu: `sudo apt install python3-venv`. |
+| "you're missing ffmpeg" | Run the command the app shows, then reopen it. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
 | Switching accounts | **Gear up → Switch account.** The old sign-in is kept as a backup folder, never deleted. |
@@ -181,10 +179,10 @@ Use it for **books you paid for, for your own listening**. Don't share the freed
 
 ## Safety
 
-The sign-in is stored unencrypted in your audible-cli folder, readable by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
+The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file audible-cli uses), readable only by your user. Details and automated checks: [SECURITY.md](SECURITY.md).
 
 ## Friends and credits
 
-Built on [ffmpeg](https://ffmpeg.org/), [audible-cli](https://github.com/mkb79/audible-cli) and [egui](https://github.com/emilk/egui). Want a more mature tool? Try [Libation](https://github.com/rmcrackan/Libation) or [OpenAudible](https://openaudible.org/).
+Built on [ffmpeg](https://ffmpeg.org/) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Want a more mature tool? Try [Libation](https://github.com/rmcrackan/Libation) or [OpenAudible](https://openaudible.org/).
 
 The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code is [MIT](LICENSE).

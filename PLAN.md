@@ -15,14 +15,14 @@ If the owner prefers, relicensing Bookworm as AGPL-3.0 removes the question enti
       `x-adp-signature: base64(RSA-SHA256(method\npath\ndate\nbody\nadp_token)):date`.
 - [~] Sign-in: PKCE (`code_verifier`, S256 challenge), random 40-character serial,
       client id `hex(serial + "#A2CZJZGLK2JJVM")`, OAuth URL, then `POST https://api.amazon.{domain}/auth/register`.
-- [~] Library and wishlist (paged `1.0/library`, `1.0/wishlist`), blurbs, parts (`relationships`), podcasts.
+- [x] Library and wishlist (paged `1.0/library`, `1.0/wishlist`), blurbs, parts (`relationships`), podcasts.
 - [x] Activation bytes: signed `GET https://www.audible.com/license/token?player_manuf=Audible,iPhone&action=register&player_model=iPhone`,
       last 0x238 bytes, 8 blocks of 70 bytes plus a separator, first 4 bytes little endian as hex.
-- [~] Downloads: AAXC through `POST 1.0/content/{asin}/licenserequest` (offline URL + voucher),
+- [x] Downloads: AAXC through `POST 1.0/content/{asin}/licenserequest` (offline URL + voucher),
       voucher = AES-128-CBC, key/iv = SHA-256(device_type + serial + customer_id + asin) split 16/16;
       AAX through `https://www.audible.{domain}/library/download?asin=&codec=`; companion PDFs;
       multi-part books by part ASIN. Stream to `.part`, progress, cancel, resume-safe rename.
-- [ ] Listening positions (read and write), content metadata.
+- [x] Listening positions (read and write), content metadata.
 - [x] Test vectors produced by the Python library for signing, vouchers, activation bytes, PKCE and the OAuth URL.
 
 Live check 2026-12-05 (`cargo test --test live -- --ignored --nocapture`): library 13 items, activation bytes match
@@ -31,9 +31,11 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 
 ## 2. Swap the app over
 
-- [ ] GUI, watcher and CLI use `src/audible/`; delete the venv install step, `login.py` and `platform::audible()`.
-- [ ] Setup becomes one card: pick a store, sign in, paste the address.
-- [ ] Live check against the owner's account: library, activation bytes match, one small AAX and one AAXC download match audible-cli's bytes.
+- [x] GUI, watcher and CLI use `src/audible.rs`; the venv install step, `login.py` and `platform::audible()` are gone.
+- [x] Setup becomes one card: pick a store, sign in, paste the address.
+- [~] Live check against the owner's account: library, activation bytes, positions, and an AAXC download through
+      `Client::download` that the CLI converts to a playable M4B with cover and opf (done 2026-12-05).
+      Still to try: a fresh sign-in through the window, a multi-part book, an AAX-only book, a PDF, the window end to end.
 
 ## 3. ffmpeg in every package
 

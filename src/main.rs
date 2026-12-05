@@ -7,7 +7,7 @@ const USAGE: &str = "usage: bookworm-breakout [--mp3] [--split] [--folders PATTE
   --split            one file per chapter
   --folders PATTERN  folder layout, default {author}/{title}; also {series} {sequence} {narrator} {year}
 Reads .aax, and .aaxc with its .voucher file beside it.
-Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else `audible activation-bytes`.";
+Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else the Audible sign-in.";
 
 fn main_inner() -> Result<bool> {
     let mut options = Options::default();

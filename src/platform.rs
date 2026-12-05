@@ -30,32 +30,6 @@ pub fn tool(name: &str) -> PathBuf {
     find(name).unwrap_or_else(|| name.into())
 }
 
-/// A Python that can build the private environment.
-pub fn python() -> PathBuf {
-    let names: &[&str] = if cfg!(windows) {
-        &["python", "py"]
-    } else {
-        &["python3", "python"]
-    };
-    names.iter().find_map(|n| find(n)).unwrap_or_else(|| names[0].into())
-}
-
-/// Where the app keeps its own copy of audible-cli.
-pub fn venv() -> PathBuf {
-    home().join(".local/share/audible-cli")
-}
-
-pub fn venv_bin(name: &str) -> PathBuf {
-    let dir = if cfg!(windows) { "Scripts" } else { "bin" };
-    venv().join(dir).join(format!("{name}{}", env::consts::EXE_SUFFIX))
-}
-
-/// The private copy if present, else whatever is on PATH.
-pub fn audible() -> PathBuf {
-    let own = venv_bin("audible");
-    if own.exists() { own } else { tool("audible") }
-}
-
 /// Opens a web address in the default browser.
 pub fn open_url(url: &str) {
     let mut opener = if cfg!(windows) {
