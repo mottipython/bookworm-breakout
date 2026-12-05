@@ -76,6 +76,8 @@ chmod +x Bookworm_Breakout-x86_64.AppImage
 ./Bookworm_Breakout-x86_64.AppImage
 ```
 
+On a Raspberry Pi or other 64-bit ARM Linux, take the `aarch64` (or `arm64`) file instead.
+
 It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and takes the graphics, audio and D-Bus libraries from your system. No FUSE is needed.
 
 ### 🪟 Windows

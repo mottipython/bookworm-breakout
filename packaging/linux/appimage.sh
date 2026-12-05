@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Builds dist/Bookworm_Breakout-x86_64.AppImage from target/release. Usage: appimage.sh [dir with ffmpeg and ffprobe]
+# Builds dist/Bookworm_Breakout-<arch>.AppImage (x86_64 or aarch64, by this machine) from target/release.
+# Usage: appimage.sh [dir with ffmpeg and ffprobe]
 set -euo pipefail
+arch=$(uname -m)
 tool_version=1.9.1
-tool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-tool="target/appimagetool-$tool_version.AppImage"
+case "$arch" in
+x86_64) tool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 ;;
+aarch64) tool_sha256=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
+*) echo "no appimagetool pinned for $arch" >&2; exit 2 ;;
+esac
+tool="target/appimagetool-$tool_version-$arch.AppImage"
 app=dist/Bookworm_Breakout.AppDir
 mkdir -p dist target
 if ! echo "$tool_sha256  $tool" | sha256sum -c --quiet 2>/dev/null; then
-    curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/$tool_version/appimagetool-x86_64.AppImage"
+    curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/$tool_version/appimagetool-$arch.AppImage"
     echo "$tool_sha256  $tool" | sha256sum -c --quiet
     chmod +x "$tool"
 fi
@@ -29,5 +35,5 @@ export PATH="$here/usr/bin:$PATH"
 exec "$here/usr/bin/bookworm-breakout-gui" "$@"
 RUN
 chmod +x "$app/AppRun"
-ARCH=x86_64 "./$tool" --appimage-extract-and-run --no-appstream "$app" dist/Bookworm_Breakout-x86_64.AppImage
+ARCH=$arch "./$tool" --appimage-extract-and-run --no-appstream "$app" "dist/Bookworm_Breakout-$arch.AppImage"
 rm -rf "$app"

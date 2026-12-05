@@ -87,6 +87,6 @@ is written but untested; `[~]` items are written but not yet wired into the app.
 - [x] Stars, tags, hiding, and fixes to Audible's details per book (`marks.json`).
 - [x] Glue books into one file without re-encoding (GUI and `--glue`).
 - [x] Several accounts at once.
-- [ ] Linux ARM (aarch64) builds.
+- [x] Linux ARM (aarch64) builds: RPM, DEB and AppImage on `ubuntu-22.04-arm`, BtbN linuxarm64 ffmpeg.
 - [-] Dolby Atmos: dropped. No title in the owner's library has it, and Audible ships it under Widevine, which needs device keys the app doesn't have.
 - Owner: code signing (Apple Developer Program, a Windows certificate) not bought for now; PDF, AAX-only and podcast titles to try when the library has them.

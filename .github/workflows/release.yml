@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - name: System libraries
@@ -23,11 +26,14 @@ jobs:
       - run: cargo generate-rpm --output dist/
       - uses: actions/upload-artifact@v7
         with:
-          name: linux
+          name: linux-${{ matrix.runner }}
           path: dist/*
 
   appimage:
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - name: System libraries
@@ -38,7 +44,7 @@ jobs:
       - run: packaging/linux/appimage.sh target/ffmpeg
       - uses: actions/upload-artifact@v7
         with:
-          name: appimage
+          name: appimage-${{ matrix.runner }}
           path: dist/*.AppImage
 
   windows:
