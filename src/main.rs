@@ -1,8 +1,9 @@
 //! Command line front end.
-use bookworm_breakout::{Meta, Options, Result, activation_for, convert, inputs, is_book};
+use bookworm_breakout::{Meta, Options, Result, activation_for, convert, inputs, is_book, merge, probe};
 use std::{env, path::PathBuf, process::ExitCode};
 
 const USAGE: &str = "usage: bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <output-folder>
+       bookworm-breakout --glue <book>... <glued-book>   join freed M4Bs (or MP3s) into one, in the order given
   --mp3              re-encode to MP3 (default: M4B, no re-encoding)
   --split            one file per chapter
   --folders PATTERN  folder layout, default {author}/{title}; also {series} {sequence} {narrator} {year}
@@ -13,6 +14,17 @@ fn main_inner() -> Result<bool> {
     let mut options = Options::default();
     let mut paths = Vec::new();
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).is_some_and(|a| a == "--glue") {
+        let mut files: Vec<PathBuf> = args.skip(1).map(PathBuf::from).collect();
+        let output = files.pop().filter(|_| files.len() >= 2).ok_or(USAGE)?;
+        let meta = Meta {
+            title: output.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            description: String::new(),
+            ..probe(&files[0]).map(|i| i.meta).unwrap_or_default()
+        };
+        println!("{}", merge(&files, &output, &meta, &|_| true)?);
+        return Ok(true);
+    }
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--mp3") => options.mp3 = true,

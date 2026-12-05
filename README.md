@@ -36,6 +36,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
 - 🔖 **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
 - ✂️ **Chops them by chapter** if your player likes small bites.
+- 🧩 **Glues books together**: a whole series in one file, every chapter kept as "Book: Chapter", no re-encoding.
 - ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
 - 🔁 **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.
 - 🎙️ **Podcasts too**: episodes in your library show up and break out like books.
@@ -166,9 +167,10 @@ bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <outp
 bookworm-breakout ~/Downloads ~/Audiobooks
 bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
 bookworm-breakout --folders '{author}/{series}/{sequence} - {title}' ~/Downloads ~/Audiobooks
+bookworm-breakout --glue book1.m4b book2.m4b book3.m4b 'Whole Trilogy.m4b'
 ```
 
-An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from `audible activation-bytes`.
+An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from the app's Audible sign-in.
 
 Exit codes: `0` all good, `1` some books failed, `2` could not start.
 

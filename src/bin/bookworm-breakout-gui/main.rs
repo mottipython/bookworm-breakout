@@ -576,6 +576,57 @@ impl App {
                 let _ = fs::create_dir_all(&self.output);
                 platform::open_folder(Path::new(&self.output));
             }
+            if ui
+                .button("Glue books together")
+                .on_hover_text(
+                    "Join freed books, a whole series say, into one file with every chapter. No re-encoding.",
+                )
+                .clicked()
+            {
+                self.glue(ui.ctx());
+            }
+        });
+    }
+
+    /// Joins freed books into one, in file-name order, named after the file the user saves.
+    fn glue(&mut self, ctx: &egui::Context) {
+        let Some(mut files) = rfd::FileDialog::new()
+            .set_title("Pick the books to glue, in any order (they go by file name)")
+            .add_filter("Freed books", &["m4b", "m4a", "mp3"])
+            .set_directory(&self.output)
+            .pick_files()
+        else {
+            return;
+        };
+        files.sort();
+        let ext = files[0]
+            .extension()
+            .map_or("m4b".into(), |e| e.to_string_lossy().into_owned());
+        let Some(output) = rfd::FileDialog::new()
+            .set_title("Name the glued book")
+            .set_directory(&self.output)
+            .set_file_name(format!("Glued.{ext}"))
+            .save_file()
+        else {
+            return;
+        };
+        self.job(ctx, move |send| {
+            send.log(format!("Gluing {} books...", files.len()));
+            let first = bookworm_breakout::probe(&files[0]).map(|i| i.meta).unwrap_or_default();
+            let meta = Meta {
+                title: output.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                description: String::new(),
+                ..first
+            };
+            let progress = |p| {
+                send.send(Msg::Progress(p));
+                !send.cancelled()
+            };
+            send.log(match bookworm_breakout::merge(&files, &output, &meta, &progress) {
+                Err(e) if e == CANCELLED => "Chickened out of the gluing.".into(),
+                Err(e) => format!("Couldn't glue: {e}"),
+                Ok(line) => line,
+            });
         });
     }
 

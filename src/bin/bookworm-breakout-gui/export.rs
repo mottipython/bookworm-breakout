@@ -13,8 +13,9 @@ fn cell(text: &str) -> String {
 }
 
 pub fn csv(books: &[&Book]) -> String {
-    let mut out =
-        String::from("Title,Author,Narrator,Series,Number,Year,Minutes,Added,Progress,Freed,Stars,Tags,ASIN,Description\n");
+    let mut out = String::from(
+        "Title,Author,Narrator,Series,Number,Year,Minutes,Added,Progress,Freed,Stars,Tags,ASIN,Description\n",
+    );
     for b in books {
         let m = &b.meta;
         let minutes = b.minutes.to_string();
