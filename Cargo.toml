@@ -4,7 +4,7 @@ version = "0.7.3"
 edition = "2024"
 
 description = "Download your own Audible books and convert them to M4B for Audiobookshelf"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/mottipython/bookworm-breakout"
 authors = ["Motti Schleider"]
 

@@ -5,9 +5,8 @@ and ship ffmpeg inside every package. Merge into `master` with a pull request on
 
 ## 1. Audible in Rust (`src/audible/`)
 
-mkb79/audible and audible-cli are AGPL-3.0. To keep Bookworm under MIT, this is a fresh implementation
-written from the protocol facts listed below (endpoints, constants, algorithms), not a translation of their code.
-If the owner prefers, relicensing Bookworm as AGPL-3.0 removes the question entirely.
+Bookworm is AGPL-3.0-or-later since 2026-12-05 (the owner's choice), the same family as mkb79/audible and
+audible-cli, so drawing on them is fine. The Rust client was written from the protocol facts listed below.
 
 - [x] Locales: country code, domain, marketplace id (us, uk, de, fr, ca, it, au, in, jp, es, br).
 - [x] Sign-in file: read and write the same `audible.json` audible-cli uses, so existing sign-ins keep working.

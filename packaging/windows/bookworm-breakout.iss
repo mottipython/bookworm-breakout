@@ -38,8 +38,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 WelcomeLabel1=Bookworm Breakout!
 WelcomeLabel2=You bought 'em. Let's let 'em out.%n%nThis installs [name/ver] and gets it ready to bust your audiobooks out of their little cage.%n%nUse it on books you own, please. The worm has a conscience.
 WizardLicense=The fine print
-LicenseLabel=Short and sweet, like a good novella. Have a skim.
-LicenseLabel3=Do you agree to the terms? Free as in freedom, free as in beer.
+LicenseLabel=Longer than a novella, but the plot is simple: it stays free for everyone.
+LicenseLabel3=Do you agree to the terms? Free as in freedom, free as in beer, and it stays that way.
 WizardSelectDir=Pick a hideout
 SelectDirLabel3=Setup will tuck Bookworm Breakout into the folder below.
 WizardSelectTasks=Extras

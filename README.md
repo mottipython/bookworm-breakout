@@ -10,7 +10,7 @@
 [![Security](https://github.com/mottipython/bookworm-breakout/actions/workflows/security.yml/badge.svg)](https://github.com/mottipython/bookworm-breakout/actions/workflows/security.yml)
 [![Release](https://img.shields.io/github/v/release/mottipython/bookworm-breakout?color=ff9f43)](https://github.com/mottipython/bookworm-breakout/releases/latest)
 ![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS-2bd4c4)
-[![License](https://img.shields.io/badge/license-MIT-ff5c7a)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-ff5c7a)](LICENSE)
 
 Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
 
@@ -196,4 +196,4 @@ The sign-in is stored unencrypted in `~/.audible/audible.json` (the same file au
 
 Built on [ffmpeg](https://ffmpeg.org/) (bundled under the LGPL; each package carries `LICENSE-ffmpeg.txt` and `FFMPEG-SOURCE.txt` with the exact version and source) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Hat tip to [Libation](https://github.com/rmcrackan/Libation) and [OpenAudible](https://openaudible.org/), who broke out first.
 
-The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code is [MIT](LICENSE).
+The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code © 2026 Motti Schleider, under [AGPL-3.0-or-later](LICENSE): use it, change it, share it, and if you share a changed version (even as a web service), share its source too.
