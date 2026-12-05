@@ -185,3 +185,20 @@ fn canary() {
     });
     println!("canary passed");
 }
+
+/// Prints only the shape of the bookmarks answer for every title: counts per kind, never the text.
+#[test]
+#[ignore = "talks to Audible with a real account"]
+fn annotations_shape() {
+    let client = Client::stored().expect("signed in");
+    let mut kinds = std::collections::BTreeMap::new();
+    let mut titles = 0;
+    for book in client.library().expect("library") {
+        let list = client.annotations(book["asin"].as_str().unwrap()).expect("annotations");
+        titles += usize::from(!list.is_empty());
+        for a in list {
+            *kinds.entry(a.kind).or_insert(0) += 1;
+        }
+    }
+    println!("titles with annotations: {titles}; by kind: {kinds:?}");
+}

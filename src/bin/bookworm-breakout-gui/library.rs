@@ -347,6 +347,45 @@ impl App {
         });
     }
 
+    /// Saves every bookmark, clip and note from the Audible app as a spreadsheet.
+    fn export_bookmarks(&mut self, ctx: &egui::Context) {
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Spreadsheet (CSV)", &["csv"])
+            .set_file_name("my-bookmarks.csv")
+            .save_file()
+        else {
+            return;
+        };
+        let books: Vec<(String, String, String)> = self
+            .books
+            .iter()
+            .filter(|b| !b.wished)
+            .map(|b| (b.asin.clone(), b.meta.title.clone(), b.meta.author.clone()))
+            .collect();
+        self.job(ctx, move |send| {
+            send.log("Collecting your bookmarks and clips...");
+            let client = match audible::Client::stored() {
+                Ok(c) => c,
+                Err(e) => return send.log(e),
+            };
+            let mut rows = Vec::new();
+            for (i, (asin, title, author)) in books.iter().enumerate() {
+                if send.cancelled() {
+                    return send.log("Chickened out of the bookmark export.");
+                }
+                send.send(Msg::Progress(i as f32 / books.len().max(1) as f32));
+                match client.annotations(asin) {
+                    Ok(list) => rows.extend(list.into_iter().map(|a| (title.clone(), author.clone(), a))),
+                    Err(e) => send.log(format!("{title}: {e}")),
+                }
+            }
+            send.log(match fs::write(&file, crate::export::bookmarks_csv(&rows)) {
+                Ok(()) => format!("Exported {} bookmarks and clips to {}", rows.len(), file.display()),
+                Err(e) => format!("Couldn't export: {e}"),
+            });
+        });
+    }
+
     pub fn load(&mut self, ctx: &egui::Context) {
         self.job(ctx, |send| {
             send.log("Peeking at your shelf...");
@@ -437,6 +476,13 @@ impl App {
             }
             if ui.button("Export").clicked() {
                 self.export();
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Export bookmarks"))
+                .on_hover_text("Bookmarks, clips and notes from the Audible app, as a spreadsheet")
+                .clicked()
+            {
+                self.export_bookmarks(ui.ctx());
             }
         });
         ui.horizontal_wrapped(|ui| {

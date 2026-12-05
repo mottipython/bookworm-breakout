@@ -1,5 +1,6 @@
 //! The library as a spreadsheet or a web page.
 use crate::library::Book;
+use bookworm_breakout::audible::Annotation;
 
 fn cell(text: &str) -> String {
     // A leading = + - or @ would run as a formula in a spreadsheet.
@@ -31,6 +32,32 @@ pub fn csv(books: &[&Book]) -> String {
             freed,
             &b.asin,
             &m.description,
+        ];
+        out.push_str(&row.map(cell).join(","));
+        out.push('\n');
+    }
+    out
+}
+
+fn clock(seconds: f64) -> String {
+    let s = seconds as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Bookmarks, clips and notes as a spreadsheet, one row each, grouped by book.
+pub fn bookmarks_csv(rows: &[(String, String, Annotation)]) -> String {
+    let mut out = String::from("Book,Author,Kind,At,Until,Saved,Title,Note\n");
+    for (book, author, a) in rows {
+        let until = a.end.map(clock).unwrap_or_default();
+        let row = [
+            book,
+            author,
+            a.kind,
+            &clock(a.start),
+            &until,
+            &a.created,
+            &a.title,
+            &a.note,
         ];
         out.push_str(&row.map(cell).join(","));
         out.push('\n');

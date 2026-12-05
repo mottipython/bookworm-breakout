@@ -617,6 +617,25 @@ impl Client {
     }
 
     /// Where Audible thinks you are in a book, in seconds.
+    /// Bookmarks, clips and notes saved in the Audible app for one title, oldest first.
+    pub fn annotations(&self, asin: &str) -> Result<Vec<Annotation>> {
+        let path = format!(
+            "/FionaCDEServiceEngine/sidecar?{}",
+            query(&[("type", "AUDI"), ("key", asin)])
+        );
+        let mut reply = self.send("GET", "https://cde-ta-g7g.amazon.com", &path, None, &[])?;
+        let status = reply.status();
+        let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        if status.as_u16() == 404 {
+            return Ok(Vec::new());
+        }
+        if !status.is_success() {
+            return Err(format!("Audible said {} to the bookmarks request", status.as_u16()));
+        }
+        let json: Value = serde_json::from_str(&text).map_err(|e| format!("bookmarks didn't parse: {e}"))?;
+        Ok(parse_annotations(&json))
+    }
+
     pub fn position(&self, asin: &str) -> Result<Option<f64>> {
         check_asin(asin)?;
         let reply = self.get("1.0/annotations/lastpositions", &[("asins", asin)])?;
@@ -1073,6 +1092,52 @@ fn register(pending: &Pending, address: &str) -> Result<Auth> {
     })
 }
 
+/// One bookmark, clip or note from the Audible app. Times are in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Annotation {
+    pub kind: &'static str,
+    pub start: f64,
+    pub end: Option<f64>,
+    pub created: String,
+    pub title: String,
+    pub note: String,
+}
+
+/// The `payload.records` of a sidecar answer; the last-heard marker is skipped.
+pub fn parse_annotations(json: &Value) -> Vec<Annotation> {
+    let seconds = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| v.as_f64())
+            .map(|ms| ms / 1000.0)
+    };
+    let mut list: Vec<Annotation> = json["payload"]["records"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            let kind = match r["type"].as_str()? {
+                "audible.bookmark" => "bookmark",
+                "audible.clip" => "clip",
+                "audible.note" => "note",
+                _ => return None,
+            };
+            let text = |key: &str| r["metadata"][key].as_str().unwrap_or_default().to_owned();
+            Some(Annotation {
+                kind,
+                start: seconds(&r["startPosition"])?,
+                end: seconds(&r["endPosition"]),
+                created: r["creationTime"].as_str().unwrap_or_default().to_owned(),
+                title: text("title"),
+                note: text("note"),
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| a.start.total_cmp(&b.start));
+    list
+}
+
 /// Where the sign-in lives: the sealed file when there is one, else audible-cli's plain `audible.json`.
 ///
 /// `BOOKWORM_AUDIBLE_AUTH` points at a different file, which the daily canary uses.
@@ -1176,6 +1241,23 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_bookmarks_and_clips_from_the_sidecar() {
+        let json = json!({"payload": {"records": [
+            {"type": "audible.clip", "startPosition": "65000", "endPosition": "90500",
+             "creationTime": "2026-01-02 03:04:05.0", "metadata": {"note": "good bit", "title": "Clip"}},
+            {"type": "audible.last_heard", "startPosition": "1"},
+            {"type": "audible.bookmark", "startPosition": "1000", "creationTime": "x"},
+        ]}});
+        let list = parse_annotations(&json);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].kind, list[0].start, list[0].end), ("bookmark", 1.0, None));
+        assert_eq!(
+            (list[1].kind, list[1].end, list[1].note.as_str()),
+            ("clip", Some(90.5), "good bit")
+        );
+    }
 
     #[test]
     fn sealed_sign_in_round_trips_and_rejects_tampering() {
