@@ -42,3 +42,13 @@ jobs:
           else
             gh issue create --title "Upstream audible library changed" --label upstream-changed --body-file body.md
           fi
+      - name: Push the alert to the owner's phone
+        if: always() && hashFiles('changed.txt') != ''
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          [ -n "$NTFY_TOPIC" ] || exit 0
+          curl -fsS -o /dev/null -H "Title: Audible library changed upstream" -H "Priority: high" -H "Tags: rotating_light,books" \
+            -H "Click: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --data-binary "$(head -c 300 changed.txt)" "https://ntfy.sh/$NTFY_TOPIC"
+

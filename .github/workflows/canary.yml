@@ -63,3 +63,13 @@ jobs:
           else
             gh issue create --title "Audible canary failed" --label canary --body "$body"
           fi
+      - name: Push the alert to the owner's phone
+        if: failure() && env.AUDIBLE_CANARY_AUTH != ''
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          [ -n "$NTFY_TOPIC" ] || exit 0
+          curl -fsS -o /dev/null -H "Title: Bookworm canary failed" -H "Priority: high" -H "Tags: rotating_light,books" \
+            -H "Click: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --data-binary "$(grep -E '^canary FAILED' canary.log | head -1 | cut -c1-300 || echo 'the run did not finish')" "https://ntfy.sh/$NTFY_TOPIC"
+
