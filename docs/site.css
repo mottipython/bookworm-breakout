@@ -143,20 +143,18 @@ pre code { color: var(--teal); overflow-wrap: normal; }
 .warn { border-left: 6px solid var(--pink); padding-left: .9rem; }
 .fresh { color: var(--muted); font-size: .95rem; }
 
-/* coming soon */
-.soon {
-  display: grid; gap: 1rem 2.5rem; align-items: center;
-  background: var(--raised); border: var(--line); border-radius: 28px; padding: 1.5rem;
-  box-shadow: 10px 10px 0 var(--teal);
-}
-.soon img { width: 100%; max-width: 300px; margin: 0 auto; }
-.soon p { color: var(--text); }
-.soon .muted { color: var(--muted); }
+/* two ways */
 .badge {
   display: inline-block; background: var(--teal); color: var(--deep); border: 3px solid var(--ink);
   border-radius: 999px; padding: .15rem .9rem; font-size: .85rem; transform: rotate(-3deg); margin: 0 0 .6rem;
 }
-@media (min-width: 760px) { .soon { grid-template-columns: 300px 1fr; padding: 2rem 2.5rem; } }
+.ways { margin: 1.5rem 0 2rem; }
+.ways .card:first-child { box-shadow: 8px 8px 0 var(--orange); }
+.ways .card:last-child { box-shadow: 8px 8px 0 var(--teal); }
+.ways .card strong, .docker strong { color: var(--text); }
+.docker { border-radius: 22px; }
+.plain-steps { color: var(--muted); padding-left: 1.3rem; }
+.plain-steps li { margin: .4rem 0; }
 
 /* allowed */
 .two { display: grid; gap: 1.5rem; }

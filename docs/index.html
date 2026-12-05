@@ -34,6 +34,7 @@
     <a href="#escape">How</a>
     <a href="#tour">Tour</a>
     <a href="#install">Install</a>
+    <a href="#ways">Docker</a>
     <a href="https://github.com/mottipython/bookworm-breakout">GitHub</a>
   </nav>
 </header>
@@ -55,8 +56,8 @@
   <div class="dl" id="dl">
     <a class="btn big" id="dl-main" href="https://github.com/mottipython/bookworm-breakout/releases/latest">Download</a>
     <a class="btn small" id="dl-alt" href="#install" hidden>Intel Mac?</a>
-    <p class="dl-note" id="dl-note">Free and open source, for Windows, macOS and Linux. Version <span class="ver">0.9.0</span>.</p>
-    <p class="dl-other"><a href="#install">Other downloads and install help</a></p>
+    <p class="dl-note" id="dl-note">Free and open source, for Windows, macOS and Linux. Version <span class="ver">1.0.0</span>.</p>
+    <p class="dl-other"><a href="#install">Other downloads and install help</a> · <a href="#ways">Home server? Run it in Docker</a></p>
   </div>
 </section>
 
@@ -128,7 +129,7 @@
         <p>Click any book to play it right there. It picks up where you stopped, highlights the chapter, and tells you the time left at your speed.</p></div>
     </li>
   </ol>
-  <p class="foot-note">A glimpse from an earlier version: 0.9.0 has grown a few more buttons since.</p>
+  <p class="foot-note">A glimpse from an earlier version: 1.0.0 has grown a few more buttons since.</p>
 </section>
 
 <section id="tour" class="pop" aria-labelledby="tour-h">
@@ -144,7 +145,7 @@
 
 <section id="install" class="pop" aria-labelledby="install-h">
   <h2 id="install-h">Install</h2>
-  <p class="sub">ffmpeg is bundled in every download, so there's nothing else to install. Version <span class="ver">0.9.0</span>, from <a href="https://github.com/mottipython/bookworm-breakout/releases/latest">GitHub Releases</a>.</p>
+  <p class="sub">ffmpeg is bundled in every download, so there's nothing else to install. Version <span class="ver">1.0.0</span>, from <a href="https://github.com/mottipython/bookworm-breakout/releases/latest">GitHub Releases</a>.</p>
 
   <div class="tabs" role="tablist" aria-label="Operating system" hidden>
     <button type="button" role="tab" id="tab-windows" aria-controls="os-windows" aria-selected="true">Windows</button>
@@ -156,8 +157,8 @@
   <div class="panel" id="os-windows" role="tabpanel" aria-labelledby="tab-windows">
     <h3>Windows <span class="muted">(10 and 11, 64-bit)</span></h3>
     <ul class="files">
-      <li><a data-asset="win" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout-setup-x86_64.exe">Installer <code>bookworm-breakout-setup-x86_64.exe</code></a></li>
-      <li><a data-asset="winZip" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout-windows-x86_64.zip">Portable zip <code>bookworm-breakout-windows-x86_64.zip</code></a></li>
+      <li><a data-asset="win" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout-setup-x86_64.exe">Installer <code>bookworm-breakout-setup-x86_64.exe</code></a></li>
+      <li><a data-asset="winZip" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout-windows-x86_64.zip">Portable zip <code>bookworm-breakout-windows-x86_64.zip</code></a></li>
     </ul>
     <p>Run the installer. No admin needed: it installs just for you and adds a Start menu entry. The portable zip unzips anywhere; run <code>bookworm-breakout-gui.exe</code>.</p>
     <p class="warn"><strong>Unsigned, not shady.</strong> Code-signing certificates cost money this project doesn't spend, so SmartScreen may frown. Click <strong>More info → Run anyway</strong>.</p>
@@ -166,10 +167,10 @@
   <div class="panel" id="os-mac" role="tabpanel" aria-labelledby="tab-mac">
     <h3>macOS</h3>
     <ul class="files">
-      <li><a data-asset="macArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/Bookworm-Breakout-aarch64.dmg">Apple silicon (M1 and newer) <code>Bookworm-Breakout-aarch64.dmg</code></a></li>
-      <li><a data-asset="macIntel" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/Bookworm-Breakout-x86_64.dmg">Intel Mac <code>Bookworm-Breakout-x86_64.dmg</code></a></li>
-      <li><a data-asset="macArmZip" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout-macos-aarch64.zip">Zip, Apple silicon <code>bookworm-breakout-macos-aarch64.zip</code></a></li>
-      <li><a data-asset="macIntelZip" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout-macos-x86_64.zip">Zip, Intel <code>bookworm-breakout-macos-x86_64.zip</code></a></li>
+      <li><a data-asset="macArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/Bookworm-Breakout-aarch64.dmg">Apple silicon (M1 and newer) <code>Bookworm-Breakout-aarch64.dmg</code></a></li>
+      <li><a data-asset="macIntel" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/Bookworm-Breakout-x86_64.dmg">Intel Mac <code>Bookworm-Breakout-x86_64.dmg</code></a></li>
+      <li><a data-asset="macArmZip" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout-macos-aarch64.zip">Zip, Apple silicon <code>bookworm-breakout-macos-aarch64.zip</code></a></li>
+      <li><a data-asset="macIntelZip" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout-macos-x86_64.zip">Zip, Intel <code>bookworm-breakout-macos-x86_64.zip</code></a></li>
     </ul>
     <p>Not sure which Mac you have? Apple menu → <strong>About This Mac</strong>: "Chip: Apple M…" means Apple silicon, "Processor: Intel" means Intel.
       Open the DMG and drag <strong>Bookworm Breakout</strong> onto Applications.</p>
@@ -179,12 +180,12 @@
   <div class="panel" id="os-linux" role="tabpanel" aria-labelledby="tab-linux">
     <h3>Linux <span class="muted">(x86_64 and 64-bit ARM)</span></h3>
     <ul class="files">
-      <li><a data-asset="rpmX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout-0.9.0-1.x86_64.rpm">Fedora, Nobara (RPM) <code>bookworm-breakout-0.9.0-1.x86_64.rpm</code></a></li>
-      <li><a data-asset="debX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout_0.9.0-1_amd64.deb">Debian, Ubuntu (DEB) <code>bookworm-breakout_0.9.0-1_amd64.deb</code></a></li>
-      <li><a data-asset="aiX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/Bookworm_Breakout-x86_64.AppImage">Any other distro (AppImage) <code>Bookworm_Breakout-x86_64.AppImage</code></a></li>
-      <li><a data-asset="rpmArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout-0.9.0-1.aarch64.rpm">ARM RPM <code>bookworm-breakout-0.9.0-1.aarch64.rpm</code></a></li>
-      <li><a data-asset="debArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/bookworm-breakout_0.9.0-1_arm64.deb">ARM DEB, Raspberry Pi <code>bookworm-breakout_0.9.0-1_arm64.deb</code></a></li>
-      <li><a data-asset="aiArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v0.9.0/Bookworm_Breakout-aarch64.AppImage">ARM AppImage <code>Bookworm_Breakout-aarch64.AppImage</code></a></li>
+      <li><a data-asset="rpmX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout-1.0.0-1.x86_64.rpm">Fedora, Nobara (RPM) <code>bookworm-breakout-1.0.0-1.x86_64.rpm</code></a></li>
+      <li><a data-asset="debX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout_1.0.0-1_amd64.deb">Debian, Ubuntu (DEB) <code>bookworm-breakout_1.0.0-1_amd64.deb</code></a></li>
+      <li><a data-asset="aiX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/Bookworm_Breakout-x86_64.AppImage">Any other distro (AppImage) <code>Bookworm_Breakout-x86_64.AppImage</code></a></li>
+      <li><a data-asset="rpmArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout-1.0.0-1.aarch64.rpm">ARM RPM <code>bookworm-breakout-1.0.0-1.aarch64.rpm</code></a></li>
+      <li><a data-asset="debArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/bookworm-breakout_1.0.0-1_arm64.deb">ARM DEB, Raspberry Pi <code>bookworm-breakout_1.0.0-1_arm64.deb</code></a></li>
+      <li><a data-asset="aiArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.0.0/Bookworm_Breakout-aarch64.AppImage">ARM AppImage <code>Bookworm_Breakout-aarch64.AppImage</code></a></li>
     </ul>
 <pre><code>sudo dnf install ./bookworm-breakout-*.rpm     # Fedora, Nobara
 sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
@@ -201,14 +202,61 @@ chmod +x Bookworm_Breakout-*.AppImage          # anything else, then run it</cod
   <p class="fresh"><strong>Fresh paint:</strong> Linux is where this gets used every day. The Windows installer and the Intel Mac DMG were tried by hand on clean virtual machines; Apple silicon has only passed CI so far. <a href="https://github.com/mottipython/bookworm-breakout/issues">Tell us what breaks.</a></p>
 </section>
 
-<section id="soon" class="pop soon" aria-labelledby="soon-h">
-  <img src="art/empty.webp" width="520" height="520" loading="lazy" decoding="async" alt="The bookworm snoozing in a hammock, headphones on">
-  <div>
-    <p class="badge">Coming soon</p>
-    <h2 id="soon-h">Bookworm, the newest *arr</h2>
-    <p>Run a home server with Sonarr, Radarr and Audiobookshelf? Bookworm is on its way to join them: a web app in a Docker image, so your shelf, grabbing, busting out, gluing and the watcher all live in a browser tab, phone included.</p>
-    <p>The plan: settings under <code>/config</code>, books in <code>/downloads</code> and <code>/audiobooks</code>, <code>PUID</code>/<code>PGID</code> like the images you already run, amd64 and arm64, and a ready-made <code>docker-compose.yml</code> next to Audiobookshelf.</p>
-    <p class="muted">It isn't out yet. Star or watch <a href="https://github.com/mottipython/bookworm-breakout">the repo</a> to hear when it is.</p>
+<section id="ways" class="pop" aria-labelledby="ways-h">
+  <p class="badge">New in 1.0</p>
+  <h2 id="ways-h">1.0: two ways to break out</h2>
+  <p class="sub">Same worm, same chewing. Pick the one that fits how you listen.</p>
+  <div class="two ways">
+    <div class="card">
+      <h3>💻 The desktop app</h3>
+      <p><strong>For you if</strong> you have one computer and want to free your books on it, then listen right there with the built-in player.</p>
+      <ul class="ticks">
+        <li>Windows, macOS and Linux, ffmpeg in the box.</li>
+        <li>Your sign-in sealed with a key in your system keyring.</li>
+        <li>Grabs the new stuff when you open it, or on a schedule from the tray.</li>
+      </ul>
+      <p><a href="#install">Download and install it</a></p>
+    </div>
+    <div class="card">
+      <h3>🐳 Bookworm, the newest *arr</h3>
+      <p><strong>For you if</strong> you run a home server with Sonarr, Radarr and Audiobookshelf. Bookworm moves in next to them as a Docker web app, and works from a phone too.</p>
+      <ul class="ticks">
+        <li>The shelf, grabbing, busting out, gluing, stars, tags and exports, in a browser tab behind your own password.</li>
+        <li>The watcher checks for new books every few hours, runs a read-only self-check first and shouts at your <a href="https://ntfy.sh">ntfy</a> topic if Amazon moved the goalposts.</li>
+        <li>Nudges Audiobookshelf to look at the new arrivals. Every action is also a JSON call for scripts.</li>
+      </ul>
+      <p><a href="https://github.com/mottipython/bookworm-arr">bookworm-arr on GitHub</a></p>
+    </div>
+  </div>
+
+  <div class="panel docker" id="docker">
+    <h3>Run the *arr version <span class="muted">(Docker, linux/amd64 and arm64)</span></h3>
+    <p>The image is <code>ghcr.io/mottipython/bookworm-arr:latest</code>, or pin <code>:1.0.0</code>. Put this in a <code>docker-compose.yml</code>:</p>
+<pre><code>services:
+  bookworm:
+    image: ghcr.io/mottipython/bookworm-arr:latest
+    container_name: bookworm
+    environment:
+      - PUID=1000      # your user's id (`id -u`)
+      - PGID=1000      # your group's id (`id -g`)
+      - TZ=Europe/London
+    volumes:
+      - ./bookworm/config:/config            # settings, password hash, Audible sign-in
+      - ./downloads/audible:/downloads       # the locked .aax/.aaxc downloads
+      - ./media/audiobooks:/audiobooks       # freed books; give this to Audiobookshelf too
+    ports:
+      - 127.0.0.1:8484:8484
+    restart: unless-stopped</code></pre>
+    <ol class="plain-steps">
+      <li><code>docker compose up -d</code>, then open <code>http://&lt;your host&gt;:8484</code>.</li>
+      <li>Pick a password (10 characters or more). There's no default one, so do this before anyone else finds the page.</li>
+      <li><strong>Library card</strong>: pick your store, <strong>Sign me in</strong>, and paste back the address of the error page Amazon sends you to, like the desktop app.</li>
+      <li><strong>Shelf</strong>: <strong>Show me my books!</strong>, tick a few, <strong>Bust 'em all out!</strong></li>
+      <li><strong>Gear up</strong>: point it at Audiobookshelf with an API token, and switch on the watcher if you like.</li>
+    </ol>
+    <p><code>PUID</code> and <code>PGID</code> are the user the bookworm runs as: it owns <code>/config</code>, and it needs to write <code>/downloads</code> and <code>/audiobooks</code>.
+      The port is bound to this machine only; for the rest of the network put a reverse proxy in front and set <code>BOOKWORM_SECURE_COOKIES=1</code> on https.
+      A fuller <a href="https://github.com/mottipython/bookworm-arr/blob/main/docker-compose.example.yml">compose file with Audiobookshelf beside it</a> and every setting are in the <a href="https://github.com/mottipython/bookworm-arr#readme">README</a>.</p>
   </div>
 </section>
 
