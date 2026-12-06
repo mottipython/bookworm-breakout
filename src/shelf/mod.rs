@@ -495,6 +495,15 @@ pub fn extra_owner(asin: &str) -> Option<PathBuf> {
         .filter(|path| *path != audible::auth_file())
 }
 
+/// The key a book file needs: activation bytes from the owning account for an `.aax`, none otherwise.
+pub fn key_for(asin: &str, file: &Path) -> Result<Option<String>> {
+    if crate::has_extension(file, "aax") {
+        activation_of(asin, &mut HashMap::new()).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Activation bytes for an `.aax` of `asin`, from the account that owns it; cached per account.
 fn activation_of(asin: &str, cache: &mut HashMap<Option<PathBuf>, String>) -> Result<String> {
     if std::env::var_os("AUDIBLE_ACTIVATION_BYTES").is_some() {

@@ -1,7 +1,7 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
 pub use bookworm_breakout::shelf::*;
-use bookworm_breakout::{Meta, activation_bytes, asin_of, audible, book_dir, clean, is_book, platform, rebust};
+use bookworm_breakout::{Meta, asin_of, audible, book_dir, clean, is_book, platform, rebust};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -140,7 +140,7 @@ impl App {
             for (i, file) in files.iter().enumerate() {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 send.log(format!("Busting out {} of {} again: {name}", i + 1, files.len()));
-                let key = match activation_key(&asin, file) {
+                let key = match key_for(&asin, file) {
                     Ok(key) => key,
                     Err(e) => {
                         send.log(format!("fail  {name}: {e}"));
@@ -699,30 +699,6 @@ fn grabbed_files(dir: &Path, asin: &str) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files
-}
-
-fn activation_key(asin: &str, file: &Path) -> bookworm_breakout::Result<Option<String>> {
-    if !file
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("aax"))
-    {
-        return Ok(None);
-    }
-    if std::env::var_os("AUDIBLE_ACTIVATION_BYTES").is_some() {
-        return activation_bytes().map(Some);
-    }
-    match extra_owner(asin) {
-        None => activation_bytes().map(Some),
-        Some(path) => {
-            let client = audible::Client::load(&path)?;
-            let bytes = match client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
-                Some(bytes) => bytes,
-                None => client.activation_bytes()?,
-            };
-            Ok(Some(bytes))
-        }
-    }
 }
 
 fn batch_mark(books: &mut [Book], mut edit: impl FnMut(&mut marks::Mark)) -> Vec<String> {
