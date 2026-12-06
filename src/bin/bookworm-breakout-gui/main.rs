@@ -112,6 +112,8 @@ pub struct App {
     update: Option<String>,
     /// The book whose pencil window is open.
     editing: Option<String>,
+    /// Raw text buffer for the tags editor so trailing commas and spaces aren't eaten mid-typing.
+    editing_tags: String,
     /// Book covers by ASIN, once loaded.
     covers: HashMap<String, egui::TextureHandle>,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
@@ -177,6 +179,7 @@ impl App {
             confirm_switch: false,
             update: None,
             editing: None,
+            editing_tags: String::new(),
             covers: HashMap::new(),
             accounts: Vec::new(),
             adding: false,
@@ -187,13 +190,28 @@ impl App {
         }
     }
 
-    /// Remembers the folders and format for next time.
-    fn save_settings(&mut self) {
+    fn sync_saved_fields(&mut self) {
         let Options { mp3, split, template } = &self.options;
         let s = &mut self.saved;
         (s.source, s.output, s.template) = (self.source.clone(), self.output.clone(), template.clone());
         (s.mp3, s.split, s.autosync) = (*mp3, *split, self.autosync);
-        s.save();
+    }
+
+    /// Remembers the folders and format for next time.
+    fn save_settings(&mut self) {
+        self.sync_saved_fields();
+        self.saved.save();
+    }
+
+    /// Runs one job at a time off the UI thread, guarding shelf/download state against the tray watcher.
+    pub fn locked_job(&mut self, ctx: &egui::Context, work: impl FnOnce(&Send) + std::marker::Send + 'static) {
+        self.job(ctx, move |send| {
+            let Some(_lock) = background::WorkerLock::acquire() else {
+                send.log("The background watcher is busy right now. Try again in a moment.");
+                return;
+            };
+            work(send);
+        });
     }
 
     /// Runs one job at a time off the UI thread.
@@ -210,6 +228,18 @@ impl App {
             work(&send);
             send.send(Msg::Idle);
         });
+    }
+
+    fn reset_account_state(&mut self) {
+        self.books.clear();
+        self.covers.clear();
+        self.accounts.clear();
+        self.adding = false;
+        self.login = None;
+        self.reply.clear();
+        self.confirm_switch = false;
+        self.editing = None;
+        self.editing_tags.clear();
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -230,6 +260,7 @@ impl App {
                 Msg::Libraries(list) => {
                     if list.len() == 1 {
                         self.saved.abs_library.clone_from(&list[0].0);
+                        self.saved.save();
                     }
                     self.log
                         .push(format!("Audiobookshelf answered: {} book librar(ies).", list.len()));
@@ -389,12 +420,16 @@ impl App {
         );
         ui.horizontal(|ui| {
             let mut on = self.saved.tray;
+            let hours_before = self.saved.tray_hours;
             ui.checkbox(&mut on, "Watch my shelf every");
             ui.add(
                 egui::DragValue::new(&mut self.saved.tray_hours)
                     .range(1..=168)
                     .suffix(" h"),
             );
+            if self.saved.tray_hours != hours_before {
+                self.saved.save();
+            }
             if on != self.saved.tray {
                 self.saved.tray = on;
                 self.saved.save();
@@ -424,26 +459,40 @@ impl App {
             "Got an Audiobookshelf server? It'll rescan the moment a book breaks out.",
         );
         let s = &mut self.saved;
+        let mut save_abs = false;
         egui::Grid::new("abs")
             .num_columns(2)
             .spacing([10.0, 8.0])
             .show(ui, |ui| {
                 ui.label("Server");
-                ui.add(
-                    egui::TextEdit::singleline(&mut s.abs_url)
-                        .hint_text("http://localhost:13378")
-                        .desired_width(320.0),
-                );
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.abs_url)
+                            .hint_text("http://localhost:13378")
+                            .desired_width(320.0),
+                    )
+                    .lost_focus()
+                {
+                    save_abs = true;
+                }
                 ui.end_row();
                 ui.label("API token");
-                ui.add(
-                    egui::TextEdit::singleline(&mut s.abs_token)
-                        .password(true)
-                        .desired_width(320.0),
-                )
-                .on_hover_text("Audiobookshelf: Settings → API Keys (or your user's API token)");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.abs_token)
+                            .password(true)
+                            .desired_width(320.0),
+                    )
+                    .on_hover_text("Audiobookshelf: Settings → API Keys (or your user's API token)")
+                    .lost_focus()
+                {
+                    save_abs = true;
+                }
                 ui.end_row();
             });
+        if save_abs {
+            self.saved.save();
+        }
         ui.horizontal(|ui| {
             if ui.button("Connect").clicked() {
                 let shelf = self.shelf();
@@ -453,6 +502,7 @@ impl App {
                 });
             }
             if !self.abs_libraries.is_empty() {
+                let before = self.saved.abs_library.clone();
                 let current = self.abs_libraries.iter().find(|(id, _)| *id == self.saved.abs_library);
                 let name = current.map_or("pick a library", |(_, n)| n.as_str()).to_owned();
                 egui::ComboBox::from_id_salt("abs-library")
@@ -462,6 +512,9 @@ impl App {
                             ui.selectable_value(&mut self.saved.abs_library, id.clone(), name);
                         }
                     });
+                if self.saved.abs_library != before {
+                    self.saved.save();
+                }
             }
             if self.shelf().ready() && ui.button("Poke it now").clicked() {
                 let shelf = self.shelf();
@@ -492,13 +545,15 @@ impl App {
                 let backup = dir.with_file_name(format!("Audible-signed-out-{stamp}"));
                 match fs::rename(&dir, &backup) {
                     Ok(()) => {
-                        self.books.clear();
+                        self.reset_account_state();
                         self.log
                             .push(format!("Signed out. Old sign-in kept in {}", backup.display()));
                     }
-                    Err(e) => self.log.push(format!("Couldn't sign out: {e}")),
+                    Err(e) => {
+                        self.confirm_switch = false;
+                        self.log.push(format!("Couldn't sign out: {e}"));
+                    }
                 }
-                self.confirm_switch = false;
             }
             if ui.button("Nope").clicked() {
                 self.confirm_switch = false;
@@ -549,17 +604,22 @@ impl App {
     }
 
     fn convert_tab(&mut self, ui: &mut egui::Ui) {
+        let mut save = false;
         card(ui, TEAL, |ui| {
-            folder_row(ui, "Locked up", &mut self.source);
-            folder_row(ui, "Set free to", &mut self.output);
+            save |= folder_row(ui, "Locked up", &mut self.source);
+            save |= folder_row(ui, "Set free to", &mut self.output);
         });
         card(ui, ORANGE, |ui| {
+            let before = (self.options.mp3, self.options.split);
             ui.horizontal(|ui| {
                 ui.label("Format");
                 ui.selectable_value(&mut self.options.mp3, false, "M4B (fast, perfect copy)");
                 ui.selectable_value(&mut self.options.mp3, true, "MP3 (slower, plays anywhere)");
             });
             ui.checkbox(&mut self.options.split, "Chop into one file per chapter");
+            if (self.options.mp3, self.options.split) != before {
+                save = true;
+            }
             ui.horizontal(|ui| {
                 ui.label("Download");
                 let before = self.saved.small_downloads;
@@ -573,7 +633,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Folders");
                 let field = egui::TextEdit::singleline(&mut self.options.template).margin(8);
-                ui.add(field.desired_width(f32::INFINITY));
+                if ui.add(field.desired_width(f32::INFINITY)).lost_focus() {
+                    save = true;
+                }
             });
             ui.colored_label(
                 MUTED,
@@ -592,13 +654,16 @@ impl App {
             ui.colored_label(TEAL, format!("Looks like: {}", preview.display()));
             ui.colored_label(MUTED, "Also used by \"Grab & bust out\". Originals stay put.");
         });
+        if save {
+            self.save_settings();
+        }
         ui.horizontal(|ui| {
             if primary(ui, "Bust 'em all out!") {
                 let (source, out) = (PathBuf::from(&self.source), PathBuf::from(&self.output));
                 let options = self.options.clone();
                 let metas = library::metas(&self.books);
                 let shelf = self.shelf();
-                self.job(ui.ctx(), move |send| match inputs(&[source]) {
+                self.locked_job(ui.ctx(), move |send| match inputs(&[source]) {
                     Ok(files) => library::convert_all(send, &files, &out, &options, &metas, &shelf),
                     Err(e) => send.log(e),
                 });
@@ -641,7 +706,7 @@ impl App {
         else {
             return;
         };
-        self.job(ctx, move |send| {
+        self.locked_job(ctx, move |send| {
             send.log(format!("Gluing {} books...", files.len()));
             let progress = |p| {
                 send.send(Msg::Progress(p));
@@ -778,6 +843,10 @@ impl eframe::App for App {
             });
         });
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_settings();
+    }
 }
 
 fn main() -> eframe::Result {
@@ -818,4 +887,49 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
             Ok(Box::new(App::new()))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_account_clears_adding_and_pending_login() {
+        let mut app = App::new();
+        app.adding = true;
+        app.confirm_switch = true;
+        app.reply = "https://example.com/?code=1".into();
+        app.editing = Some("B000000001".into());
+        app.editing_tags = "sci-fi, ".into();
+        app.accounts.push((PathBuf::from("a"), "User (us)".into()));
+        app.login = audible::start_sign_in("us").ok();
+
+        app.reset_account_state();
+
+        assert!(!app.adding);
+        assert!(!app.confirm_switch);
+        assert!(app.login.is_none());
+        assert!(app.reply.is_empty());
+        assert!(app.accounts.is_empty());
+        assert!(app.editing.is_none());
+        assert!(app.editing_tags.is_empty());
+    }
+
+    #[test]
+    fn save_settings_copies_gui_fields_into_saved() {
+        let mut app = App::new();
+        app.source = "/tmp/src".into();
+        app.output = "/tmp/out".into();
+        app.options.mp3 = true;
+        app.options.split = true;
+        app.options.template = "{author}/{series}/{title}".into();
+        app.autosync = true;
+        app.sync_saved_fields();
+        assert_eq!(app.saved.source, "/tmp/src");
+        assert_eq!(app.saved.output, "/tmp/out");
+        assert!(app.saved.mp3);
+        assert!(app.saved.split);
+        assert_eq!(app.saved.template, "{author}/{series}/{title}");
+        assert!(app.saved.autosync);
+    }
 }

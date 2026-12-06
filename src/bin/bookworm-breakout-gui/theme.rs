@@ -107,15 +107,23 @@ pub fn step(ui: &mut egui::Ui, number: u8, title: &str, done: bool) {
     });
 }
 
-pub fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
+pub fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_sized([100.0, 34.0], egui::Label::new(egui::RichText::new(label).color(MUTED)));
         let width = (ui.available_width() - 100.0).max(120.0);
-        ui.add(egui::TextEdit::singleline(value).desired_width(width).margin(8));
+        if ui
+            .add(egui::TextEdit::singleline(value).desired_width(width).margin(8))
+            .lost_focus()
+        {
+            changed = true;
+        }
         if ui.button("Browse").clicked()
             && let Some(dir) = rfd::FileDialog::new().set_directory(&*value).pick_folder()
         {
             *value = dir.display().to_string();
+            changed = true;
         }
     });
+    changed
 }

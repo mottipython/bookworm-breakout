@@ -10,7 +10,13 @@ fn cover(asin: &str, url: &str) -> Option<egui::ColorImage> {
     let dir = platform::cache_dir().join("covers");
     let file = dir.join(clean(asin));
     let bytes = fs::read(&file).ok().or_else(|| {
-        let bytes = ureq::get(url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let mut reply = ureq::get(url)
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
+            .build()
+            .call()
+            .ok()?;
+        let bytes = reply.body_mut().with_config().limit(2 << 20).read_to_vec().ok()?;
         let _ = fs::create_dir_all(&dir);
         let _ = fs::write(&file, &bytes);
         Some(bytes)
@@ -49,7 +55,7 @@ impl App {
             crate::export::csv(&owned)
         };
         self.log.push(match fs::write(&file, text) {
-            Ok(()) => format!("Exported {} books to {}", self.books.len(), file.display()),
+            Ok(()) => format!("Exported {} books to {}", owned.len(), file.display()),
             Err(e) => format!("Couldn't export: {e}"),
         });
     }
@@ -77,7 +83,7 @@ impl App {
     }
 
     pub fn load(&mut self, ctx: &egui::Context) {
-        self.job(ctx, |send| {
+        self.locked_job(ctx, |send| {
             send.log("Peeking at your shelf...");
             match fetch_list() {
                 Ok(books) => {
@@ -101,14 +107,18 @@ impl App {
         let metas = metas(&self.books);
         let shelf = self.shelf();
         let small = self.saved.small_downloads;
-        self.job(ctx, move |send| {
+        self.locked_job(ctx, move |send| {
             let out = then_convert.then_some((Path::new(&out), &options, &metas, &shelf));
             grab_books(send, &picked, Path::new(&dir), small, out);
         });
     }
 
     pub fn library_tab(&mut self, ui: &mut egui::Ui) {
-        card(ui, TEAL, |ui| folder_row(ui, "Stash in", &mut self.source));
+        let mut save = false;
+        card(ui, TEAL, |ui| save = folder_row(ui, "Stash in", &mut self.source));
+        if save {
+            self.save_settings();
+        }
         if self.books.is_empty() {
             if primary(ui, "Show me my books!") {
                 self.load(ui.ctx());
@@ -116,20 +126,11 @@ impl App {
             self.empty_shelf(ui);
             return;
         }
-        self.toolbar(ui);
+        let shown = self.shown_indices();
+        self.toolbar(ui, &shown);
         self.edit_window(ui.ctx());
         card(ui, ORANGE, |ui| {
             ui.set_min_height(ui.available_height() - 44.0);
-            let filter = self.filter.to_lowercase();
-            let show = self.show;
-            let shown: Vec<usize> = (0..self.books.len())
-                .filter(|&i| {
-                    let book = &self.books[i];
-                    let text = book.details().to_lowercase().contains(&filter)
-                        || book.meta.title.to_lowercase().contains(&filter);
-                    text && show.wants(book)
-                })
-                .collect();
             if shown.is_empty() {
                 ui.colored_label(MUTED, "Nothing matches. Loosen up the filters a little.");
             }
@@ -140,11 +141,20 @@ impl App {
                     for i in rows {
                         let book = &mut self.books[shown[i]];
                         if row(ui, book, self.covers.get(&book.asin)) {
-                            self.editing = Some(self.books[shown[i]].asin.clone());
+                            self.editing = Some(book.asin.clone());
+                            self.editing_tags = book.mark.tags.join(", ");
                         }
                     }
                 });
         });
+    }
+
+    fn shown_indices(&self) -> Vec<usize> {
+        let filter = self.filter.to_lowercase();
+        let show = self.show;
+        (0..self.books.len())
+            .filter(|&i| book_matches(&self.books[i], &filter, show))
+            .collect()
     }
 
     /// The pencil's window: stars, tags, hiding, and fixes to Audible's details.
@@ -152,10 +162,12 @@ impl App {
         let Some(asin) = self.editing.clone() else { return };
         let Some(book) = self.books.iter_mut().find(|b| b.asin == asin) else {
             self.editing = None;
+            self.editing_tags.clear();
             return;
         };
         let before = book.mark.clone();
         let mut open = true;
+        let mut tags_buf = std::mem::take(&mut self.editing_tags);
         egui::Window::new(&book.audible.title)
             .id(egui::Id::new("edit-book"))
             .open(&mut open)
@@ -174,12 +186,11 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Tags");
-                    let mut text = book.mark.tags.join(", ");
-                    let field = egui::TextEdit::singleline(&mut text)
+                    let field = egui::TextEdit::singleline(&mut tags_buf)
                         .hint_text("sci-fi, re-read")
                         .margin(6);
                     if ui.add(field.desired_width(260.0)).changed() {
-                        book.mark.tags = crate::marks::tags(&text);
+                        book.mark.tags = crate::marks::tags(&tags_buf);
                     }
                 });
                 ui.checkbox(
@@ -212,6 +223,7 @@ impl App {
                     }
                 });
             });
+        self.editing_tags = tags_buf;
         if book.mark != before {
             book.meta = book.mark.fix.apply(&book.audible);
             if let Err(e) = crate::marks::save(&asin, &book.mark) {
@@ -220,10 +232,11 @@ impl App {
         }
         if !open {
             self.editing = None;
+            self.editing_tags.clear();
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, shown: &[usize]) {
         let picked = self.books.iter().filter(|b| b.picked).count();
         ui.horizontal_wrapped(|ui| {
             if primary(ui, &format!("Grab & bust out ({picked})")) && picked > 0 {
@@ -235,12 +248,18 @@ impl App {
             if ui.button("Grab the new stuff").clicked() {
                 self.sync(ui.ctx());
             }
-            let all = self.books.iter().filter(|b| !b.wished).all(|b| b.picked);
-            if ui.button(if all { "Pick none" } else { "Pick all" }).clicked() {
-                self.books
-                    .iter_mut()
-                    .filter(|b| !b.wished)
-                    .for_each(|b| b.picked = !all);
+            let shown_owned: Vec<usize> = shown.iter().copied().filter(|&i| !self.books[i].wished).collect();
+            let owned_total = self.books.iter().filter(|b| !b.wished).count();
+            let all_shown = !shown_owned.is_empty() && shown_owned.iter().all(|&i| self.books[i].picked);
+            let pick_label = if all_shown {
+                "Pick none"
+            } else if shown_owned.len() == owned_total {
+                "Pick all"
+            } else {
+                "Pick shown"
+            };
+            if ui.button(pick_label).clicked() {
+                pick_shown(&mut self.books, &shown_owned, !all_shown);
             }
             if ui.button("Look again").clicked() {
                 self.load(ui.ctx());
@@ -277,7 +296,12 @@ impl App {
                         ui.selectable_value(&mut self.show, value, name);
                     }
                 });
-            ui.checkbox(&mut self.autosync, "Auto-grab new books on launch");
+            if ui
+                .checkbox(&mut self.autosync, "Auto-grab new books on launch")
+                .changed()
+            {
+                self.save_settings();
+            }
             let search = egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Hunting for something?")
                 .margin(8);
@@ -367,4 +391,104 @@ fn row(ui: &mut egui::Ui, book: &mut Book, cover: Option<&egui::TextureHandle>) 
         },
     );
     edit
+}
+
+fn book_matches(book: &Book, filter_lower: &str, show: Show) -> bool {
+    if !show.wants(book) {
+        return false;
+    }
+    if filter_lower.is_empty() {
+        return true;
+    }
+    let m = &book.meta;
+    [&m.title, &m.author, &m.narrator, &m.series]
+        .iter()
+        .any(|t| t.to_lowercase().contains(filter_lower))
+        || book.mark.tags.iter().any(|t| t.to_lowercase().contains(filter_lower))
+        || book.details().to_lowercase().contains(filter_lower)
+}
+
+fn pick_shown(books: &mut [Book], shown_owned: &[usize], picked: bool) {
+    if picked {
+        for &i in shown_owned {
+            if let Some(b) = books.get_mut(i)
+                && !b.wished
+            {
+                b.picked = true;
+            }
+        }
+    } else {
+        for b in books.iter_mut().filter(|b| !b.wished) {
+            b.picked = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bookworm_breakout::Meta;
+
+    fn sample(asin: &str, title: &str, hidden: bool, wished: bool) -> Book {
+        let meta = Meta {
+            asin: asin.into(),
+            title: title.into(),
+            author: "Author".into(),
+            ..Meta::default()
+        };
+        let mut book = Book {
+            asin: asin.into(),
+            audible: meta.clone(),
+            meta,
+            mark: marks::Mark {
+                hidden,
+                ..Default::default()
+            },
+            minutes: 60,
+            added: String::new(),
+            cover_url: String::new(),
+            percent: 0.0,
+            finished: false,
+            picked: false,
+            downloaded: false,
+            freed: false,
+            wished,
+        };
+        if hidden {
+            book.mark.hidden = true;
+        }
+        book
+    }
+
+    #[test]
+    fn pick_shown_leaves_hidden_and_filtered_books_untouched() {
+        let mut books = vec![
+            sample("B000000001", "Dune", false, false),
+            sample("B000000002", "Dracula", false, false),
+            sample("B000000003", "Secret", true, false),
+            sample("B000000004", "Wished", false, true),
+        ];
+        let shown: Vec<usize> = (0..books.len())
+            .filter(|&i| book_matches(&books[i], "dune", Show::All))
+            .collect();
+        assert_eq!(shown, [0]);
+        pick_shown(&mut books, &shown, true);
+        assert!(books[0].picked);
+        assert!(!books[1].picked);
+        assert!(!books[2].picked);
+        assert!(!books[3].picked);
+        pick_shown(&mut books, &shown, false);
+        assert!(!books[0].picked);
+    }
+
+    #[test]
+    fn tags_buffer_preserves_commas_and_spaces_while_parsing() {
+        let mut tags_buf = String::from("sci-fi");
+        tags_buf.push_str(", ");
+        let parsed = marks::tags(&tags_buf);
+        assert_eq!(parsed, ["sci-fi"]);
+        assert_eq!(tags_buf, "sci-fi, ");
+        tags_buf.push_str("re-read");
+        assert_eq!(marks::tags(&tags_buf), ["sci-fi", "re-read"]);
+    }
 }

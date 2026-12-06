@@ -34,17 +34,18 @@ Baseline verified at review time:
 - [~] (claude) **`merge` (`--glue`) fails when `output.parent()` doesn't exist + chapter rounding** (`src/lib.rs`: `merge`, `merged_chapters`; `bookworm-arr/web/app.js`)
   - `merge()` never calls `fs::create_dir_all(output.parent())`. `bookworm-arr` defaults the glued filename to `Author/Book (glued)/Glued.m4b` in a non-existent folder, so gluing fails at `ffmpeg`.
   - In `merged_chapters()`, `offset` accumulates `f64` seconds (rather than integer ms like `1.0.1`'s `parse_chapters` fix), and there is no guard if `c.start >= c.end.min(*seconds)` (which would emit `START > END` in `ffmetadata`).
-- [ ] **GUI Tags editor eats commas and trailing spaces** (`src/bin/bookworm-breakout-gui/library.rs`: `edit_window`)
+- [~] (gemini) **GUI Tags editor eats commas and trailing spaces** (`src/bin/bookworm-breakout-gui/library.rs`: `edit_window`)
   - `let mut text = book.mark.tags.join(", ")` is rebuilt every frame and immediately fed through `marks::tags(&text)` on `.changed()`, stripping trailing `,` and spaces on the very next frame before the user can type a second tag.
   - Fix: hold a raw `String` buffer while `edit_window` is open.
-- [ ] **GUI settings and Audiobookshelf selection lost on exit** (`src/bin/bookworm-breakout-gui/main.rs`: `save_settings`, `job`, `watcher`, `audiobookshelf`, `eframe::App`)
+- [~] (gemini) **GUI settings and Audiobookshelf selection lost on exit** (`src/bin/bookworm-breakout-gui/main.rs`: `save_settings`, `job`, `watcher`, `audiobookshelf`, `eframe::App`)
   - `save_settings()` is only called inside `App::job()`, and `App` has no `on_exit`/`Drop` save. Edits to folders, template, MP3/split, `autosync`, `tray_hours`, `abs_url`, `abs_token`, or `abs_library` after *Connect* are dropped if the window closes before running another job.
-- [ ] **`Switch account` while `Add another account` is open strands sign-in** (`src/bin/bookworm-breakout-gui/main.rs`: `switch_account`, `finish_login`)
+- [~] (gemini) **`Switch account` while `Add another account` is open strands sign-in** (`src/bin/bookworm-breakout-gui/main.rs`: `switch_account`, `finish_login`)
   - `switch_account` renames `audible_dir()` away without resetting `self.adding = false` (or `self.login = None` / `self.accounts.clear()`). Completing sign-in afterwards calls `store_extra()` (`bookworm-account-1.sealed`) instead of `store()` (`bookworm-sign-in.sealed`), leaving `signed_in()` (`auth_file().exists()`) stuck `false`.
 
 ### Medium priority
 
 - [~] (claude) **Missing HTTP read/body timeouts; stalled streams block Cancel** (`src/audible.rs`: `Client::new`, `register`; `src/shelf/abs.rs`; `src/bin/bookworm-breakout-gui/library.rs`: `cover`)
+  - Note (gemini): GUI `cover()` timeout + 2 MiB byte cap handled on `fix/gui`; Track A still owns `src/audible.rs` and `src/shelf/abs.rs`.
   - `Client::new` only sets `timeout_connect(20s)` (no `timeout_recv_body` / `timeout_per_call`). `register()`, `abs.rs`, and GUI `cover()` have no timeouts at all (and GUI `cover()` has no response byte cap).
   - A stalled download stream blocks `from.read(&mut buf)` in `save_stream` until the OS TCP timeout, during which *Chicken out* cannot take effect.
 - [~] (claude) **License errors misclassified as `BB-LIC-01` + URL/voucher edge cases** (`src/audible.rs`: `request_license`, `already_there`, `code_from`, `open`, `fetch_audio`)
@@ -55,24 +56,26 @@ Baseline verified at review time:
 - [~] (claude) **Multi-account gaps in chapters and `.aax` activation bytes** (`src/lib.rs`: `real_chapters`; `src/shelf/mod.rs`: `convert_all`)
   - `real_chapters()` calls `audible::Client::stored()` (main account) instead of `shelf::client_for(asin)`, hitting the wrong account/marketplace when `-chapters.json` is missing for an added account's title.
   - `convert_all()` resolves activation bytes via the main account only (`saved_activation_bytes`), failing `.aax`-only books owned by added accounts unless `AUDIBLE_ACTIVATION_BYTES` is set.
-- [ ] **Player bugs** (`src/bin/bookworm-breakout-gui/player.rs`)
+- [~] (gemini) **Player bugs** (`src/bin/bookworm-breakout-gui/player.rs`)
   - **End-of-book replay/save:** `advance()` removes `file_key` from `positions`, then calls `self.save()` *before* zeroing `t.offset` and without calling `p.clear()`. Because `rodio::Player::get_pos()` keeps its final position after EOF, `self.position()` stays near `length`, writing `length` back into `positions` and making Play (`toggle`) restart at `length - 1.0`.
   - **Audible position sync race:** `open()` clears `self.pushed = -1.0` without resetting `self.pushed_at`. If >120s passed since an earlier sync, `push()` can overwrite a further-ahead Audible position 10s into playback (or on pause) before `remote` resolves or the user clicks `"Jump"`.
   - **Sleep "End of chapter":** `Sleep::ChapterEnd(end)` stores only a file-local `f64` timestamp, not `(file, chapter)`, so seeking past `end` in another chapter/file pauses immediately.
   - **UI-thread blocking on open:** `open()` runs synchronous `probe()` per chapter file (on split books) plus `cover_image` on the UI thread.
   - **Split-book shelf & `book_asin` mismatches:** `shelf()` only checks `entry.key(0)` for `"left off at"` (deleted after chapter 1); `book_asin()` reads `metadata.opf` even when `scan()` ignored it for multi-file folders (`files.len() > 1`), risking syncing positions to the wrong ASIN; `scan()` assumes `<output>/<Author>/<Title>/...` for displayed author names.
-- [ ] **Watcher reporting & cross-process races** (`src/bin/bookworm-breakout-gui/background.rs`: `round`, `autostart`, `icon::menu`; `bookworm-arr/src/api.rs`: `round`)
+- [~] (gemini) **Watcher reporting & cross-process races** (`src/bin/bookworm-breakout-gui/background.rs`: `round`, `autostart`, `icon::menu`; `bookworm-arr/src/api.rs`: `round`)
+  - Note (gemini): `background.rs` + GUI worker lock, Windows `reg` errors, tray *Stop watching*, and log-based notification summary handled on `fix/gui`; Track A still owns `shelf::grab_books` return count and `bookworm-arr/src/api.rs`.
   - Both desktop `round()` and `bookworm-arr`'s `round()` report `"{N} new book(s) broke out."` unconditionally even when downloads or conversions fail.
   - No file/process lock prevents an open GUI job and a scheduled `--tray` check from racing on `library.json`, `freed`/`grabbed` ledgers, `settings.json`, or `.part` files.
   - Tray *Stop watching* sends `Order::Quit` without setting `tray = false` in `settings.json` or clearing autostart; Windows `autostart()` discards `reg` exit errors.
 
 ### Minor / Polish / Site / `bookworm-arr`
 
-- [ ] **Project site fallback version mismatch** (`docs/site.js`: line 62) — fallback `version` is still `'1.0.0'` instead of `'1.0.1'`, so the hero button points to `v1.0.0` if GitHub's API fails while `docs/index.html` shows `1.0.1`.
-- [ ] **Wishlist store link hardcoded to `.com`** (`src/bin/bookworm-breakout-gui/library.rs`: `row`) — `🛒` opens `audible.com/pd/{asin}` even for non-US accounts.
-- [ ] **Shelf *Pick all* & export count** (`src/bin/bookworm-breakout-gui/library.rs`: `toolbar`, `export`) — *Pick all* ticks hidden and filtered-out books; `export()` logs `self.books.len()` (including wishlist) instead of `owned.len()`.
+- [~] (gemini) **Project site fallback version mismatch** (`docs/site.js`: line 62) — fallback `version` is still `'1.0.0'` instead of `'1.0.1'`, so the hero button points to `v1.0.0` if GitHub's API fails while `docs/index.html` shows `1.0.1`.
+- [ ] **Wishlist store link hardcoded to `.com`** (`src/bin/bookworm-breakout-gui/library.rs`: `row`) — `🛒` opens `audible.com/pd/{asin}` even for non-US accounts. Needs Track A (`Book` carrying store/domain in `src/shelf/mod.rs` / `src/audible.rs`).
+- [~] (gemini) **Shelf *Pick all* & export count** (`src/bin/bookworm-breakout-gui/library.rs`: `toolbar`, `export`) — *Pick all* ticks hidden and filtered-out books; `export()` logs `self.books.len()` (including wishlist) instead of `owned.len()`.
 - [ ] **`fetch_list` dedup & wishlist overlap** (`src/shelf/mod.rs`: `fetch_list`) — owned ASIN dedup is O(N²) (`items.iter().any(...)`); books owned on one account and wished on another aren't excluded from `wished`; added-account errors only print to stderr.
 - [ ] **Settings permissions & atomic writes** (`src/shelf/settings.rs`: `Settings::save`; `src/shelf/marks.rs`; `player.rs`) — `Settings::save` writes `settings.json` before `chmod 0o600` (brief window where `abs_token` is default-umask readable); `marks.json`, `positions`, and `bookmarks` write non-atomically.
+  - Note (gemini): `player.rs` (`positions`, `bookmarks`) atomic writes handled on `fix/gui`; Track A owns `src/shelf/settings.rs` and `src/shelf/marks.rs`.
 - [ ] **HTML entity decoding** (`src/lib.rs`: `strip_html`) — only decodes 6 entities (`&rsquo;`, `&mdash;`, numeric entities pass through raw).
 - [ ] **Dead leftovers** (`src/lib.rs`: unused `run_until`; `src/platform.rs`: `PYTHONUTF8=1`).
 - [ ] **`bookworm-arr` password rollback & branch hygiene** (`bookworm-arr/src/api.rs`: `change_password`) — mutates `file.password` in memory before `file.save()` succeeds (unlike `setup`); local repo sits on branch `buildx-v4` ahead of `main`.
