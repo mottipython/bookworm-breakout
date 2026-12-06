@@ -496,6 +496,7 @@ impl Client {
             items.extend(episodes.iter().map(|episode| {
                 let mut flat = flatten(episode);
                 flat["show"] = item["title"].clone();
+                flat["show_asin"] = item["asin"].clone();
                 flat
             }));
         }
@@ -1051,6 +1052,11 @@ pub fn flatten(item: &Value) -> Value {
         "authors": names("authors"),
         "narrators": names("narrators"),
         "series_title": series["title"],
+        "series_asin": series["asin"],
+        "author_ids": item["authors"]
+            .as_array()
+            .map(|list| list.iter().map(|p| json!({"asin": p["asin"], "name": p["name"]})).collect::<Vec<_>>())
+            .unwrap_or_default(),
         "series_sequence": series["sequence"],
         "runtime_length_min": item["runtime_length_min"],
         "release_date": item["release_date"],

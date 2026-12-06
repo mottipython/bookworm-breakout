@@ -1,6 +1,6 @@
 //! A small player for freed books that remembers where you stopped.
 use crate::{library, media, theme::*};
-use bookworm_breakout::{audible, clean, platform, probe, read_asin};
+use bookworm_breakout::{audible, platform, probe, read_asin};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -604,14 +604,14 @@ impl Player {
         }
     }
 
-    /// Opens a freed library book by ASIN (or title fallback) and resumes where it left off.
+    /// Opens a freed library book by ASIN and resumes where it left off.
     pub fn open_book(&mut self, ctx: &egui::Context, output: &str, asin: &str, title: &str, log: &mut Vec<String>) {
         let root = Path::new(output);
         self.ensure_scanned(root);
-        let found = find_entry(&self.entries, asin, title).or_else(|| {
+        let found = find_entry(&self.entries, asin).or_else(|| {
             // Re-scan if missing in case the book was just freed since our last scan.
             self.scan_into_entries(root, false);
-            find_entry(&self.entries, asin, title)
+            find_entry(&self.entries, asin)
         });
         let Some(i) = found else {
             log.push(format!("Couldn't find \"{title}\" in {output}. Try Rescan."));
@@ -778,7 +778,7 @@ impl Player {
             return self.open_file(file, start);
         }
         let info = self.entries.get(entry).ok_or("gone")?;
-        let (files, name, entry_asin) = (info.files.clone(), info.name.clone(), info.asin.clone());
+        let (files, entry_asin) = (info.files.clone(), info.asin.clone());
         self.push(true);
         self.track = None;
         self.offer = None;
@@ -792,7 +792,7 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = probe_book(entry, file, start, &files, &name, entry_asin);
+            let result = probe_book(entry, file, start, &files, entry_asin);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -1887,28 +1887,11 @@ impl Drop for Player {
     }
 }
 
-/// Resolves the book's ASIN using `entry.asin` (which already checks `files.len() == 1`),
-/// or falls back to matching the title in the cached library list.
-fn entry_asin(entry_asin: Option<String>, name: &str, cache_path: &Path) -> Option<String> {
-    entry_asin.or_else(|| {
-        let text = fs::read_to_string(cache_path).ok()?;
-        let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-        let wanted = name.to_lowercase();
-        items.iter().find_map(|item| {
-            let title = clean(item["title"].as_str()?).to_lowercase();
-            (title == wanted)
-                .then(|| item["asin"].as_str().map(String::from))
-                .flatten()
-        })
-    })
-}
-
 fn probe_book(
     entry: usize,
     file: usize,
     start: Option<f64>,
     files: &[PathBuf],
-    name: &str,
     known_asin: Option<String>,
 ) -> Result<LoadedTrack, String> {
     let mut lengths = Vec::new();
@@ -1935,7 +1918,8 @@ fn probe_book(
         lengths.push(info.seconds);
     }
     let cover = files.first().and_then(|f| cover_image(f));
-    let asin = entry_asin(known_asin, name, &crate::library::cache_file());
+    // Only the ASIN the book itself carries; a title that matches proves nothing.
+    let asin = known_asin;
     Ok(LoadedTrack {
         entry,
         file,
@@ -2038,16 +2022,11 @@ fn clamp_volume(volume: f32) -> f32 {
     }
 }
 
-fn find_entry(entries: &[Entry], asin: &str, title: &str) -> Option<usize> {
-    if !asin.is_empty()
-        && let Some(i) = entries.iter().position(|e| e.asin.as_deref() == Some(asin))
-    {
-        return Some(i);
+fn find_entry(entries: &[Entry], asin: &str) -> Option<usize> {
+    if asin.is_empty() {
+        return None;
     }
-    let clean_title = clean(title).to_lowercase();
-    entries
-        .iter()
-        .position(|e| e.name.eq_ignore_ascii_case(title) || clean(&e.name).to_lowercase() == clean_title)
+    entries.iter().position(|e| e.asin.as_deref() == Some(asin))
 }
 
 fn atempo_filter(speed: f32) -> String {
@@ -2172,32 +2151,24 @@ fn next_queued_entry(queue: &mut Vec<PathBuf>, entries: &[Entry]) -> Option<usiz
 }
 
 fn next_in_series(entries: &[Entry], current_idx: usize, cache_path: &Path) -> Option<usize> {
-    let current = entries.get(current_idx)?;
     let text = fs::read_to_string(cache_path).ok()?;
     let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-    let meta_for = |e: &Entry| -> Option<(String, f64)> {
-        let wanted = clean(&e.name).to_lowercase();
-        let item = items.iter().find(|item| {
-            e.asin.as_deref() == item["asin"].as_str()
-                || item["title"]
-                    .as_str()
-                    .is_some_and(|t| clean(t).to_lowercase() == wanted)
-        })?;
-        let series = item["series"].as_str()?.trim();
-        if series.is_empty() {
-            return None;
-        }
-        let seq: f64 = item["sequence"].as_str()?.trim().parse().ok()?;
-        Some((series.to_lowercase(), seq))
+    // (series ASIN, number in the series), found by the entry's own ASIN only.
+    let place = |e: &Entry| -> Option<(String, f64)> {
+        let asin = e.asin.as_deref()?;
+        let item = items.iter().find(|item| item["asin"].as_str() == Some(asin))?;
+        let series = item["series_asin"].as_str().filter(|s| !s.is_empty())?;
+        let number: f64 = item["series_sequence"].as_str()?.trim().parse().ok()?;
+        Some((series.to_owned(), number))
     };
-    let (cur_series, cur_seq) = meta_for(current)?;
+    let (series, number) = place(entries.get(current_idx)?)?;
     entries
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != current_idx)
         .filter_map(|(i, e)| {
-            let (s, seq) = meta_for(e)?;
-            (s == cur_series && seq > cur_seq).then_some((i, seq))
+            let (s, n) = place(e)?;
+            (s == series && n > number).then_some((i, n))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
@@ -2312,10 +2283,6 @@ mod tests {
         assert_eq!(entries.len(), 3);
         let one = entries.iter().find(|e| e.name == "One").unwrap();
         assert_eq!(one.asin, None);
-        assert_eq!(
-            entry_asin(one.asin.clone(), &one.name, &root.join("missing.json")),
-            None
-        );
         let book = entries.iter().find(|e| e.name == "Book").unwrap();
         assert_eq!(book.asin.as_deref(), Some("B000000002"));
         assert_eq!(book.author, "Real Author");
@@ -2357,8 +2324,13 @@ mod tests {
                 asin: None,
             },
         ];
-        assert_eq!(find_entry(&entries, "B001", "Other"), Some(0));
-        assert_eq!(find_entry(&entries, "B999", "What You Want:"), Some(1));
+        assert_eq!(find_entry(&entries, "B001"), Some(0));
+        assert_eq!(
+            find_entry(&entries, "B999"),
+            None,
+            "a title that looks alike is not the book"
+        );
+        assert_eq!(find_entry(&entries, ""), None);
     }
 
     #[test]
@@ -2475,9 +2447,9 @@ mod tests {
         fs::write(
             &cache,
             r#"[
-                {"asin": "B1", "title": "First", "series": "Space", "sequence": "1"},
-                {"asin": "B2", "title": "Second", "series": "Space", "sequence": "2"},
-                {"asin": "B3", "title": "Other", "series": "Fantasy", "sequence": "1"}
+                {"asin": "B1", "title": "First", "series_title": "Space", "series_asin": "S1", "series_sequence": "1"},
+                {"asin": "B2", "title": "Second", "series_title": "Space", "series_asin": "S1", "series_sequence": "2"},
+                {"asin": "B3", "title": "Other", "series_title": "Space", "series_asin": "S9", "series_sequence": "1.5"}
             ]"#,
         )
         .unwrap();

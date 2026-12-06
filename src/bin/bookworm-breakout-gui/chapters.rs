@@ -1,7 +1,7 @@
 //! The chapter name editor. Names are kept with the book's other fixes and used whenever it
 //! breaks out; a freed copy that is one file gets them written in straight away.
 use crate::{App, Msg, theme::MUTED};
-use bookworm_breakout::{Meta, book_chapters, book_dir, is_book, probe, rename_chapters};
+use bookworm_breakout::{Meta, book_chapters, is_book, probe, rename_chapters};
 use eframe::egui;
 use std::{
     fs,
@@ -20,9 +20,11 @@ pub struct Edit {
 impl App {
     /// Reads the chapters of a freed or downloaded book, then opens the editor.
     pub fn load_chapters(&mut self, ctx: &egui::Context, asin: String, meta: Meta) {
-        let (source, output, template) = (self.source.clone(), self.output.clone(), self.options.template.clone());
+        let (source, output) = (self.source.clone(), self.output.clone());
         self.job(ctx, move |send| {
-            let file = freed_file(&book_dir(Path::new(&output), &template, &meta));
+            let file = crate::library::freed_folders(Path::new(&output))
+                .get(&asin)
+                .and_then(|dir| freed_file(dir));
             let chapters = match (&file, download(Path::new(&source), &asin)) {
                 (Some(f), _) => probe(f).map(|i| i.chapters),
                 (None, Some(d)) => book_chapters(&d, &asin),

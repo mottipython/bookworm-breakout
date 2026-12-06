@@ -52,7 +52,7 @@ impl Report for Console {
 /// The shelf as the window sees it: Audible's list with what's on disk marked.
 fn shelf_now(s: &settings::Settings) -> Result<Vec<Book>> {
     let mut books = shelf::fetch_list()?;
-    shelf::refresh(&mut books, &s.source, &s.output, &s.template);
+    shelf::refresh(&mut books, &s.source, &s.output);
     Ok(books)
 }
 

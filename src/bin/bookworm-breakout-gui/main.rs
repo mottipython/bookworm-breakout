@@ -441,7 +441,7 @@ impl App {
                     self.log.push(format!("{} titles.", books.len()));
                     self.books = books;
                     library::sort(&mut self.books, self.sort);
-                    library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+                    library::refresh(&mut self.books, &self.source, &self.output);
                     self.refresh_storage();
                     self.refresh_stats();
                     self.refresh_failures();
@@ -466,7 +466,7 @@ impl App {
                 Msg::Idle => {
                     self.busy = false;
                     self.progress = None;
-                    library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+                    library::refresh(&mut self.books, &self.source, &self.output);
                     self.refresh_storage();
                     self.refresh_stats();
                     self.refresh_failures();
@@ -700,7 +700,7 @@ impl App {
         self.player.set_audio(self.saved.speed, self.saved.volume);
         self.player.sync = self.saved.sync_positions;
         marks::attach(&mut self.books);
-        library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+        library::refresh(&mut self.books, &self.source, &self.output);
     }
 
     pub fn shelf(&self) -> abs::Server {
