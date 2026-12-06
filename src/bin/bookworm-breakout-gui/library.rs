@@ -1,7 +1,7 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
 pub use bookworm_breakout::shelf::*;
-use bookworm_breakout::{Meta, audible, book_dir, clean, platform};
+use bookworm_breakout::{Meta, activation_bytes, asin_of, audible, book_dir, clean, is_book, platform, rebust};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -119,6 +119,60 @@ impl App {
         });
     }
 
+    /// Re-converts one already-freed book from its downloaded source file with updated metadata.
+    pub fn rebust_book(&mut self, ctx: &egui::Context, asin: String, meta: Meta) {
+        let (source, out, options, shelf) = (
+            self.source.clone(),
+            self.output.clone(),
+            self.options.clone(),
+            self.shelf(),
+        );
+        let title = meta.title.clone();
+        self.locked_job(ctx, move |send| {
+            let files = grabbed_files(Path::new(&source), &asin);
+            if files.is_empty() {
+                send.log(format!(
+                    "Couldn't find the downloaded file for \"{title}\" in {source}. Pick it and Just grab first."
+                ));
+                return;
+            }
+            let mut converted = false;
+            for (i, file) in files.iter().enumerate() {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                send.log(format!("Busting out {} of {} again: {name}", i + 1, files.len()));
+                let key = match activation_key(&asin, file) {
+                    Ok(key) => key,
+                    Err(e) => {
+                        send.log(format!("fail  {name}: {e}"));
+                        continue;
+                    }
+                };
+                let progress = |p| {
+                    send.progress(p);
+                    !send.cancelled()
+                };
+                match rebust(file, Path::new(&out), key.as_deref(), &options, &meta, &progress) {
+                    Ok(line) => {
+                        remember(&asin);
+                        converted = true;
+                        send.log(line);
+                    }
+                    Err(e) if e == crate::CANCELLED => {
+                        send.log("Chickened out. Kept your previous freed copy.");
+                        break;
+                    }
+                    Err(e) => send.log(format!("fail  {name}: {e}")),
+                }
+            }
+            if converted && shelf.ready() {
+                send.log(match shelf.scan() {
+                    Ok(()) => "Told Audiobookshelf to look for the updated files.".into(),
+                    Err(e) => e,
+                });
+            }
+        });
+    }
+
     pub fn library_tab(&mut self, ui: &mut egui::Ui) {
         let mut save = false;
         card(ui, TEAL, |ui| save = folder_row(ui, "Stash in", &mut self.source));
@@ -185,12 +239,15 @@ impl App {
     /// The pencil's window: stars, tags, hiding, and fixes to Audible's details.
     fn edit_window(&mut self, ctx: &egui::Context) {
         let Some(asin) = self.editing.clone() else { return };
+        let busy = self.busy;
         let Some(book) = self.books.iter_mut().find(|b| b.asin == asin) else {
             self.editing = None;
             self.editing_tags.clear();
             return;
         };
         let before = book.mark.clone();
+        let can_rebust = !book.wished && book.freed;
+        let mut trigger_rebust = false;
         let mut open = true;
         let mut tags_buf = std::mem::take(&mut self.editing_tags);
         egui::Window::new(&book.audible.title)
@@ -247,6 +304,18 @@ impl App {
                         ui.end_row();
                     }
                 });
+                if can_rebust {
+                    ui.separator();
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Bust out again"))
+                        .on_hover_text(
+                            "Re-convert from the downloaded file with your details and current format (keeps the old copy until done)",
+                        )
+                        .clicked()
+                    {
+                        trigger_rebust = true;
+                    }
+                }
             });
         self.editing_tags = tags_buf;
         if book.mark != before {
@@ -254,6 +323,11 @@ impl App {
             if let Err(e) = crate::marks::save(&asin, &book.mark) {
                 self.log.push(format!("Couldn't save your marks: {e}"));
             }
+        }
+        let meta = book.meta.clone();
+        if trigger_rebust {
+            open = false;
+            self.rebust_book(ctx, asin, meta);
         }
         if !open {
             self.editing = None;
@@ -603,6 +677,54 @@ fn book_folder(out: &Path, template: &str, meta: &Meta) -> PathBuf {
     out.to_path_buf()
 }
 
+fn grabbed_files(dir: &Path, asin: &str) -> Vec<PathBuf> {
+    if asin.is_empty() {
+        return Vec::new();
+    }
+    let prefix = format!("{asin}_");
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && is_book(p)
+                && (p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+                    || asin_of(p).as_deref() == Some(asin))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn activation_key(asin: &str, file: &Path) -> bookworm_breakout::Result<Option<String>> {
+    if !file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("aax"))
+    {
+        return Ok(None);
+    }
+    if std::env::var_os("AUDIBLE_ACTIVATION_BYTES").is_some() {
+        return activation_bytes().map(Some);
+    }
+    match extra_owner(asin) {
+        None => activation_bytes().map(Some),
+        Some(path) => {
+            let client = audible::Client::load(&path)?;
+            let bytes = match client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
+                Some(bytes) => bytes,
+                None => client.activation_bytes()?,
+            };
+            Ok(Some(bytes))
+        }
+    }
+}
+
 fn batch_mark(books: &mut [Book], mut edit: impl FnMut(&mut marks::Mark)) -> Vec<String> {
     apply_batch(
         books,
@@ -806,6 +928,22 @@ mod tests {
             ..Meta::default()
         };
         assert_eq!(book_folder(&dir, "{author}/{title}", &meta), part);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grabbed_files_finds_asin_audio_and_ignores_sidecars() {
+        let dir = std::env::temp_dir().join(format!("bookworm-grabbed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("B001234567_GoodBook.aaxc");
+        fs::write(&book, b"").unwrap();
+        fs::write(dir.join("B001234567_GoodBook.voucher"), b"{}").unwrap();
+        fs::write(dir.join("B001234567_GoodBook.part"), b"").unwrap();
+        fs::write(dir.join("B001234567_GoodBook.pdf"), b"").unwrap();
+        fs::write(dir.join("B099999999_OtherBook.aaxc"), b"").unwrap();
+        assert_eq!(grabbed_files(&dir, "B001234567"), vec![book]);
+        assert!(grabbed_files(&dir, "").is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
