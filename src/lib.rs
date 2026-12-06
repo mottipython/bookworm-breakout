@@ -36,6 +36,12 @@ pub struct Options {
     pub mp3_kbps: u32,
     /// Mix MP3s down to one channel, which halves the size of a spoken book.
     pub mono: bool,
+    /// A second folder, such as a Nextcloud or Syncthing one, that gets the same books in the
+    /// same layout; empty for none. See [`second_copy`].
+    pub copy_to: String,
+    /// Move the locked `.aax`/`.aaxc` (+ `.voucher` and unused `-chapters.json`) to the OS trash
+    /// after a conversion verifies OK.
+    pub trash_locked: bool,
 }
 
 impl Default for Options {
@@ -47,6 +53,8 @@ impl Default for Options {
             name: "{title}".into(),
             mp3_kbps: 0,
             mono: false,
+            copy_to: String::new(),
+            trash_locked: false,
         }
     }
 }
@@ -673,7 +681,8 @@ pub fn convert(
         dir.join(format!("{title}.{ext}"))
     };
     if target.exists() {
-        return Ok(format!("skip  {} (exists)", target.display()));
+        let line = format!("skip  {} (exists)", target.display());
+        return Ok(with_copy(line, &dir, out, options));
     }
     let key = unlock(input, activation)?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
@@ -755,7 +764,113 @@ pub fn convert(
         forget();
     }
     done?;
-    Ok(format!("done  {}", target.display()))
+    let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
+    if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
+        return Ok(with_trash(line, input));
+    }
+    Ok(line)
+}
+
+fn with_trash(line: String, input: &Path) -> String {
+    match trash_locked(input) {
+        Ok(names) if !names.is_empty() => format!("{line}; trashed {}", names.join(", ")),
+        Ok(_) => line,
+        Err(e) => format!("{line}; kept locked copy: {e}"),
+    }
+}
+
+/// Checks that a conversion left non-empty audio on disk before its locked source is trashed.
+fn verified_output(target: &Path, split: bool, ext: &str) -> bool {
+    if split {
+        target.is_dir()
+            && fs::read_dir(target)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .any(|p| p.is_file() && has_extension(&p, ext) && fs::metadata(&p).is_ok_and(|m| m.len() > 0))
+    } else {
+        target.is_file() && fs::metadata(target).is_ok_and(|m| m.len() > 0)
+    }
+}
+
+/// `line` with the outcome of the second copy, if one is set up.
+fn with_copy(line: String, dir: &Path, out: &Path, options: &Options) -> String {
+    if options.copy_to.trim().is_empty() {
+        return line;
+    }
+    match second_copy(dir, out, Path::new(options.copy_to.trim())) {
+        Ok(0) => line,
+        Ok(n) => format!("{line}; {n} file(s) also in {}", options.copy_to.trim()),
+        Err(e) => format!("{line}; no second copy: {e}"),
+    }
+}
+
+/// Puts the files of a freed book's folder `dir`, which sits in `out`, into the same place in
+/// `copy_to`. Each file is hard-linked where both folders are on one drive, so it takes no
+/// extra space, and copied otherwise. It lands under a hidden temporary name and is renamed
+/// when whole, so a sync app never picks up half a book. Files already there are left alone.
+/// Returns how many files were added.
+pub fn second_copy(dir: &Path, out: &Path, copy_to: &Path) -> Result<usize> {
+    let (a, b) = (absolute(out), absolute(copy_to));
+    if a.starts_with(&b) || b.starts_with(&a) {
+        return Err("the second copy folder can't be inside the output folder, or hold it".into());
+    }
+    let rel = dir
+        .strip_prefix(out)
+        .map_err(|_| "the book isn't in the output folder")?;
+    mirror(dir, &copy_to.join(rel))
+}
+
+/// `path` made absolute, with links resolved as far as it exists, so a folder that is not made
+/// yet compares the same way as one that is (macOS `/var` is `/private/var`, Windows adds `\\?\`).
+fn absolute(path: &Path) -> PathBuf {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = Vec::new();
+    let mut base = full.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(base) {
+            return rest.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(up), Some(name)) => {
+                rest.push(name.to_owned());
+                base = up;
+            }
+            _ => return full,
+        }
+    }
+}
+
+fn mirror(from: &Path, to: &Path) -> Result<usize> {
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut added = 0;
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let (src, dest) = (entry.path(), to.join(&name));
+        // Unfinished work and our own temporary files stay behind.
+        let text = name.to_string_lossy();
+        if text.starts_with('.') || text.ends_with(".part") || text.ends_with(".ffmeta") {
+            continue;
+        }
+        if kind.is_dir() {
+            added += mirror(&src, &dest)?;
+        } else if kind.is_file() && !dest.exists() {
+            let temp = to.join(format!(".{text}.part"));
+            let _ = fs::remove_file(&temp);
+            let placed = fs::hard_link(&src, &temp)
+                .or_else(|_| fs::copy(&src, &temp).map(drop))
+                .and_then(|()| fs::rename(&temp, &dest));
+            if let Err(e) = placed {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("{}: {e}", dest.display()));
+            }
+            added += 1;
+        }
+    }
+    Ok(added)
 }
 
 /// Converts a book again over its freed copy: after fixing its details, to change format or
@@ -818,6 +933,60 @@ pub fn asin_of(path: &Path) -> Option<String> {
 /// Audible downloads: protected books, and plain audio that audible-cli named after its ASIN.
 pub fn is_book(path: &Path) -> bool {
     has_extension(path, "aax") || has_extension(path, "aaxc") || (is_plain_audio(path) && asin_of(path).is_some())
+}
+
+/// DRM-locked Audible download (`.aax` or `.aaxc`), never a plain podcast/M4B/MP3.
+pub fn is_locked(path: &Path) -> bool {
+    has_extension(path, "aax") || has_extension(path, "aaxc")
+}
+
+/// A locked download plus its `.voucher` and `-chapters.json` sidecars when no sibling book
+/// in the same folder shares the stem.
+pub fn locked_sidecars(input: &Path) -> Vec<PathBuf> {
+    if !is_locked(input) || !input.is_file() {
+        return Vec::new();
+    }
+    let mut files = vec![input.to_path_buf()];
+    let Some(dir) = input.parent() else { return files };
+    let stem = input.file_stem();
+    let siblings: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != input && p.is_file() && p.file_stem() == stem)
+        .collect();
+    if has_extension(input, "aaxc") {
+        let voucher = input.with_extension("voucher");
+        if voucher.is_file() && !siblings.iter().any(|p| is_locked(p)) {
+            files.push(voucher);
+        }
+    }
+    let chapters = chapters_file(input);
+    if chapters.is_file() && !siblings.iter().any(|p| is_book(p)) {
+        files.push(chapters);
+    }
+    files
+}
+
+/// Moves a locked `.aax`/`.aaxc` (first) and its safe-to-remove sidecars to the OS trash.
+/// Returns the trashed file names; stops before touching sidecars if moving `input` itself fails.
+pub fn trash_locked(input: &Path) -> Result<Vec<String>> {
+    trash_locked_with(input, |p| trash::delete(p).map_err(|e| e.to_string()))
+}
+
+fn trash_locked_with(input: &Path, mut move_to_trash: impl FnMut(&Path) -> Result<()>) -> Result<Vec<String>> {
+    let files = locked_sidecars(input);
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let label = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut trashed = Vec::new();
+    for path in files {
+        move_to_trash(&path).map_err(|e| format!("{}: {e}", label(&path)))?;
+        trashed.push(label(&path));
+    }
+    Ok(trashed)
 }
 
 /// The ASIN saved in a freed book's metadata.opf.
@@ -1392,6 +1561,129 @@ mod merge_tests {
         let titles: Vec<_> = info.chapters.iter().map(|c| c.title.clone()).collect();
         assert_eq!(titles, ["one.m4b", "it's two.m4b"]);
         assert!(merge(&[files[0].clone(), dir.join("x.mp3")], &out, &meta, &|_| true).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn second_copy_mirrors_a_book_once_and_refuses_nesting() {
+        let dir = std::env::temp_dir().join(format!("bookworm-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (out, sync) = (dir.join("out"), dir.join("sync"));
+        let book = out.join("Neal Stephenson/Anathem");
+        fs::create_dir_all(book.join("chapters-mp3")).unwrap();
+        fs::write(book.join("Anathem.m4b"), "audio").unwrap();
+        fs::write(book.join("cover.jpg"), "art").unwrap();
+        fs::write(book.join("chapters-mp3/001 - One.mp3"), "one").unwrap();
+        fs::write(book.join("Half.m4b.part"), "unfinished").unwrap();
+
+        assert_eq!(second_copy(&book, &out, &sync).unwrap(), 3);
+        let copy = sync.join("Neal Stephenson/Anathem");
+        assert_eq!(fs::read_to_string(copy.join("Anathem.m4b")).unwrap(), "audio");
+        assert!(copy.join("chapters-mp3/001 - One.mp3").exists());
+        assert!(!copy.join("Half.m4b.part").exists());
+        let leftovers = fs::read_dir(&copy)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+        assert_eq!(leftovers.count(), 0, "no temporary files are left");
+        assert_eq!(second_copy(&book, &out, &sync).unwrap(), 0, "a second run adds nothing");
+
+        assert!(second_copy(&book, &out, &out.join("sync")).is_err());
+        assert!(second_copy(&book, &out, &dir).is_err());
+        // The output folder reached through a link, with a copy folder not made yet inside it.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&out, &link).unwrap();
+            assert!(second_copy(&book, &out, &link.join("new/sync")).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn locked_sidecars_keeps_chapters_when_sibling_reads_it() {
+        let dir = std::env::temp_dir().join(format!("bookworm-sidecars-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let aaxc = dir.join("B001234567_Book.aaxc");
+        let aax = dir.join("B001234567_Book.aax");
+        let voucher = dir.join("B001234567_Book.voucher");
+        let chapters = dir.join("B001234567_Book-chapters.json");
+        let pdf = dir.join("B001234567_Book.pdf");
+        for p in [&aaxc, &aax, &voucher, &chapters, &pdf] {
+            fs::write(p, b"x").unwrap();
+        }
+        // Sibling .aax shares the stem, so neither .voucher nor -chapters.json is trashed yet.
+        assert_eq!(locked_sidecars(&aaxc), vec![aaxc.clone()]);
+
+        fs::remove_file(&aax).unwrap();
+        // Now only .aaxc remains: voucher and chapters come along, while PDF stays.
+        assert_eq!(
+            locked_sidecars(&aaxc),
+            vec![aaxc.clone(), voucher.clone(), chapters.clone()]
+        );
+
+        let plain = dir.join("B001234567_Podcast.mp3");
+        fs::write(&plain, b"x").unwrap();
+        assert!(!is_locked(&plain));
+        assert!(locked_sidecars(&plain).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trash_locked_with_stops_before_sidecars_when_input_fails() {
+        let dir = std::env::temp_dir().join(format!("bookworm-trash-stop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let aaxc = dir.join("B001234567_Book.aaxc");
+        let voucher = dir.join("B001234567_Book.voucher");
+        let chapters = dir.join("B001234567_Book-chapters.json");
+        for p in [&aaxc, &voucher, &chapters] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        let err = trash_locked_with(&aaxc, |p| {
+            if p == aaxc {
+                Err("locked by process".into())
+            } else {
+                fs::remove_file(p).map_err(|e| e.to_string())
+            }
+        });
+        assert!(err.is_err());
+        assert!(aaxc.exists() && voucher.exists() && chapters.exists());
+
+        let trashed = trash_locked_with(&aaxc, |p| fs::remove_file(p).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(
+            trashed,
+            vec![
+                "B001234567_Book.aaxc",
+                "B001234567_Book.voucher",
+                "B001234567_Book-chapters.json",
+            ]
+        );
+        assert!(!aaxc.exists() && !voucher.exists() && !chapters.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn verified_output_checks_nonempty_single_or_split_audio() {
+        let dir = std::env::temp_dir().join(format!("bookworm-verify-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("split")).unwrap();
+
+        let single = dir.join("book.m4b");
+        assert!(!verified_output(&single, false, "m4b"));
+        fs::write(&single, b"").unwrap();
+        assert!(!verified_output(&single, false, "m4b"));
+        fs::write(&single, b"audio").unwrap();
+        assert!(verified_output(&single, false, "m4b"));
+
+        let split_dir = dir.join("split");
+        assert!(!verified_output(&split_dir, true, "mp3"));
+        fs::write(split_dir.join("001.mp3"), b"").unwrap();
+        assert!(!verified_output(&split_dir, true, "mp3"));
+        fs::write(split_dir.join("002.mp3"), b"mp3data").unwrap();
+        assert!(verified_output(&split_dir, true, "mp3"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

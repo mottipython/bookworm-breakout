@@ -1,6 +1,6 @@
 [package]
 name = "bookworm-breakout"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 
 description = "Download your own Audible books and convert them to M4B for Audiobookshelf"
@@ -16,6 +16,7 @@ ring = "0.17"
 base64 = "0.22"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
+trash = "5"
 keyring = { version = "4.2", optional = true }
 # Window only; the server builds with --no-default-features.
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"], optional = true }

@@ -132,6 +132,11 @@ pub struct App {
     open_shows: HashSet<String>,
     /// Results from the last connection self-check on the Setup tab.
     self_check: Vec<(&'static str, Option<String>)>,
+    /// Cached space held by locked downloads and stale `.part` files in `source`.
+    source_storage: library::SourceStorage,
+    /// Locked `.aax`/`.aaxc` files for the book currently open in the pencil editor.
+    editing_locked: Vec<PathBuf>,
+    confirm_trash_locked: bool,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
     accounts: Vec<(PathBuf, String)>,
     /// The sign-in under way adds an account instead of replacing the main one.
@@ -203,6 +208,9 @@ impl App {
             book_accounts: HashMap::new(),
             open_shows: HashSet::new(),
             self_check: Vec::new(),
+            source_storage: library::SourceStorage::default(),
+            editing_locked: Vec::new(),
+            confirm_trash_locked: false,
             accounts: Vec::new(),
             adding: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -270,7 +278,18 @@ impl App {
         self.deregister_on_signout = false;
         self.editing = None;
         self.editing_tags.clear();
+        self.editing_locked.clear();
+        self.confirm_trash_locked = false;
         self.batch_tag.clear();
+    }
+
+    pub(crate) fn refresh_storage(&mut self) {
+        self.source_storage = library::source_storage(Path::new(&self.source), Path::new(&self.output));
+        if let Some(asin) = &self.editing {
+            self.editing_locked = library::locked_for_asin(Path::new(&self.source), asin);
+        } else {
+            self.editing_locked.clear();
+        }
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -282,6 +301,7 @@ impl App {
                     self.books = books;
                     library::sort(&mut self.books, self.sort);
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+                    self.refresh_storage();
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
@@ -304,6 +324,7 @@ impl App {
                     self.busy = false;
                     self.progress = None;
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+                    self.refresh_storage();
                     self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;
@@ -740,9 +761,15 @@ impl App {
         card(ui, TEAL, |ui| {
             save |= folder_row(ui, "Locked up", &mut self.source);
             save |= folder_row(ui, "Set free to", &mut self.output);
+            save |= folder_row(ui, "Also copy to", &mut self.options.copy_to);
+            ui.colored_label(
+                MUTED,
+                "Optional: a Nextcloud, Syncthing or e-reader folder that gets each freed book too, \
+                 in the same layout. Leave empty for none. On the same drive it takes no extra space.",
+            );
         });
         card(ui, ORANGE, |ui| {
-            let before = (self.options.mp3, self.options.split);
+            let before = (self.options.mp3, self.options.split, self.options.trash_locked);
             ui.horizontal(|ui| {
                 ui.label("Format");
                 ui.selectable_value(&mut self.options.mp3, false, "M4B (fast, perfect copy)");
@@ -766,7 +793,20 @@ impl App {
                 });
             }
             ui.checkbox(&mut self.options.split, "Chop into one file per chapter");
-            if (self.options.mp3, self.options.split) != before {
+            ui.checkbox(
+                &mut self.options.trash_locked,
+                "Move locked download (.aax/.aaxc) to trash after freeing",
+            )
+            .on_hover_text(
+                "Moves the .aax/.aaxc, .voucher and unused -chapters.json to your OS trash once conversion verifies OK. \"Bust out again\" will need a fresh download.",
+            );
+            if self.options.trash_locked {
+                ui.colored_label(
+                    MUTED,
+                    "\"Bust out again\" will need a fresh download once the locked file goes to the trash.",
+                );
+            }
+            if (self.options.mp3, self.options.split, self.options.trash_locked) != before {
                 save = true;
             }
             ui.horizontal(|ui| {
@@ -814,6 +854,7 @@ impl App {
         });
         if save {
             self.save_settings();
+            self.refresh_storage();
         }
         ui.horizontal(|ui| {
             if primary(ui, "Bust 'em all out!") {
@@ -967,6 +1008,7 @@ impl eframe::App for App {
         self.receive(ui.ctx());
         if !self.started {
             self.started = true;
+            self.refresh_storage();
             if self.saved.check_updates {
                 let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
                 thread::spawn(move || {
@@ -1125,6 +1167,7 @@ mod tests {
         app.options.name = "{sequence} - {title}".into();
         app.options.mp3_kbps = 96;
         app.options.mono = true;
+        app.options.trash_locked = true;
         app.autosync = true;
         app.player.set_audio(1.5, 0.75);
         app.player.sync = false;
@@ -1137,6 +1180,7 @@ mod tests {
         assert_eq!(app.saved.name, "{sequence} - {title}");
         assert_eq!(app.saved.mp3_kbps, 96);
         assert!(app.saved.mono);
+        assert!(app.saved.trash_locked);
         assert!(app.saved.autosync);
         assert_eq!(app.saved.speed, 1.5);
         assert_eq!(app.saved.volume, 0.75);
