@@ -287,7 +287,7 @@ pub fn autostart(on: bool) -> Result<(), String> {
         let quoted = exe.replace('\\', "\\\\").replace('"', "\\\"");
         let file = home.join(".config/autostart/bookworm-breakout-watcher.desktop");
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName=Bookworm Breakout watcher\nExec=\"{quoted}\" --tray\nIcon=bookworm-breakout\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+            "[Desktop Entry]\nType=Application\nName=Bookworm Breakout watcher\nExec=\"{quoted}\" --tray\nIcon=io.github.mottipython.BookwormBreakout\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
         );
         (file, text)
     };

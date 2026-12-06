@@ -499,8 +499,8 @@ impl App {
             ui.set_min_height(ui.available_height() - 44.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(20.0);
-                if let Some(logo) = &self.logo {
-                    ui.image(egui::load::SizedTexture::new(logo.id(), [110.0, 110.0]));
+                if let Some(art) = &self.art {
+                    ui.image(egui::load::SizedTexture::new(art.hammock.id(), [200.0, 200.0]));
                 }
                 ui.colored_label(MUTED, "It's quiet in here. Go on, poke the orange button.");
             });

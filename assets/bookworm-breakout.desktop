@@ -3,5 +3,6 @@ Type=Application
 Name=Bookworm Breakout
 Comment=Download and convert your Audible books
 Exec=bookworm-breakout-gui
-Icon=bookworm-breakout
+Icon=io.github.mottipython.BookwormBreakout
+StartupWMClass=io.github.mottipython.BookwormBreakout
 Categories=AudioVideo;Audio;

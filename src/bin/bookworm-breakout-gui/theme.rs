@@ -11,6 +11,47 @@ pub const TEXT: egui::Color32 = egui::Color32::from_rgb(0xf3, 0xee, 0xff);
 pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0xad, 0xa2, 0xc9);
 pub const ICON: &[u8] = include_bytes!("../../../assets/icon.png");
 
+/// The painted bookworm: the header, the empty shelf, the busy animation and the oops.
+pub struct Art {
+    pub worm: egui::TextureHandle,
+    pub hammock: egui::TextureHandle,
+    pub oops: egui::TextureHandle,
+    busy: egui::TextureHandle,
+}
+
+/// Frames side by side in the busy strip.
+const BUSY_FRAMES: f32 = 4.0;
+
+impl Art {
+    pub fn load(ctx: &egui::Context) -> Self {
+        let load = |name: &str, bytes: &[u8]| {
+            let image = image::load_from_memory(bytes).map(|i| i.to_rgba8()).unwrap_or_default();
+            let size = [image.width() as usize, image.height() as usize];
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
+        Self {
+            worm: load("worm", include_bytes!("../../../assets/art/worm.webp")),
+            hammock: load("hammock", include_bytes!("../../../assets/art/hammock.webp")),
+            oops: load("oops", include_bytes!("../../../assets/art/oops.webp")),
+            busy: load("busy", include_bytes!("../../../assets/art/busy.webp")),
+        }
+    }
+
+    /// The worm chewing through its padlock, one frame every 200 ms.
+    pub fn busy(&self, ui: &mut egui::Ui, height: f32) {
+        let frame = ((ui.input(|i| i.time) * 5.0) as u32 % BUSY_FRAMES as u32) as f32;
+        let [w, h] = self.busy.size_vec2().into();
+        let size = egui::vec2(height * w / BUSY_FRAMES / h, height);
+        let uv = egui::Rect::from_min_max(
+            egui::pos2(frame / BUSY_FRAMES, 0.0),
+            egui::pos2((frame + 1.0) / BUSY_FRAMES, 1.0),
+        );
+        ui.add(egui::Image::new(egui::load::SizedTexture::new(self.busy.id(), size)).uv(uv));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+}
+
 pub fn style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let comfortaa = egui::FontData::from_static(include_bytes!("../../../assets/Comfortaa-Bold.otf"));

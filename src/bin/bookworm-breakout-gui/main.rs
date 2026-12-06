@@ -104,7 +104,7 @@ pub struct App {
     log: Vec<String>,
     busy: bool,
     progress: Option<f32>,
-    pub logo: Option<egui::TextureHandle>,
+    pub art: Option<theme::Art>,
     pub autosync: bool,
     /// Settings that only the setup screen and the tray change.
     pub saved: settings::Settings,
@@ -183,7 +183,7 @@ impl App {
             log: Vec::new(),
             busy: false,
             progress: None,
-            logo: None,
+            art: None,
             autosync: saved.autosync,
             saved,
             abs_libraries: Vec::new(),
@@ -874,15 +874,10 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
-        let logo = self.logo.get_or_insert_with(|| {
-            let icon = eframe::icon_data::from_png_bytes(ICON).unwrap_or_default();
-            let size = [icon.width as usize, icon.height as usize];
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
-            ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR)
-        });
-        let logo = egui::load::SizedTexture::new(logo.id(), [80.0, 80.0]);
+        let art = self.art.get_or_insert_with(|| theme::Art::load(ui.ctx()));
+        let worm = egui::load::SizedTexture::new(art.worm.id(), [88.0, 88.0]);
         ui.horizontal(|ui| {
-            ui.image(logo);
+            ui.image(worm);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(egui::RichText::new("Bookworm Breakout!").size(30.0).color(ORANGE));
@@ -908,7 +903,12 @@ impl App {
                 platform::open_url(update::PAGE);
             }
             if self.busy {
-                ui.spinner();
+                match &self.art {
+                    Some(art) => art.busy(ui, 34.0),
+                    None => {
+                        ui.spinner();
+                    }
+                }
                 if ui.button("Chicken out").clicked() {
                     self.cancel.store(true, Ordering::Relaxed);
                 }
@@ -933,6 +933,11 @@ impl App {
                 let last_coded = self.log.iter().rposition(|l| report::code_of(l).is_some());
                 for (i, line) in self.log.iter().enumerate() {
                     ui.horizontal_wrapped(|ui| {
+                        if last_coded == Some(i)
+                            && let Some(art) = &self.art
+                        {
+                            ui.image(egui::load::SizedTexture::new(art.oops.id(), [28.0, 28.0]));
+                        }
                         ui.label(egui::RichText::new(line).small().color(MUTED));
                         if last_coded == Some(i)
                             && ui
@@ -1031,7 +1036,7 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
             .with_inner_size([820.0, 700.0])
             .with_min_inner_size([680.0, 560.0])
             .with_icon(eframe::icon_data::from_png_bytes(ICON).unwrap_or_default())
-            .with_app_id("bookworm-breakout"),
+            .with_app_id("io.github.mottipython.BookwormBreakout"),
         ..Default::default()
     };
     eframe::run_native(

@@ -25,9 +25,9 @@ if [ -n "${1:-}" ]; then
     mkdir -p "$app/usr/share/doc/bookworm-breakout"
     cp "$1"/*.txt "$app/usr/share/doc/bookworm-breakout/"
 fi
-cp assets/bookworm-breakout.desktop "$app/"
-cp assets/icon-512.png "$app/bookworm-breakout.png"
-cp assets/bookworm-breakout.svg "$app/usr/share/icons/hicolor/scalable/apps/"
+cp assets/bookworm-breakout.desktop "$app/io.github.mottipython.BookwormBreakout.desktop"
+cp assets/icon-512.png "$app/io.github.mottipython.BookwormBreakout.png"
+cp assets/bookworm-breakout.svg "$app/usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg"
 cat > "$app/AppRun" <<'RUN'
 #!/bin/sh
 here="$(dirname "$(readlink -f "$0")")"

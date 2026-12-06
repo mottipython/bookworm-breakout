@@ -21,7 +21,7 @@ keyring = { version = "4.2", optional = true }
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"], optional = true }
 rfd = { version = "0.18", optional = true }
 rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"], optional = true }
 
 [features]
@@ -43,8 +43,8 @@ depends = "$auto, xdg-utils"
 assets = [
   ["target/release/bookworm-breakout", "usr/bin/bookworm-breakout", "755"],
   ["target/release/bookworm-breakout-gui", "usr/bin/bookworm-breakout-gui", "755"],
-  ["assets/bookworm-breakout.desktop", "usr/share/applications/bookworm-breakout.desktop", "644"],
-  ["assets/bookworm-breakout.svg", "usr/share/icons/hicolor/scalable/apps/bookworm-breakout.svg", "644"],
+  ["assets/bookworm-breakout.desktop", "usr/share/applications/io.github.mottipython.BookwormBreakout.desktop", "644"],
+  ["assets/bookworm-breakout.svg", "usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg", "644"],
   ["target/ffmpeg/ffmpeg", "usr/lib/bookworm-breakout/ffmpeg", "755"],
   ["target/ffmpeg/ffprobe", "usr/lib/bookworm-breakout/ffprobe", "755"],
   ["target/ffmpeg/LICENSE-ffmpeg.txt", "usr/share/doc/bookworm-breakout/LICENSE-ffmpeg.txt", "644"],
@@ -55,8 +55,8 @@ assets = [
 assets = [
   { source = "target/release/bookworm-breakout", dest = "/usr/bin/bookworm-breakout", mode = "755" },
   { source = "target/release/bookworm-breakout-gui", dest = "/usr/bin/bookworm-breakout-gui", mode = "755" },
-  { source = "assets/bookworm-breakout.desktop", dest = "/usr/share/applications/bookworm-breakout.desktop", mode = "644" },
-  { source = "assets/bookworm-breakout.svg", dest = "/usr/share/icons/hicolor/scalable/apps/bookworm-breakout.svg", mode = "644" },
+  { source = "assets/bookworm-breakout.desktop", dest = "/usr/share/applications/io.github.mottipython.BookwormBreakout.desktop", mode = "644" },
+  { source = "assets/bookworm-breakout.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg", mode = "644" },
   { source = "target/ffmpeg/ffmpeg", dest = "/usr/lib/bookworm-breakout/ffmpeg", mode = "755" },
   { source = "target/ffmpeg/ffprobe", dest = "/usr/lib/bookworm-breakout/ffprobe", mode = "755" },
   { source = "target/ffmpeg/LICENSE-ffmpeg.txt", dest = "/usr/share/doc/bookworm-breakout/LICENSE-ffmpeg.txt", mode = "644" },
