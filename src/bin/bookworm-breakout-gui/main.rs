@@ -740,6 +740,12 @@ impl App {
         card(ui, TEAL, |ui| {
             save |= folder_row(ui, "Locked up", &mut self.source);
             save |= folder_row(ui, "Set free to", &mut self.output);
+            save |= folder_row(ui, "Also copy to", &mut self.options.copy_to);
+            ui.colored_label(
+                MUTED,
+                "Optional: a Nextcloud, Syncthing or e-reader folder that gets each freed book too, \
+                 in the same layout. Leave empty for none. On the same drive it takes no extra space.",
+            );
         });
         card(ui, ORANGE, |ui| {
             let before = (self.options.mp3, self.options.split);

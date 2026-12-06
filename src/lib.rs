@@ -36,6 +36,9 @@ pub struct Options {
     pub mp3_kbps: u32,
     /// Mix MP3s down to one channel, which halves the size of a spoken book.
     pub mono: bool,
+    /// A second folder, such as a Nextcloud or Syncthing one, that gets the same books in the
+    /// same layout; empty for none. See [`second_copy`].
+    pub copy_to: String,
 }
 
 impl Default for Options {
@@ -47,6 +50,7 @@ impl Default for Options {
             name: "{title}".into(),
             mp3_kbps: 0,
             mono: false,
+            copy_to: String::new(),
         }
     }
 }
@@ -673,7 +677,8 @@ pub fn convert(
         dir.join(format!("{title}.{ext}"))
     };
     if target.exists() {
-        return Ok(format!("skip  {} (exists)", target.display()));
+        let line = format!("skip  {} (exists)", target.display());
+        return Ok(with_copy(line, &dir, out, options));
     }
     let key = unlock(input, activation)?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
@@ -755,7 +760,71 @@ pub fn convert(
         forget();
     }
     done?;
-    Ok(format!("done  {}", target.display()))
+    Ok(with_copy(format!("done  {}", target.display()), &dir, out, options))
+}
+
+/// `line` with the outcome of the second copy, if one is set up.
+fn with_copy(line: String, dir: &Path, out: &Path, options: &Options) -> String {
+    if options.copy_to.trim().is_empty() {
+        return line;
+    }
+    match second_copy(dir, out, Path::new(options.copy_to.trim())) {
+        Ok(0) => line,
+        Ok(n) => format!("{line}; {n} file(s) also in {}", options.copy_to.trim()),
+        Err(e) => format!("{line}; no second copy: {e}"),
+    }
+}
+
+/// Puts the files of a freed book's folder `dir`, which sits in `out`, into the same place in
+/// `copy_to`. Each file is hard-linked where both folders are on one drive, so it takes no
+/// extra space, and copied otherwise. It lands under a hidden temporary name and is renamed
+/// when whole, so a sync app never picks up half a book. Files already there are left alone.
+/// Returns how many files were added.
+pub fn second_copy(dir: &Path, out: &Path, copy_to: &Path) -> Result<usize> {
+    let (a, b) = (absolute(out), absolute(copy_to));
+    if a.starts_with(&b) || b.starts_with(&a) {
+        return Err("the second copy folder can't be inside the output folder, or hold it".into());
+    }
+    let rel = dir
+        .strip_prefix(out)
+        .map_err(|_| "the book isn't in the output folder")?;
+    mirror(dir, &copy_to.join(rel))
+}
+
+/// `path` made absolute and, where it exists, with links resolved.
+fn absolute(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+fn mirror(from: &Path, to: &Path) -> Result<usize> {
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut added = 0;
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let (src, dest) = (entry.path(), to.join(&name));
+        // Unfinished work and our own temporary files stay behind.
+        let text = name.to_string_lossy();
+        if text.starts_with('.') || text.ends_with(".part") || text.ends_with(".ffmeta") {
+            continue;
+        }
+        if kind.is_dir() {
+            added += mirror(&src, &dest)?;
+        } else if kind.is_file() && !dest.exists() {
+            let temp = to.join(format!(".{text}.part"));
+            let _ = fs::remove_file(&temp);
+            let placed = fs::hard_link(&src, &temp)
+                .or_else(|_| fs::copy(&src, &temp).map(drop))
+                .and_then(|()| fs::rename(&temp, &dest));
+            if let Err(e) = placed {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("{}: {e}", dest.display()));
+            }
+            added += 1;
+        }
+    }
+    Ok(added)
 }
 
 /// Converts a book again over its freed copy: after fixing its details, to change format or
@@ -1392,6 +1461,35 @@ mod merge_tests {
         let titles: Vec<_> = info.chapters.iter().map(|c| c.title.clone()).collect();
         assert_eq!(titles, ["one.m4b", "it's two.m4b"]);
         assert!(merge(&[files[0].clone(), dir.join("x.mp3")], &out, &meta, &|_| true).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn second_copy_mirrors_a_book_once_and_refuses_nesting() {
+        let dir = std::env::temp_dir().join(format!("bookworm-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (out, sync) = (dir.join("out"), dir.join("sync"));
+        let book = out.join("Neal Stephenson/Anathem");
+        fs::create_dir_all(book.join("chapters-mp3")).unwrap();
+        fs::write(book.join("Anathem.m4b"), "audio").unwrap();
+        fs::write(book.join("cover.jpg"), "art").unwrap();
+        fs::write(book.join("chapters-mp3/001 - One.mp3"), "one").unwrap();
+        fs::write(book.join("Half.m4b.part"), "unfinished").unwrap();
+
+        assert_eq!(second_copy(&book, &out, &sync).unwrap(), 3);
+        let copy = sync.join("Neal Stephenson/Anathem");
+        assert_eq!(fs::read_to_string(copy.join("Anathem.m4b")).unwrap(), "audio");
+        assert!(copy.join("chapters-mp3/001 - One.mp3").exists());
+        assert!(!copy.join("Half.m4b.part").exists());
+        let leftovers = fs::read_dir(&copy)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+        assert_eq!(leftovers.count(), 0, "no temporary files are left");
+        assert_eq!(second_copy(&book, &out, &sync).unwrap(), 0, "a second run adds nothing");
+
+        assert!(second_copy(&book, &out, &out.join("sync")).is_err());
+        assert!(second_copy(&book, &out, &dir).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
