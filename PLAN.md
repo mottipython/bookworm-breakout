@@ -126,5 +126,5 @@ Worked by two agents in parallel: Claude on branch `fix/core` (Track A: core, Au
 
 - [x] Released from master after the REVIEW.md pass with Gemini: sturdier grabs (resume, timeouts, pipelined, failed conversions not marked freed), shelf CLI, Bust out again, MP3 bitrate/mono/file names, podcast groups, player keys and media keys, bookmarks and queue, watcher lock, ntfy, Windows tray.
 - [x] macOS tray icon (PR #22). [ ] Hand-test it in the Mac VM.
-- [ ] Hand-test on Windows and macOS: tray, media keys. Hand-test removing this computer from Amazon devices.
+- [x] Windows tray hand-tested 2026-12-06 (icon, tooltip, menu, Quit). [ ] macOS menu bar icon (VM wants the login password). [ ] Media keys on Windows/macOS (Windows VM has no OpenGL 2 for the window). [ ] Removing this computer from Amazon devices.
 - [ ] bookworm-arr: bump `CORE_REF` to `v1.1.0`, switch `options()` to `s.options()`, merge `fix/core-tally`.
