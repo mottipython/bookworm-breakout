@@ -420,7 +420,7 @@ mod icon {
 
     pub fn start(orders: Sender<Order>) -> Option<Handle> {
         let (tx, rx) = mpsc::channel::<String>();
-        thread::spawn(move || {
+        thread::spawn(move || -> Option<()> {
             let image = image::load_from_memory(crate::theme::ICON).ok()?.to_rgba8();
             let (width, height) = image.dimensions();
             let icon = Icon::from_rgba(image.into_raw(), width, height).ok()?;
