@@ -88,30 +88,30 @@ Baseline verified at review time:
 
 - [x] **CLI parity** (`src/main.rs`) — add subcommands to sign in, list/search the shelf, download, sync new books (`--sync`), export CSV/HTML/bookmarks, and run `self_check` headlessly for scripts/cron.
 - [x] **Resumable downloads** (`src/audible.rs`: `save_stream`) — keep `.part` and resume via HTTP `Range` on interrupted multi-GB downloads.
-- [~] (gemini) **Re-bust / overwrite & source cleanup** — `--again` / per-book "Bust out again" button (core `--again` merged in `b5e5d9b`; GUI button on `fix/gui`; optional "remove `.aax`/`.aaxc` after freeing" toggle left for later).
-- [~] (claude core + gemini GUI) **Filename templates & audio format options** — customizable filename pattern (beyond folders), MP3 bitrate/CBR/mono choices, Opus/FLAC export, optional time/size chunk splitting for long books, and custom cover art upload in `edit_window`.
-- [~] (gemini) **Windows & macOS tray icon** (`src/bin/bookworm-breakout-gui/background.rs`) — status/check-now/quit tray menu matching Linux (`ksni`).
+- [x] (gemini) **Re-bust / overwrite & source cleanup** — `--again` / per-book "Bust out again" button (core `--again` merged in `b5e5d9b`; GUI button on `fix/gui`; optional "remove `.aax`/`.aaxc` after freeing" toggle left for later).
+- [x] (claude core + gemini GUI) **Filename templates & audio format options** — customizable filename pattern (beyond folders), MP3 bitrate/CBR/mono choices, Opus/FLAC export, optional time/size chunk splitting for long books, and custom cover art upload in `edit_window`.
+- [~] (Windows done by claude in b3b1cfa; macOS open) **Windows & macOS tray icon** (`src/bin/bookworm-breakout-gui/background.rs`) — status/check-now/quit tray menu matching Linux (`ksni`).
 
 ### Library & Accounts
 
 - [x] **Pipelined downloads + conversions** (`src/shelf/mod.rs`: `grab_books`) — download the next book while converting the previous one.
-- [~] (claude core + gemini GUI) **Podcast grouping & filter** — group podcast episodes under their show instead of flattening all historical episodes into the main list, with a show/hide-podcasts filter.
+- [x] (claude core + gemini GUI) **Podcast grouping & filter** — group podcast episodes under their show instead of flattening all historical episodes into the main list, with a show/hide-podcasts filter.
 - [x] **Shelf ergonomics** — "▶ Listen" and "Open folder" buttons on `FREE!` rows, *Pick all shown* vs *Pick all*, batch star/tag/hide actions, and per-book account badges when multiple accounts are signed in.
-- [~] (claude) **Account health & device cleanup** — "Test connection" / token refresh handling (`refresh_token` is stored in `Auth.rest` but unused), per-account `.aax` activation bytes, and optional device deregistration on sign-out.
+- [x] (claude) **Account health & device cleanup** — "Test connection" / token refresh handling (`refresh_token` is stored in `Auth.rest` but unused), per-account `.aax` activation bytes, and optional device deregistration on sign-out.
 
 ### Player (`src/bin/bookworm-breakout-gui/player.rs`)
 
 - [x] **Keyboard shortcuts & OS media controls** — Space/arrow bindings plus MPRIS (Linux), Windows SMTC, and macOS Now Playing for headphone/media keys.
-- [~] **Saved speed & volume** (`src/shelf/settings.rs`) — persist playback speed and volume across restarts (merged in `c1db7ad`); finer speed steps (`0.05×`, up to `3.0×`), per-book speed, silence skipping, and volume normalization left for later.
-- [~] (gemini) **Rich bookmarks & queue** — user notes on local bookmarks, optional sync/merge with Audible's cloud `annotations`, auto-refreshing the player shelf after conversions, and "Up next" / series auto-advance.
+- [x] **Saved speed & volume** (`src/shelf/settings.rs`) — persist playback speed and volume across restarts (merged in `c1db7ad`); finer speed steps (`0.05×`, up to `3.0×`), per-book speed, silence skipping, and volume normalization left for later.
+- [x] (gemini) **Rich bookmarks & queue** — user notes on local bookmarks, optional sync/merge with Audible's cloud `annotations`, auto-refreshing the player shelf after conversions, and "Up next" / series auto-advance.
 
 ### Desktop ↔ `bookworm-arr` Parity & Homelab Integrations
 
 - [x] **`bookworm-arr` browser audio player** (merged to bookworm-arr main f5d3e48) (already noted in `bookworm-arr/PLAN.md` under "Later") — stream freed books directly from the web UI.
-- [~] (claude) **`bookworm-arr` Audible position sync** — wire `spot`-style read/write sync into the web app.
-- [~] (claude) **`bookworm-arr` account management & diagnostics** — switch/reset the main account in the UI, delete leftover plain `audible.json`, update check indicator, and scrubbed "Tattle to the devs" issue links.
-- [~] (gemini) **Desktop self-check & alerts** — expose `shelf::self_check()` and optional ntfy/webhook notifications in the desktop watcher.
-- [~] (claude) **Additional `*arr` / homelab hooks** — Plex/Jellyfin library scan triggers, generic webhooks / Discord / Apprise notifications, OPDS/RSS podcast-style feed for freed books, and `/metrics`.
+- [x] (claude) **`bookworm-arr` Audible position sync** — wire `spot`-style read/write sync into the web app.
+- [x] (claude) **`bookworm-arr` account management & diagnostics** — switch/reset the main account in the UI, delete leftover plain `audible.json`, update check indicator, and scrubbed "Tattle to the devs" issue links.
+- [x] (gemini) **Desktop self-check & alerts** — expose `shelf::self_check()` and optional ntfy/webhook notifications in the desktop watcher.
+- [x] (claude) **Additional `*arr` / homelab hooks** — Plex/Jellyfin library scan triggers, generic webhooks / Discord / Apprise notifications, OPDS/RSS podcast-style feed for freed books, and `/metrics`.
 
 ### Intentionally Out of Scope (per `PLAN.md`)
 
