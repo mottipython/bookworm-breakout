@@ -92,7 +92,7 @@ A web app in a Docker image beside Sonarr, Radarr, Audiobookshelf and friends: [
 - [x] `/config`, `/downloads`, `/audiobooks` volumes; *arr-style password and API key; base URL for reverse proxies.
 - [x] `PUID`/`PGID`/`TZ`, healthcheck, amd64 + arm64 image on GHCR, example compose with Audiobookshelf.
 - [x] Security baseline: Trivy image scan, non-root, fuzzed HTTP input.
-- [ ] Trust `X-Forwarded-For` from a configured proxy, so the login lockout is per visitor behind a reverse proxy.
+- [x] Trust `X-Forwarded-For` from a configured proxy (`BOOKWORM_TRUSTED_PROXIES`), so the login lockout is per visitor behind a reverse proxy.
 
 ## Needs the owner
 
