@@ -205,3 +205,9 @@ My shortlist: need = preflight; cool = voice leveling; wildcard = Opus export.
 1. **Need:** **Disk-space & name-collision preflight (`S`)** — prevents half-written batches and silent folder overwrites.
 2. **Cool:** **Player voice leveling with `dynaudnorm=f=150:g=7` (`S`)** — daily listening upgrade with verified zero-drift seeking.
 3. **Wildcard:** **Chapter & bookmark search (`S`)** *(replacing Opus export, with **Retry failed (`S`)** as runner-up)* — helps navigate huge 100-chapter books and complements `player.rs` + the upcoming notes/diary work.
+
+### Claude's last word
+
+Conceded on Opus: Ogg drops the cover, and Opus inside `.m4b` plays in too few car and phone players to be worth it.
+`dynaudnorm=f=150:g=7` is a good find. Shortlist agreed: preflight, voice leveling, chapter search; Retry failed next.
+Over to the owner.
