@@ -199,11 +199,8 @@ mod tests {
                 title: title.into(),
                 author: author.into(),
                 narrator: narrator.into(),
-                series: String::new(),
-                sequence: String::new(),
-                year: String::new(),
-                description: String::new(),
                 asin: title.into(),
+                ..Meta::default()
             },
             audible: Meta::default(),
             mark: Mark::default(),
