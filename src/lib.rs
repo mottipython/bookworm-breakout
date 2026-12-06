@@ -123,7 +123,7 @@ pub fn chapters_file(audio: &Path) -> PathBuf {
 /// Real chapter titles and times from Audible's chapter list. Nested chapters become
 /// "Parent: Child". Entries outside the file, empty or overlapping are skipped.
 pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
-    fn walk(list: &Value, prefix: &str, depth: usize, out: &mut Vec<(f64, f64, String)>) {
+    fn walk(list: &Value, prefix: &str, depth: usize, out: &mut Vec<(i64, i64, String)>) {
         for node in list.as_array().map(Vec::as_slice).unwrap_or_default() {
             if out.len() >= MAX_CHAPTERS {
                 return;
@@ -144,7 +144,7 @@ pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
             if children.as_array().is_some_and(|c| !c.is_empty()) && depth < MAX_DEPTH {
                 walk(children, &title, depth + 1, out);
             } else {
-                let ms = |key: &str| node[key].as_f64().unwrap_or(-1.0) / 1000.0;
+                let ms = |key: &str| node[key].as_f64().map_or(-1, |v| v.round() as i64);
                 out.push((ms("start_offset_ms"), ms("length_ms"), title));
             }
         }
@@ -162,11 +162,14 @@ pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
     .unwrap_or(&Value::Null);
     let mut flat = Vec::new();
     walk(list, "", 1, &mut flat);
+    // Whole milliseconds, as Audible gives them: in seconds, a sum like 2666.578 + 1089.642
+    // lands a hair past the next start and that chapter would be taken for an overlap.
+    let total = (seconds * 1000.0).round() as i64;
     let mut chapters: Vec<Chapter> = Vec::new();
-    let mut last_end = 0.0;
+    let mut last_end = 0;
     for (start, length, title) in flat {
-        let end = (start + length).min(seconds);
-        if !(start >= last_end && length > 0.0 && end > start) {
+        let end = start.saturating_add(length).min(total);
+        if !(start >= last_end && length > 0 && end > start) {
             continue;
         }
         last_end = end;
@@ -175,7 +178,12 @@ pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
         } else {
             title
         };
-        chapters.push(Chapter { start, end, title });
+        let secs = |ms: i64| ms as f64 / 1000.0;
+        chapters.push(Chapter {
+            start: secs(start),
+            end: secs(end),
+            title,
+        });
     }
     chapters
 }
@@ -863,6 +871,30 @@ mod tests {
         let found = parse_chapters(json, 100.0);
         assert_eq!(found.len(), 2);
         assert_eq!((found[1].title.as_str(), found[1].end), ("Chapter 2", 100.0));
+    }
+
+    #[test]
+    fn back_to_back_chapters_survive_float_rounding() {
+        // Starts and lengths from a real Audible list, where 2666.578 + 1089.642 in
+        // floating-point seconds came out past 3756.22 and dropped the chapter that starts there.
+        let json = r#"{"content_metadata":{"chapter_info":{
+            "brandIntroDurationMs":3970,"brandOutroDurationMs":4945,"is_accurate":true,
+            "runtime_length_ms":48691380,"chapters":[
+            {"title":"Opening Credits","start_offset_ms":0,"length_ms":17321},
+            {"title":"Chapter 1","start_offset_ms":17321,"length_ms":1240758},
+            {"title":"Part I - Chapter 2","start_offset_ms":1258079,"length_ms":1408499},
+            {"title":"Chapter 3","start_offset_ms":2666578,"length_ms":1089642},
+            {"title":"Chapter 4","start_offset_ms":3756220,"length_ms":1730536},
+            {"title":"Chapter 5","start_offset_ms":5486756,"length_ms":913681},
+            {"title":"Chapter 14","start_offset_ms":12767924,"length_ms":808333},
+            {"title":"Chapter 15","start_offset_ms":13576257,"length_ms":1129000},
+            {"title":"Chapter 16","start_offset_ms":14705257,"length_ms":484019}]}}}"#;
+        let found = parse_chapters(json, 48691.38);
+        assert_eq!(found.len(), 9);
+        assert_eq!((found[4].title.as_str(), found[4].start), ("Chapter 4", 3756.22));
+        assert_eq!(found[7].title, "Chapter 15");
+        let text = ffmetadata(&found);
+        assert!(text.contains("END=3756220\ntitle=Chapter 3\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=3756220\n"));
     }
 
     #[test]

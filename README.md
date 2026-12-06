@@ -196,6 +196,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 
 | Symptom | Try this |
 | --- | --- |
+| A chapter is missing, and the one before runs long | Books freed by 1.0.0 could lose a chapter that starts exactly where the last one ends. With 1.0.1 or later, delete that book's file under *Set free to* and press **Bust 'em all out!** again; the download in *Locked up* is reused. |
 | "you're missing ffmpeg" | Only happens with `cargo install`. Run the command the app shows, then reopen it. |
 | Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
