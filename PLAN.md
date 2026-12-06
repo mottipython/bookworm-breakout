@@ -99,6 +99,10 @@ A web app in a Docker image beside Sonarr, Radarr, Audiobookshelf and friends: [
 - [x] Chapters no longer dropped: `parse_chapters` compared f64 seconds, so 2666.578 + 1089.642 came out past 3756.22 and the next chapter was skipped as an overlap. Now whole milliseconds; regression test `back_to_back_chapters_survive_float_rounding`. Of the owner's 18 freed books only Dungeon Crawler Carl was hit (Chapter 4 and Chapter 15); re-free it with 1.0.1.
 - [ ] bookworm-arr: bump `CORE_REF` to `v1.0.1` (owner).
 
+## 9. Review & next steps (2026-12-06)
+
+Full code-review bug list and missing-feature backlog live in [REVIEW.md](REVIEW.md) (covering both `bookworm-breakout` and `bookworm-arr`), ready to triage and split into upcoming work.
+
 ## Needs the owner
 
 - A dedicated Audible account with one free title, signed in once, for the canary secret:
