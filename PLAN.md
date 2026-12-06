@@ -135,3 +135,11 @@ Worked by two agents in parallel: Claude on branch `fix/core` (Track A: core, Au
 - [x] macOS menu bar icon for the watcher; Windows tray hand-tested.
 - [x] Gemini's 1.1 review fixes: notification icon, macOS launch and autorelease pools.
 - [x] `BOOKWORM_SHOTS` screenshot mode and fresh site screenshots.
+
+## 12. 1.2 (in progress)
+
+Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's other ideas come later.
+
+- [x] Second copy (Claude): `copy_to` setting, "Also copy to" on the Bust out tab, `--copy-to` on the CLI, hard link or copy with a hidden temp name; bookworm-arr branch `feat/second-copy` confines it to `/copies` (merge after the core release that has `copy_to`).
+- [x] Clean up locked downloads (Gemini, merged ec019ba): trash the locked copy after a verified convert, per-book action, storage line with cleanup. Counts a download as freed only when its book is in the output folder.
+- [x] 1.2.0 cut 2026-12-06: box art and sticker say 1.2, fresh screenshots, README and site notes.

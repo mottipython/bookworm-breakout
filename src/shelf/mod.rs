@@ -765,13 +765,10 @@ impl SourceStorage {
 }
 
 /// Scans `source` for locked `.aax`/`.aaxc` downloads (+ sidecars) and stale `.part` files,
-/// splitting out locked downloads whose ASIN already appears freed in `output`, the `freed`
-/// ledger, or `extra_freed`.
-pub fn source_storage(source: &Path, output: &Path, extra_freed: &HashSet<String>) -> SourceStorage {
-    let mut freed = ledger("freed");
-    freed.extend(freed_asins(output, 4));
-    freed.extend(extra_freed.iter().cloned());
-    source_storage_from(source, &freed)
+/// splitting out locked downloads whose book is in `output` right now. The "freed" ledger is
+/// not enough: a book deleted from `output` since would lose its only copy.
+pub fn source_storage(source: &Path, output: &Path) -> SourceStorage {
+    source_storage_from(source, &freed_asins(output, 4))
 }
 
 fn source_storage_from(source: &Path, freed_asins: &HashSet<String>) -> SourceStorage {

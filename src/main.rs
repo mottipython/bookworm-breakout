@@ -26,6 +26,7 @@ The shelf commands use the folders and format saved by the window.
   --name PATTERN     file name, default {title}; same tokens as --folders
   --kbps N           MP3 at a steady N kbps (32-320) instead of variable bitrate
   --mono             MP3 in one channel, about half the size
+  --copy-to FOLDER   also put each freed book in FOLDER, same layout (hard-linked on the same drive)
   --again            convert books that are already free again, replacing the old copy once the new one is done
 Reads .aax, and .aaxc with its .voucher file beside it.
 Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else the Audible sign-in.";
@@ -187,6 +188,10 @@ fn main_inner() -> Result<bool> {
             Some("--kbps") => {
                 let kbps = args.next().and_then(|k| k.into_string().ok()?.parse().ok());
                 options.mp3_kbps = kbps.filter(|k| (32..=320).contains(k)).ok_or(USAGE)?;
+            }
+            Some("--copy-to") => {
+                let folder = args.next().and_then(|p| p.into_string().ok());
+                options.copy_to = folder.ok_or(USAGE)?;
             }
             Some("--folders") => {
                 let pattern = args.next().and_then(|p| p.into_string().ok());

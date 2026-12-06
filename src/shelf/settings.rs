@@ -34,6 +34,8 @@ pub struct Settings {
     pub volume: f32,
     /// Optional ntfy topic URL for background watcher alerts.
     pub ntfy: String,
+    /// A second folder that gets every freed book too; empty for none.
+    pub copy_to: String,
     /// Move locked downloads to the OS trash once conversion verifies OK.
     pub trash_locked: bool,
 }
@@ -62,6 +64,7 @@ impl Default for Settings {
             speed: 1.0,
             volume: 1.0,
             ntfy: String::new(),
+            copy_to: String::new(),
             trash_locked: false,
         }
     }
@@ -77,6 +80,7 @@ impl Settings {
             name: self.name.clone(),
             mp3_kbps: self.mp3_kbps,
             mono: self.mono,
+            copy_to: self.copy_to.clone(),
             trash_locked: self.trash_locked,
         }
     }
@@ -90,8 +94,10 @@ impl Settings {
             name,
             mp3_kbps,
             mono,
+            copy_to,
             trash_locked,
         } = options.clone();
+        self.copy_to = copy_to;
         self.trash_locked = trash_locked;
         (self.mp3, self.split, self.template, self.name, self.mp3_kbps, self.mono) =
             (mp3, split, template, name, mp3_kbps, mono);

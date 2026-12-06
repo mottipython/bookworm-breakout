@@ -198,9 +198,8 @@ impl App {
     /// skipped if another process holds `WorkerLock`.
     pub fn clean_storage(&mut self, ctx: &egui::Context) {
         let (source, output) = (self.source.clone(), self.output.clone());
-        let freed: HashSet<String> = self.books.iter().filter(|b| b.freed).map(|b| b.asin.clone()).collect();
         self.locked_job(ctx, move |send| {
-            let fresh = source_storage(Path::new(&source), Path::new(&output), &freed);
+            let fresh = source_storage(Path::new(&source), Path::new(&output));
             if fresh.cleanable_files() == 0 {
                 send.log("Nothing cleanable left in the locked folder.");
                 return;
