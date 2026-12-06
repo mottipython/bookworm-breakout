@@ -1,5 +1,5 @@
 //! A small player for freed books that remembers where you stopped.
-use crate::theme::*;
+use crate::{media, theme::*};
 use bookworm_breakout::{clean, platform, probe, read_asin};
 use eframe::egui;
 use std::{
@@ -197,6 +197,8 @@ pub struct Player {
     loading: Option<mpsc::Receiver<Result<LoadedTrack, String>>>,
     /// Scroll the chapter list to the playing chapter on the next frame.
     find_current: bool,
+    /// OS media controls (MPRIS / SMTC / Now Playing), when attached to the window.
+    media: Option<media::Media>,
 }
 
 fn bookmarks_file() -> PathBuf {
@@ -299,16 +301,19 @@ fn hours(seconds: f64) -> String {
     format!("{}h {:02}m", m / 60, m % 60)
 }
 
+fn book_cover_file(file: &Path) -> Option<PathBuf> {
+    let dir = file.parent()?;
+    let book = if name_of(Some(dir)).starts_with("chapters-") {
+        dir.parent()?
+    } else {
+        dir
+    };
+    Some(book.join("cover.jpg"))
+}
+
 /// The cover beside the book, or the one inside the file.
 fn cover_image(file: &Path) -> Option<egui::ColorImage> {
-    let beside = file.parent().and_then(|d| {
-        let book = if name_of(Some(d)).starts_with("chapters-") {
-            d.parent()?
-        } else {
-            d
-        };
-        fs::read(book.join("cover.jpg")).ok()
-    });
+    let beside = book_cover_file(file).and_then(|cover| fs::read(cover).ok());
     let bytes = beside.or_else(|| {
         let out = platform::command(platform::tool("ffmpeg"))
             .args(["-nostdin", "-v", "error", "-i"])
@@ -396,6 +401,68 @@ impl Player {
             pushed: -1.0,
             pushed_at: Instant::now(),
             loading: None,
+            media: None,
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    pub fn set_audio(&mut self, speed: f32, volume: f32) {
+        self.speed = clamp_speed(speed);
+        self.volume = clamp_volume(volume);
+        if let Some((_, p)) = &self.device {
+            p.set_volume(self.volume);
+        }
+        if let Some(m) = &mut self.media {
+            m.mark_dirty();
+        }
+    }
+
+    pub fn init_media(&mut self, cc: &eframe::CreationContext<'_>) {
+        self.media = media::Media::new(cc);
+    }
+
+    fn ensure_scanned(&mut self, root: &Path) {
+        if self.scanned_from.as_deref() == Some(root) {
+            return;
+        }
+        self.entries.clear();
+        self.track = None;
+        self.loading = None;
+        if let Some((sink, player)) = &mut self.device {
+            *player = rodio::Player::connect_new(sink.mixer());
+        }
+        scan(root, 5, &mut self.entries);
+        self.scanned_from = Some(root.to_path_buf());
+        self.adopt_keys();
+        if let Some(m) = &mut self.media {
+            m.mark_dirty();
+        }
+    }
+
+    /// Opens a freed library book by ASIN (or title fallback) and resumes where it left off.
+    pub fn open_book(&mut self, ctx: &egui::Context, output: &str, asin: &str, title: &str, log: &mut Vec<String>) {
+        let root = Path::new(output);
+        self.ensure_scanned(root);
+        let found = find_entry(&self.entries, asin, title).or_else(|| {
+            // Re-scan if missing in case the book was just freed since our last scan.
+            self.scanned_from = None;
+            self.ensure_scanned(root);
+            find_entry(&self.entries, asin, title)
+        });
+        let Some(i) = found else {
+            log.push(format!("Couldn't find \"{title}\" in {output}. Try Rescan."));
+            return;
+        };
+        let file = entry_saved_spot(&self.positions, &self.entries[i]).map_or(0, |(f, _)| f);
+        if let Err(e) = self.open(ctx, i, file, None) {
+            log.push(e);
         }
     }
 
@@ -630,6 +697,9 @@ impl Player {
                 self.push(true);
             }
         }
+        if let Some(m) = &mut self.media {
+            m.mark_dirty();
+        }
         self.save();
     }
 
@@ -693,15 +763,24 @@ impl Player {
     }
 
     /// Jumps by `delta` seconds through the whole book.
-    fn nudge(&mut self, ctx: &egui::Context, delta: f64, log: &mut Vec<String>) {
+    fn go_book(&mut self, ctx: &egui::Context, target: f64, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
-        let target = (t.before(t.file) + self.position() + delta).clamp(0.0, t.total());
+        let target = target.clamp(0.0, t.total());
         let (mut file, mut rest) = (0, target);
         while file + 1 < t.lengths.len() && rest >= t.lengths[file] {
             rest -= t.lengths[file];
             file += 1;
         }
         self.go(ctx, file, rest, log);
+        if let Some(m) = &mut self.media {
+            m.mark_dirty();
+        }
+    }
+
+    fn nudge(&mut self, ctx: &egui::Context, delta: f64, log: &mut Vec<String>) {
+        let Some(t) = &self.track else { return };
+        let target = t.before(t.file) + self.position() + delta;
+        self.go_book(ctx, target, log);
     }
 
     fn jump_chapter(&mut self, ctx: &egui::Context, index: usize, log: &mut Vec<String>) {
@@ -761,24 +840,17 @@ impl Player {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, output: &str, log: &mut Vec<String>) {
-        let root = PathBuf::from(output);
-        if self.scanned_from.as_ref() != Some(&root) {
-            self.entries.clear();
-            self.track = None;
-            self.loading = None;
-            if let Some((sink, player)) = &mut self.device {
-                *player = rodio::Player::connect_new(sink.mixer());
-            }
-            scan(&root, 5, &mut self.entries);
-            self.scanned_from = Some(root);
-            self.adopt_keys();
-        }
-        let ctx = ui.ctx().clone();
+    /// Background work, OS media keys, sleep timer and Audible sync. Runs every frame on any tab.
+    pub fn tick(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
         if let Some(Ok(result)) = self.loading.as_ref().map(mpsc::Receiver::try_recv) {
             self.loading = None;
             match result {
-                Ok(loaded) => self.finish_open(&ctx, loaded, log),
+                Ok(loaded) => {
+                    self.finish_open(ctx, loaded, log);
+                    if let Some(m) = &mut self.media {
+                        m.mark_dirty();
+                    }
+                }
                 Err(e) => log.push(e),
             }
         }
@@ -789,11 +861,15 @@ impl Player {
             if let Some(t) = &mut self.track {
                 t.offset = spot;
             }
+            if let Some(m) = &mut self.media {
+                m.mark_dirty();
+            }
             self.save();
             log.push("The sound output hiccuped. Hit play to carry on.".into());
         }
-        self.advance(&ctx, log);
+        self.advance(ctx, log);
         self.check_sleep(log);
+        self.handle_media(ctx, log);
         if let Some(Ok(answer)) = self.remote.as_ref().map(mpsc::Receiver::try_recv) {
             self.remote = None;
             let here = self.book_spot().map_or(0.0, |(_, s)| s);
@@ -806,6 +882,139 @@ impl Player {
                 self.push(false);
             }
         }
+        self.sync_media();
+    }
+
+    fn handle_media(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        let events = self.media.as_ref().map_or_else(Vec::new, media::Media::poll);
+        for event in events {
+            match event {
+                souvlaki::MediaControlEvent::Raise => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                souvlaki::MediaControlEvent::SetVolume(vol) => {
+                    self.volume = clamp_volume(vol as f32);
+                    if let Some((_, p)) = &self.device {
+                        p.set_volume(self.volume);
+                    }
+                }
+                _ if self.track.is_none() => {}
+                souvlaki::MediaControlEvent::Play => {
+                    if !self.playing() {
+                        self.toggle(log);
+                    }
+                }
+                souvlaki::MediaControlEvent::Pause | souvlaki::MediaControlEvent::Stop => {
+                    if self.playing() {
+                        self.toggle(log);
+                    }
+                }
+                souvlaki::MediaControlEvent::Toggle => self.toggle(log),
+                souvlaki::MediaControlEvent::Seek(dir) => {
+                    let delta = match dir {
+                        souvlaki::SeekDirection::Forward => 30.0,
+                        souvlaki::SeekDirection::Backward => -30.0,
+                    };
+                    self.nudge(ctx, delta, log);
+                }
+                souvlaki::MediaControlEvent::SeekBy(dir, dur) => {
+                    let secs = dur.as_secs_f64();
+                    let delta = match dir {
+                        souvlaki::SeekDirection::Forward => secs,
+                        souvlaki::SeekDirection::Backward => -secs,
+                    };
+                    self.nudge(ctx, delta, log);
+                }
+                souvlaki::MediaControlEvent::SetPosition(souvlaki::MediaPosition(pos)) => {
+                    self.go_book(ctx, pos.as_secs_f64(), log);
+                }
+                souvlaki::MediaControlEvent::Next => {
+                    let next = self.track.as_ref().and_then(|t| {
+                        t.chapter_at(t.file, self.position())
+                            .filter(|i| i + 1 < t.chapters.len())
+                            .map(|i| i + 1)
+                    });
+                    match next {
+                        Some(i) => self.jump_chapter(ctx, i, log),
+                        None => self.nudge(ctx, 30.0, log),
+                    }
+                }
+                souvlaki::MediaControlEvent::Previous => {
+                    let prev = self.track.as_ref().and_then(|t| {
+                        (!t.chapters.is_empty())
+                            .then(|| t.chapter_at(t.file, self.position()).map_or(0, |i| i.saturating_sub(1)))
+                    });
+                    match prev {
+                        Some(i) => self.jump_chapter(ctx, i, log),
+                        None => self.nudge(ctx, -30.0, log),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn sync_media(&mut self) {
+        if self.media.is_none() {
+            return;
+        }
+        let pos = self.position();
+        let playing = self.playing();
+        let volume = self.volume;
+        let current_file = self.current_file().and_then(book_cover_file);
+        let cover_url = current_file.as_deref().and_then(media::cover_uri);
+        let info = self.track.as_ref().and_then(|t| {
+            let entry = self.entries.get(t.entry)?;
+            let chapter = t
+                .chapter_at(t.file, pos)
+                .and_then(|i| t.chapters.get(i))
+                .map(|c| c.title.as_str())
+                .unwrap_or("");
+            Some((
+                entry.name.as_str(),
+                entry.author.as_str(),
+                chapter,
+                t.total(),
+                t.before(t.file) + pos,
+            ))
+        });
+        if let Some(m) = &mut self.media {
+            let snap = info.map(|(title, artist, album, duration, position)| media::Snapshot {
+                title,
+                artist,
+                album,
+                cover_url: cover_url.as_deref(),
+                duration,
+                position,
+                playing,
+                volume,
+            });
+            m.sync(snap);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        if ctx.egui_wants_keyboard_input() || self.track.is_none() {
+            return;
+        }
+        let (space, left, right) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Space),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+            )
+        });
+        match key_shortcut(false, true, space, left, right) {
+            Some(Shortcut::Toggle) => self.toggle(log),
+            Some(Shortcut::Skip(delta)) => self.nudge(ctx, f64::from(delta), log),
+            None => {}
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, output: &str, log: &mut Vec<String>) {
+        let root = PathBuf::from(output);
+        self.ensure_scanned(&root);
+        self.handle_shortcuts(ui.ctx(), log);
         if self.loading.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1185,8 +1394,7 @@ impl Player {
         if let Some(i) = clicked {
             // For chapter files, carry on in the last one you were in.
             let entry = &self.entries[i];
-            let started = |f: usize| self.positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0);
-            let file = (0..entry.files.len()).rposition(started).unwrap_or(0);
+            let file = entry_saved_spot(&self.positions, entry).map_or(0, |(f, _)| f);
             let ctx = ui.ctx().clone();
             if let Err(e) = self.open(&ctx, i, file, None) {
                 log.push(e);
@@ -1286,6 +1494,51 @@ fn chapter_sleep_due(sleep: Sleep, file: usize, pos: f64, now: Instant) -> bool 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    Toggle,
+    Skip(i32),
+}
+
+fn key_shortcut(wants_text: bool, has_track: bool, space: bool, left: bool, right: bool) -> Option<Shortcut> {
+    if wants_text || !has_track {
+        return None;
+    }
+    if space {
+        Some(Shortcut::Toggle)
+    } else if left {
+        Some(Shortcut::Skip(-30))
+    } else if right {
+        Some(Shortcut::Skip(30))
+    } else {
+        None
+    }
+}
+
+fn clamp_speed(speed: f32) -> f32 {
+    if speed.is_finite() { speed.clamp(0.5, 3.0) } else { 1.0 }
+}
+
+fn clamp_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.clamp(0.0, 1.5)
+    } else {
+        1.0
+    }
+}
+
+fn find_entry(entries: &[Entry], asin: &str, title: &str) -> Option<usize> {
+    if !asin.is_empty()
+        && let Some(i) = entries.iter().position(|e| e.asin.as_deref() == Some(asin))
+    {
+        return Some(i);
+    }
+    let clean_title = clean(title).to_lowercase();
+    entries
+        .iter()
+        .position(|e| e.name.eq_ignore_ascii_case(title) || clean(&e.name).to_lowercase() == clean_title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1366,5 +1619,44 @@ mod tests {
         assert_eq!(book.asin.as_deref(), Some("B000000002"));
         assert_eq!(book.author, "Real Author");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shortcuts_respect_typing_focus_and_loaded_track() {
+        assert_eq!(key_shortcut(true, true, true, false, false), None);
+        assert_eq!(key_shortcut(false, false, true, false, false), None);
+        assert_eq!(key_shortcut(false, true, true, false, false), Some(Shortcut::Toggle));
+        assert_eq!(key_shortcut(false, true, false, true, false), Some(Shortcut::Skip(-30)));
+        assert_eq!(key_shortcut(false, true, false, false, true), Some(Shortcut::Skip(30)));
+    }
+
+    #[test]
+    fn audio_clamp_guards_nan_and_bounds() {
+        assert_eq!(clamp_speed(f32::NAN), 1.0);
+        assert_eq!(clamp_speed(0.1), 0.5);
+        assert_eq!(clamp_speed(1.75), 1.75);
+        assert_eq!(clamp_volume(f32::INFINITY), 1.0);
+        assert_eq!(clamp_volume(-0.5), 0.0);
+        assert_eq!(clamp_volume(2.0), 1.5);
+    }
+
+    #[test]
+    fn find_entry_matches_asin_then_cleaned_title() {
+        let entries = vec![
+            Entry {
+                name: "Wrong".into(),
+                author: "A".into(),
+                files: vec![],
+                asin: Some("B001".into()),
+            },
+            Entry {
+                name: "What You Want?".into(),
+                author: "B".into(),
+                files: vec![],
+                asin: None,
+            },
+        ];
+        assert_eq!(find_entry(&entries, "B001", "Other"), Some(0));
+        assert_eq!(find_entry(&entries, "B999", "What You Want:"), Some(1));
     }
 }
