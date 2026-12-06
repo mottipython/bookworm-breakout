@@ -184,8 +184,20 @@ bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <outp
 
 bookworm-breakout ~/Downloads ~/Audiobooks
 bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
+bookworm-breakout --again dracula.aax ~/Audiobooks   # free it again, replacing the old copy once the new one is done
 bookworm-breakout --folders '{author}/{series}/{sequence} - {title}' ~/Downloads ~/Audiobooks
 bookworm-breakout --glue book1.m4b book2.m4b book3.m4b 'Whole Trilogy.m4b'
+```
+
+The whole shelf works from the terminal too, which is handy for cron and scripts. These commands use the folders and format saved by the window.
+
+```bash
+bookworm-breakout --sign-in uk            # prints an address; paste back where Amazon lands you
+bookworm-breakout --list scalzi           # ASIN, state (FREE!, grabbed, locked, wished), title
+bookworm-breakout --grab B00WNBF0RM       # download and free those books
+bookworm-breakout --sync                  # everything new, like the watcher
+bookworm-breakout --export shelf.html     # or shelf.csv, or shelf-bookmarks.csv
+bookworm-breakout --check                 # sign-in, library, activation bytes, licence
 ```
 
 An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from the app's Audible sign-in.

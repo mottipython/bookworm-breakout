@@ -569,10 +569,37 @@ impl Client {
 
     /// Opens a signed download stream for an address Audible gave us.
     pub fn open(&self, url: &str) -> Result<(Box<dyn Read + Send>, Option<u64>)> {
+        self.open_from(url, 0).map(|(stream, length, _)| (stream, length))
+    }
+
+    /// Downloads `url` into `path`, continuing a `.part` left by a run that broke off
+    /// when the server takes a Range request.
+    fn fetch_to(&self, url: &str, path: &Path, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+        let have = fs::metadata(path.with_extension("part")).map_or(0, |m| m.len());
+        let (stream, total, start) = self.open_from(url, have)?;
+        save_stream(stream, total, start, path, progress)
+    }
+
+    /// Like [`Client::open`], from byte `from` on. Returns the stream, the whole file's length
+    /// if known, and where the stream starts: `from`, or 0 when the server sends it all again.
+    fn open_from(&self, url: &str, from: u64) -> Result<(Box<dyn Read + Send>, Option<u64>, u64)> {
         let (base, path) = split_url(url)?;
+        let range = format!("bytes={from}-");
+        let extra: &[(&str, &str)] = if from > 0 { &[("Range", &range)] } else { &[] };
         let reply = self
-            .send("GET", &base, &path, None, &[])
+            .send("GET", &base, &path, None, extra)
             .map_err(|e| coded(report::DOWNLOAD, e))?;
+        let status = reply.status().as_u16();
+        let resumed = status == 206
+            && reply
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with(&format!("bytes {from}-")));
+        // A `.part` the server won't continue (too long, or a range it didn't honour) starts over.
+        if from > 0 && (status == 416 || (status == 206 && !resumed)) {
+            return self.open_from(url, 0);
+        }
         if !reply.status().is_success() {
             return Err(coded(
                 report::DOWNLOAD,
@@ -592,8 +619,13 @@ impl Client {
             .headers()
             .get("content-length")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok());
-        Ok((Box::new(reply.into_body().into_reader()), length))
+            .and_then(|v| v.parse::<u64>().ok());
+        let start = if resumed { from } else { 0 };
+        Ok((
+            Box::new(reply.into_body().into_reader()),
+            length.map(|l| l + start),
+            start,
+        ))
     }
 
     /// The download address of an `.aax` file, for books Audible still offers that way.
@@ -629,10 +661,12 @@ impl Client {
         }
         if item["has_pdf"].as_bool().unwrap_or(false) {
             let pdf = dir.join(format!("{asin}_{}.pdf", file_title(title)));
+            // The PDF is a bonus: only a cancel stops the book over it.
             if !pdf.exists()
-                && let Ok((stream, length)) = self.open(&self.pdf_url(asin))
+                && let Err(e) = self.fetch_to(&self.pdf_url(asin), &pdf, &|_| progress(1.0))
+                && e == crate::CANCELLED
             {
-                save_stream(stream, length, &pdf, &|_| progress(1.0))?;
+                return Err(e);
             }
         }
         Ok(files)
@@ -737,8 +771,7 @@ impl Client {
                     file_title(title),
                     file_title(&license.codec)
                 ));
-                let (stream, length) = self.open(&license.url)?;
-                save_stream(stream, length, &path, progress)?;
+                self.fetch_to(&license.url, &path, progress)?;
                 let voucher = json!({"content_license": {"asin": asin, "license_response": {"key": license.key, "iv": license.iv}}});
                 write_private(&path.with_extension("voucher"), voucher.to_string().as_bytes())?;
                 Ok(path)
@@ -746,8 +779,7 @@ impl Client {
             // Older books may only come as `.aax`, unlocked with the activation bytes.
             Err(e) if !codec.is_empty() && !e.contains("won't hand") => {
                 let path = dir.join(format!("{asin}_{}-{}.aax", file_title(title), file_title(codec)));
-                let (stream, length) = self.open(&self.aax_url(asin, codec))?;
-                save_stream(stream, length, &path, progress)?;
+                self.fetch_to(&self.aax_url(asin, codec), &path, progress)?;
                 Ok(path)
             }
             Err(e) => Err(e),
@@ -786,14 +818,21 @@ fn file_title(title: &str) -> String {
 fn save_stream(
     mut from: Box<dyn Read + Send>,
     length: Option<u64>,
+    start: u64,
     path: &Path,
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<()> {
     let part = path.with_extension("part");
     let result = (|| {
-        let mut file = fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(start > 0)
+            .truncate(start == 0)
+            .open(&part)
+            .map_err(|e| format!("{}: {e}", part.display()))?;
         let mut buf = vec![0; 1 << 16];
-        let (mut done, mut last) = (0u64, std::time::Instant::now());
+        let (mut done, mut last) = (start, std::time::Instant::now());
         loop {
             let n = from.read(&mut buf).map_err(|e| format!("download broke off: {e}"))?;
             if n == 0 {
@@ -810,16 +849,18 @@ fn save_stream(
             }
         }
         if length.is_some_and(|l| l != done) {
-            return Err("download ended early".into());
+            return Err("download ended early; it picks up from here next time".into());
         }
         file.sync_all().map_err(|e| e.to_string())
     })();
     match result {
         Ok(()) => fs::rename(&part, path).map_err(|e| e.to_string()),
-        Err(e) => {
+        // Kept after a broken-off download so the next run continues it; dropped when cancelled.
+        Err(e) if e == crate::CANCELLED => {
             let _ = fs::remove_file(&part);
-            Err(coded(report::DOWNLOAD, e))
+            Err(e)
         }
+        Err(e) => Err(coded(report::DOWNLOAD, e)),
     }
 }
 
@@ -1358,6 +1399,24 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_off_downloads_resume() {
+        let dir = std::env::temp_dir().join(format!("bookworm-resume-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("book.aaxc");
+        let part = book.with_extension("part");
+        let stream = |b: &'static [u8]| Box::new(std::io::Cursor::new(b)) as Box<dyn Read + Send>;
+        assert!(save_stream(stream(b"abc"), Some(6), 0, &book, &|_| true).is_err());
+        assert_eq!(fs::read(&part).unwrap(), b"abc");
+        save_stream(stream(b"def"), Some(6), 3, &book, &|_| true).unwrap();
+        assert_eq!(fs::read(&book).unwrap(), b"abcdef");
+        assert!(!part.exists());
+        fs::write(&part, "stale").unwrap();
+        save_stream(stream(b"fresh"), Some(5), 0, &book, &|_| true).unwrap();
+        assert_eq!(fs::read(&book).unwrap(), b"fresh");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn aaxc_without_a_voucher_is_fetched_again() {
