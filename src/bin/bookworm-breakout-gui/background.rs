@@ -1,6 +1,6 @@
 //! Watching for new books from the tray, with or without the window open.
 use crate::{Msg, Send, library, settings};
-use bookworm_breakout::{Options, platform};
+use bookworm_breakout::platform;
 use eframe::egui;
 use std::{
     fs,
@@ -139,11 +139,7 @@ fn round(send: &Send, s: &settings::Settings) -> String {
         .filter(|b| b.picked)
         .map(|b| (b.asin.clone(), b.meta.title.clone()))
         .collect();
-    let options = Options {
-        mp3: s.mp3,
-        split: s.split,
-        template: s.template.clone(),
-    };
+    let options = s.options();
     let metas = library::metas(&books);
     let convert = (Path::new(&s.output), &options, &metas, &s.shelf());
     let tally = library::grab_books(send, &picked, Path::new(&s.source), s.small_downloads, Some(convert));
