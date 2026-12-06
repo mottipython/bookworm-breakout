@@ -141,4 +141,4 @@ Worked by two agents in parallel: Claude on branch `fix/core` (Track A: core, Au
 Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's other ideas come later.
 
 - [x] Second copy (Claude): `copy_to` setting, "Also copy to" on the Bust out tab, `--copy-to` on the CLI, hard link or copy with a hidden temp name; bookworm-arr branch `feat/second-copy` confines it to `/copies` (merge after the core release that has `copy_to`).
-- [ ] Clean up locked downloads (Gemini): trash the locked copy after a verified convert, per-book action, storage line with cleanup.
+- [x] Clean up locked downloads (Gemini, merged ec019ba): trash the locked copy after a verified convert, per-book action, storage line with cleanup. Counts a download as freed only when its book is in the output folder.
