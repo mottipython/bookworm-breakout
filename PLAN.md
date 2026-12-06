@@ -147,5 +147,5 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 ## 13. 1.3 (in progress)
 
 - [x] Chapter names (Claude): "Chapter names..." in a book's pencil window lists its chapters from the freed copy or the download. Names are kept in marks with the book's other fixes, used whenever it breaks out, and written straight into a freed single M4B or MP3 by a lossless remux (audio and cover only, so the old chapter track isn't doubled). Split books get them on their next bust out.
-- [ ] Locked-download cleanup and the trash option in bookworm-arr (Claude).
-- [ ] Gemini's batch: sleep fade and rewind, native notifications on Windows and macOS, tray parity with Snooze, "Next check at".
+- [x] Locked-download cleanup in bookworm-arr (Claude, branch `feat/cleanup`): storage line and two-click delete on the shelf, "delete after freeing" in Gear up. Deletes for good (owner's choice 2026-12-06: a container has no trash). Core adds `Options::delete_locked`. Merge after the core release.
+- [x] Gemini's batch, merged: sleep fade and rewind on resume, native notifications on Windows and macOS (hand-test the macOS one), tray status line, Open and Snooze 24 h on all three, and a "Next check in ..." line (Claude made it a countdown, no time zone code).
