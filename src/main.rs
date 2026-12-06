@@ -19,6 +19,8 @@ const USAGE: &str =
        bookworm-breakout --sync                    download and free everything new, as the watcher does
        bookworm-breakout --export FILE.csv|FILE.html|FILE-bookmarks.csv
        bookworm-breakout --check                   test the sign-in, Audible, ffmpeg and folders
+       bookworm-breakout --backup FILE             save settings, marks and player spots in one file
+       bookworm-breakout --restore FILE            put a backup's files back (the Audible sign-in isn't in it)
 The shelf commands use the folders and format saved by the window.
   --mp3              re-encode to MP3 (default: M4B, no re-encoding)
   --split            one file per chapter
@@ -139,6 +141,17 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
             };
             fs::write(file, text).map_err(|e| format!("{file}: {e}"))?;
             println!("Exported to {file}");
+        }
+        "--backup" => {
+            let [file] = rest else { return Err(USAGE.into()) };
+            let count = shelf::backup::save(Path::new(file))?;
+            println!("Saved {count} files to {file}. It can hold your Audiobookshelf token: keep it safe.");
+        }
+        "--restore" => {
+            let [file] = rest else { return Err(USAGE.into()) };
+            for line in shelf::backup::restore(Path::new(file))? {
+                println!("{line}");
+            }
         }
         "--check" => {
             let mut ok = true;

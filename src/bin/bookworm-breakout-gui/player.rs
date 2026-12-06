@@ -206,6 +206,9 @@ pub struct Player {
     scrub: Option<f64>,
     positions: HashMap<String, f64>,
     saved_at: Instant,
+    /// Seconds heard since the last save, for the listening diary.
+    heard: f64,
+    last_tick: Instant,
     sleep: Sleep,
     /// Why playback was last paused, so resuming can step back 5–15 s.
     paused: Option<PauseReason>,
@@ -463,6 +466,8 @@ impl Player {
             scrub: None,
             positions,
             saved_at: Instant::now(),
+            heard: 0.0,
+            last_tick: Instant::now(),
             sleep: Sleep::Off,
             paused: None,
             bookmarks: load_bookmarks(),
@@ -676,6 +681,12 @@ impl Player {
             let spot = self.position();
             self.positions.insert(key, spot);
         }
+        if let Some(asin) = self.track.as_ref().and_then(|t| t.asin.as_deref())
+            && self.heard >= 1.0
+        {
+            bookworm_breakout::shelf::diary::add(asin, self.heard);
+        }
+        self.heard = 0.0;
         self.write_positions();
     }
 
@@ -1067,6 +1078,12 @@ impl Player {
 
     /// Background work, OS media keys, sleep timer and Audible sync. Runs every frame on any tab.
     pub fn tick(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        // Wall-clock time spent listening; a gap of more than a second is a stall, not listening.
+        let now = Instant::now();
+        if self.playing() {
+            self.heard += now.duration_since(self.last_tick).as_secs_f64().min(1.0);
+        }
+        self.last_tick = now;
         if let Some(Ok(result)) = self.loading.as_ref().map(mpsc::Receiver::try_recv) {
             self.loading = None;
             match result {

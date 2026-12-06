@@ -2,6 +2,7 @@
 //! already grabbed or freed, downloading and converting, plus settings, marks and exports.
 pub mod abs;
 pub mod backup;
+pub mod diary;
 pub mod export;
 pub mod marks;
 pub mod settings;

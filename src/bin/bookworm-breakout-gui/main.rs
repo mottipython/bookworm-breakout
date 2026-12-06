@@ -4,7 +4,7 @@
 mod background;
 mod chapters;
 mod shots;
-pub(crate) use bookworm_breakout::shelf::{abs, export, marks, settings};
+pub(crate) use bookworm_breakout::shelf::{abs, backup, export, marks, settings};
 mod library;
 mod media;
 mod player;
@@ -527,7 +527,59 @@ impl App {
         });
         card(ui, PINK, |ui| self.audiobookshelf(ui));
         card(ui, TEAL, |ui| self.watcher(ui));
+        card(ui, ORANGE, |ui| self.moving_house(ui));
         self.update_check(ui);
+    }
+
+    /// Backup and restore of settings, marks and the player's spots, for a new computer.
+    fn moving_house(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Moving house");
+        ui.colored_label(
+            MUTED,
+            "One file with your settings, stars, tags, fixes, chapter names and listening spots. \
+             It can hold your Audiobookshelf token, so keep it safe. The Audible sign-in stays here: sign in again after restoring.",
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Save a backup...").clicked()
+                && let Some(file) = rfd::FileDialog::new()
+                    .set_file_name("bookworm-breakout-backup.json")
+                    .save_file()
+            {
+                self.save_settings();
+                self.log.push(match backup::save(&file) {
+                    Ok(n) => format!("Saved {n} files to {}.", file.display()),
+                    Err(e) => format!("Couldn't save the backup: {e}"),
+                });
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Restore a backup..."))
+                .clicked()
+                && let Some(file) = rfd::FileDialog::new().add_filter("Backup", &["json"]).pick_file()
+            {
+                match backup::restore(&file) {
+                    Ok(lines) => {
+                        self.log.extend(lines);
+                        self.reload_settings();
+                    }
+                    Err(e) => self.log.push(format!("Couldn't restore: {e}")),
+                }
+            }
+        });
+    }
+
+    /// Takes up settings and marks written by someone else, such as a restore.
+    fn reload_settings(&mut self) {
+        self.saved = settings::load();
+        self.options = self.saved.options();
+        (self.source, self.output, self.autosync) = (
+            self.saved.source.clone(),
+            self.saved.output.clone(),
+            self.saved.autosync,
+        );
+        self.player.set_audio(self.saved.speed, self.saved.volume);
+        self.player.sync = self.saved.sync_positions;
+        marks::attach(&mut self.books);
+        library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
     }
 
     pub fn shelf(&self) -> abs::Server {
