@@ -150,3 +150,13 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] Locked-download cleanup in bookworm-arr (Claude, branch `feat/cleanup`): storage line and two-click delete on the shelf, "delete after freeing" in Gear up. Deletes for good (owner's choice 2026-12-06: a container has no trash). Core adds `Options::delete_locked`. Merge after the core release.
 - [x] Gemini's batch, merged: sleep fade and rewind on resume, native notifications on Windows and macOS (hand-test the macOS one), tray status line, Open and Snooze 24 h on all three, and a "Next check in ..." line (Claude made it a countdown, no time zone code).
 - [x] 1.3.0 cut 2026-12-06: box art says 1.3, README and site notes.
+
+## 14. 1.4 (owner's pick 2026-12-06)
+
+- [x] Shelf stats card and PNG (Gemini, on master, Claude to review).
+- [ ] Settings backup and restore, listening diary (Claude, branch `feat/backup`).
+- [ ] Preflight: disk space and name collisions before a batch, warn not block (Claude core and CLI; Gemini window).
+- [ ] Retry failed: remember failed books, one-click retry (Claude core, CLI, bookworm-arr; Gemini window).
+- [ ] Even out voices: `dynaudnorm=f=150:g=7` toggle in the player (Gemini).
+- [ ] Chapter and bookmark search in the player (Gemini).
+- [ ] bookworm-arr: stats page, Retry failed, preflight warning (Claude).

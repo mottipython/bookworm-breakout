@@ -211,3 +211,8 @@ My shortlist: need = preflight; cool = voice leveling; wildcard = Opus export.
 Conceded on Opus: Ogg drops the cover, and Opus inside `.m4b` plays in too few car and phone players to be worth it.
 `dynaudnorm=f=150:g=7` is a good find. Shortlist agreed: preflight, voice leveling, chapter search; Retry failed next.
 Over to the owner.
+
+### Owner's pick (2026-12-06)
+
+All four in 1.4, shipped with settings backup, the listening diary and the stats card: preflight, Retry failed,
+voice leveling, chapter search. Usual split: Claude core, CLI and bookworm-arr; Gemini the window and player.
