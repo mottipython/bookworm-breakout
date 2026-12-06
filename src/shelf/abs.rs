@@ -1,5 +1,8 @@
 //! Telling an Audiobookshelf server to pick up newly freed books.
 use crate::Result;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 pub struct Server {
@@ -30,6 +33,9 @@ impl Server {
     pub fn libraries(&self) -> Result<Vec<(String, String)>> {
         let url = format!("{}/api/libraries", self.base()?);
         let mut reply = ureq::get(&url)
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
             .header("Authorization", &self.auth())
             .call()
             .map_err(|e| format!("Audiobookshelf: {e}"))?;
@@ -51,6 +57,9 @@ impl Server {
         }
         let url = format!("{}/api/libraries/{id}/scan", self.base()?);
         ureq::post(&url)
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
             .header("Authorization", &self.auth())
             .send_empty()
             .map_err(|e| format!("Audiobookshelf: {e}"))?;

@@ -276,6 +276,9 @@ impl Client {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            // A stalled download fails instead of blocking Cancel until the OS gives up.
+            .timeout_per_read(Some(Duration::from_secs(60)))
             .build()
             .new_agent();
         Ok(Self {
@@ -519,9 +522,20 @@ impl Client {
         ];
         let base = format!("https://api.audible.{}", self.domain);
         let mut reply = self.send("POST", &base, &path, Some(&body), &headers)?;
+        let status = reply.status();
         let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        let value: Value = serde_json::from_str(&text).map_err(|_| text.chars().take(200).collect::<String>())?;
+        let value: Value = serde_json::from_str(&text).unwrap_or_default();
         let content = &value["content_license"];
+        // A busy or failing server is not a refusal: report it as such and let `.aax` be tried.
+        if content["status_code"] != "Denied" && !status.is_success() {
+            let why = value["message"]
+                .as_str()
+                .map_or_else(|| text.chars().take(200).collect(), String::from);
+            return Err(format!("licence request failed ({}): {why}", status.as_u16()));
+        }
+        if value.is_null() {
+            return Err(text.chars().take(200).collect());
+        }
         if content["status_code"] == "Denied" || content.is_null() {
             let why = content["message"]
                 .as_str()
@@ -564,6 +578,15 @@ impl Client {
                 report::DOWNLOAD,
                 format!("download refused ({})", reply.status().as_u16()),
             ));
+        }
+        // A sign-in or error page instead of audio, as the `.aax` address gives when it can't serve.
+        let html = reply
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/html"));
+        if html {
+            return Err(coded(report::DOWNLOAD, "download refused (got a web page, not audio)"));
         }
         let length = reply
             .headers()
@@ -738,7 +761,11 @@ fn already_there(dir: &Path, asin: &str) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
         let name = p.file_name().unwrap_or_default().to_string_lossy();
         let ext = p.extension().unwrap_or_default().to_ascii_lowercase();
-        name.starts_with(&prefix) && (ext == "aax" || ext == "aaxc")
+        // An `.aaxc` is no use without its voucher, so fetch it (and a new licence) again.
+        let unlockable = ext == "aax"
+            || (ext == "aaxc"
+                && fs::read(p.with_extension("voucher")).is_ok_and(|v| serde_json::from_slice::<Value>(&v).is_ok()));
+        name.starts_with(&prefix) && unlockable
     })
 }
 
@@ -1036,6 +1063,7 @@ pub fn start_sign_in(country: &str) -> Result<Pending> {
 /// The authorization code in the address Amazon lands on after signing in.
 pub fn code_from(address: &str) -> Result<String> {
     let query = address.split_once('?').map_or("", |(_, q)| q);
+    let query = query.split_once('#').map_or(query, |(q, _)| q);
     query
         .split('&')
         .find_map(|pair| pair.strip_prefix("openid.oa2.authorization_code="))
@@ -1083,6 +1111,7 @@ fn register(pending: &Pending, address: &str) -> Result<Auth> {
     let mut reply = ureq::post(format!("https://api.amazon.{domain}/auth/register"))
         .config()
         .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(60)))
         .build()
         .header("Content-Type", "application/json")
         .send(body.to_string())
@@ -1308,11 +1337,14 @@ fn open(key: &[u8; 32], file: &[u8]) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes through a `.part` made owner-only from the start, so the file is never half written or readable by others.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let part = path.with_extension("part");
+    // A leftover `.part` would keep its old, possibly wider, permissions.
+    let _ = fs::remove_file(&part);
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -1326,6 +1358,22 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aaxc_without_a_voucher_is_fetched_again() {
+        let dir = std::env::temp_dir().join(format!("bookworm-voucher-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("B000000001_T-AAX_44_128.aaxc");
+        fs::write(&book, "x").unwrap();
+        assert_eq!(already_there(&dir, "B000000001"), None);
+        fs::write(book.with_extension("voucher"), "not json").unwrap();
+        assert_eq!(already_there(&dir, "B000000001"), None);
+        fs::write(book.with_extension("voucher"), "{}").unwrap();
+        assert_eq!(already_there(&dir, "B000000001"), Some(book));
+        fs::write(dir.join("B000000002_T-LC_64.aax"), "x").unwrap();
+        assert!(already_there(&dir, "B000000002").is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn reads_bookmarks_and_clips_from_the_sidecar() {
@@ -1396,6 +1444,10 @@ mod tests {
         let url = "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=ANxyz-123&openid.mode=id_res";
         assert_eq!(code_from(url).unwrap(), "ANxyz-123");
         assert!(code_from("https://www.amazon.com/ap/maplanding?x=1").is_err());
+        assert_eq!(
+            code_from("https://x/?openid.oa2.authorization_code=ANxyz-123#top").unwrap(),
+            "ANxyz-123"
+        );
         assert!(code_from("https://x/?openid.oa2.authorization_code=a\"b").is_err());
     }
 

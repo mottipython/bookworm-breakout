@@ -664,7 +664,9 @@ impl App {
                 let metas = library::metas(&self.books);
                 let shelf = self.shelf();
                 self.locked_job(ui.ctx(), move |send| match inputs(&[source]) {
-                    Ok(files) => library::convert_all(send, &files, &out, &options, &metas, &shelf),
+                    Ok(files) => {
+                        library::convert_all(send, &files, &out, &options, &metas, &shelf);
+                    }
                     Err(e) => send.log(e),
                 });
             }

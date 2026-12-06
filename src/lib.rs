@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::Duration,
 };
 
 pub mod audible;
@@ -223,51 +222,10 @@ fn real_chapters(input: &Path, asin: &str, seconds: f64) -> Vec<Chapter> {
     if asin.len() != 10 {
         return Vec::new();
     }
-    let reply = audible::Client::stored().and_then(|c| c.chapters(asin));
+    let reply = shelf::client_for(asin).and_then(|c| c.chapters(asin));
     reply
         .map(|r| parse_chapters(&r.to_string(), seconds))
         .unwrap_or_default()
-}
-
-/// Runs a command until it ends or `cancelled` says stop. On success, returns stdout then stderr.
-pub fn run_until(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<String> {
-    let name = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
-    let drain = |pipe: Option<Box<dyn Read + std::marker::Send>>| {
-        thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut text);
-            }
-            String::from_utf8_lossy(&text).into_owned()
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let status = loop {
-        if cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(CANCELLED.into());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => thread::sleep(Duration::from_millis(200)),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if status.success() {
-        Ok(out + &err)
-    } else if let Some(line) = err.lines().find(|l| l.contains("No Library Record Found")) {
-        Err(line.to_owned())
-    } else {
-        Err(format!("{name}: {}", err.lines().last().unwrap_or("failed")))
-    }
 }
 
 pub fn run(cmd: &mut Command) -> Result<String> {
@@ -529,18 +487,60 @@ pub fn strip_html(html: &str) -> String {
             (None, c) => text.push(c),
         }
     }
-    let text = [
-        ("&nbsp;", " "),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&amp;", "&"),
-    ]
-    .iter()
-    .fold(text, |t, (from, to)| t.replace(from, to));
+    let text = decode_entities(&text);
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines.join("\n\n")
+}
+
+/// Named entities Audible's blurbs use, plus any numeric one, in one pass so `&amp;lt;` stays `&lt;`.
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let entity = rest[1..].find(';').filter(|&end| end <= 10).map(|end| &rest[1..=end]);
+        let decoded = entity.and_then(|name| {
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => ' ',
+                "lsquo" => '\u{2018}',
+                "rsquo" => '\u{2019}',
+                "ldquo" => '\u{201c}',
+                "rdquo" => '\u{201d}',
+                "mdash" => '\u{2014}',
+                "ndash" => '\u{2013}',
+                "hellip" => '\u{2026}',
+                "eacute" => '\u{e9}',
+                "copy" => '\u{a9}',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => number.parse().ok()?,
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, name.len() + 2))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// PDFs that audible-cli saved beside a book, matched by the ASIN at the start of the name.
@@ -645,57 +645,75 @@ pub fn convert(
     if target.exists() {
         return Ok(format!("skip  {} (exists)", target.display()));
     }
-    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = unlock(input, activation)?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
+    // A folder left behind by a failed run would make the shelf call the book freed.
+    let existing = dir.ancestors().find(|d| d.exists()).unwrap_or(out).to_path_buf();
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let forget = || {
+        if dir == existing {
+            return;
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let mut up = dir.parent();
+        while let Some(d) = up.filter(|d| d.starts_with(&existing) && *d != existing) {
+            let _ = fs::remove_dir(d);
+            up = d.parent();
+        }
+    };
     let cover = sidecars(&dir, input, &source, &key, &meta);
     // Write to a temporary name so an interrupted run never looks finished.
     let part = target.with_extension("part");
     let fraction = |seconds: f64| progress((seconds / info.seconds.max(1.0)).min(1.0) as f32);
     let done = if split {
         let _ = fs::remove_dir_all(&part);
-        fs::create_dir(&part).map_err(|e| e.to_string())?;
-        chapters.iter().enumerate().try_for_each(|(i, chapter)| {
-            let number = i + 1;
-            let name = format!("{number:03} - {}.{ext}", clean(&chapter.title));
-            let mut args = key.clone();
-            args.extend(["-ss".into(), chapter.start.to_string()]);
-            args.extend(["-to".into(), chapter.end.to_string()]);
-            args.extend(["-i".into(), source.clone()]);
-            // Seeking drops the built-in cover, so it comes from the saved file.
-            let art = match &cover {
-                Some(file) => {
-                    args.extend(["-i".into(), file.to_string_lossy().into_owned()]);
-                    "1:v"
-                }
-                None => "0:v?",
-            };
-            args.extend(owned(&encode(options.mp3, art)));
-            args.extend(owned(&["-map_chapters", "-1"]));
-            args.extend(tags(&meta));
-            args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
-            args.extend(["-metadata".into(), format!("track={number}/{}", chapters.len())]);
-            args.push(part.join(name).to_string_lossy().into_owned());
-            ffmpeg(&args, &|s| fraction(chapter.start + s))
+        fs::create_dir(&part).map_err(|e| e.to_string()).and_then(|()| {
+            chapters.iter().enumerate().try_for_each(|(i, chapter)| {
+                let number = i + 1;
+                let name = format!("{number:03} - {}.{ext}", clean(&chapter.title));
+                let mut args = key.clone();
+                args.extend(["-ss".into(), chapter.start.to_string()]);
+                args.extend(["-to".into(), chapter.end.to_string()]);
+                args.extend(["-i".into(), source.clone()]);
+                // Seeking drops the built-in cover, so it comes from the saved file.
+                let art = match &cover {
+                    Some(file) => {
+                        args.extend(["-i".into(), file.to_string_lossy().into_owned()]);
+                        "1:v"
+                    }
+                    None => "0:v?",
+                };
+                args.extend(owned(&encode(options.mp3, art)));
+                args.extend(owned(&["-map_chapters", "-1"]));
+                args.extend(tags(&meta));
+                args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
+                args.extend(["-metadata".into(), format!("track={number}/{}", chapters.len())]);
+                args.push(part.join(name).to_string_lossy().into_owned());
+                ffmpeg(&args, &|s| fraction(chapter.start + s))
+            })
         })
     } else {
-        let mut args = key.clone();
-        args.extend(["-i".into(), source.clone()]);
-        let marks = part.with_extension("ffmeta");
-        if custom {
-            fs::write(&marks, ffmetadata(&chapters)).map_err(|e| e.to_string())?;
-            args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
+        'run: {
+            let mut args = key.clone();
+            args.extend(["-i".into(), source.clone()]);
+            let marks = part.with_extension("ffmeta");
+            if custom {
+                if let Err(e) = fs::write(&marks, ffmetadata(&chapters)) {
+                    break 'run Err(e.to_string());
+                }
+                args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
+            }
+            args.extend(owned(&encode(options.mp3, "0:v?")));
+            if custom {
+                args.extend(owned(&["-map_chapters", "1"]));
+            }
+            args.extend(tags(&meta));
+            args.extend(["-metadata".into(), format!("title={}", meta.title)]);
+            args.push(part.to_string_lossy().into_owned());
+            let result = ffmpeg(&args, &fraction);
+            let _ = fs::remove_file(&marks);
+            result
         }
-        args.extend(owned(&encode(options.mp3, "0:v?")));
-        if custom {
-            args.extend(owned(&["-map_chapters", "1"]));
-        }
-        args.extend(tags(&meta));
-        args.extend(["-metadata".into(), format!("title={}", meta.title)]);
-        args.push(part.to_string_lossy().into_owned());
-        let result = ffmpeg(&args, &fraction);
-        let _ = fs::remove_file(&marks);
-        result
     };
     let done = done.and_then(|()| fs::rename(&part, &target).map_err(|e| e.to_string()));
     if done.is_err() {
@@ -704,12 +722,13 @@ pub fn convert(
         } else {
             fs::remove_file(&part)
         };
+        forget();
     }
     done?;
     Ok(format!("done  {}", target.display()))
 }
 
-fn has_extension(path: &Path, wanted: &str) -> bool {
+pub(crate) fn has_extension(path: &Path, wanted: &str) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case(wanted))
@@ -810,6 +829,10 @@ mod tests {
         let html = "<p><b>Big</b> &amp; bold</p><p>Second&nbsp;line<br/>third</p>";
         assert_eq!(strip_html(html), "Big & bold\n\nSecond line\n\nthird");
         assert_eq!(strip_html("a < b"), "a");
+        assert_eq!(
+            strip_html("It&rsquo;s &#8220;big&#x201D; &mdash; &amp;lt; &unknown; & co"),
+            "It\u{2019}s \u{201c}big\u{201d} \u{2014} &lt; &unknown; & co"
+        );
     }
 
     #[test]
@@ -938,20 +961,28 @@ fn audio_shape(file: &Path) -> Result<String> {
 /// Chapters for books glued end to end: each book's own chapters as "Book: Chapter",
 /// or one chapter per book when it has none.
 pub fn merged_chapters(books: &[(String, f64, Vec<Chapter>)]) -> Vec<Chapter> {
+    // Whole milliseconds, so float drift can't build up across many books.
+    let ms = |s: f64| (s * 1000.0).round() as i64;
+    let secs = |ms: i64| ms as f64 / 1000.0;
     let mut out = Vec::new();
-    let mut offset = 0.0;
+    let mut offset = 0;
     for (title, seconds, chapters) in books {
+        let length = ms(*seconds);
         if chapters.is_empty() {
             out.push(Chapter {
-                start: offset,
-                end: offset + seconds,
+                start: secs(offset),
+                end: secs(offset + length),
                 title: title.clone(),
             });
         }
         for c in chapters {
+            let (start, end) = (ms(c.start), ms(c.end).min(length));
+            if start >= end {
+                continue;
+            }
             out.push(Chapter {
-                start: offset + c.start,
-                end: offset + c.end.min(*seconds),
+                start: secs(offset + start),
+                end: secs(offset + end),
                 title: if c.title.is_empty() {
                     title.clone()
                 } else {
@@ -959,7 +990,7 @@ pub fn merged_chapters(books: &[(String, f64, Vec<Chapter>)]) -> Vec<Chapter> {
                 },
             });
         }
-        offset += seconds;
+        offset += length;
     }
     out
 }
@@ -1028,6 +1059,12 @@ pub fn merge(files: &[PathBuf], output: &Path, meta: &Meta, progress: &dyn Fn(f3
         let _ = fs::remove_dir_all(&work);
         return Err(e.to_string());
     }
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        let _ = fs::remove_dir_all(&work);
+        return Err(format!("{}: {e}", parent.display()));
+    }
     let part = output.with_extension("part");
     let mut args: Vec<String> = owned(&["-f", "concat", "-safe", "0", "-i"]).collect();
     args.push(list.display().to_string());
@@ -1094,6 +1131,65 @@ mod merge_tests {
                 (20.0, 25.0, "Book 2")
             ]
         );
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn cancelled_convert_leaves_no_folder() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-cancel-{}", std::process::id()));
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let input = dir.join("in.mp3");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "quiet",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=120",
+                "-metadata",
+                "artist=A",
+                "-metadata",
+                "title=T",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let options = Options {
+            template: "{author}/{series}/{title}".into(),
+            ..Options::default()
+        };
+        assert!(convert(&input, &out, None, &options, &Meta::default(), &|_| false).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn merged_chapters_skip_empty_ones_and_stay_on_whole_ms() {
+        let one = || {
+            vec![
+                Chapter {
+                    start: 0.0,
+                    end: 0.1,
+                    title: "A".into(),
+                },
+                Chapter {
+                    start: 0.3,
+                    end: 0.5,
+                    title: "Past the end".into(),
+                },
+            ]
+        };
+        let books: Vec<_> = (0..10).map(|_| ("B".to_string(), 0.1, one())).collect();
+        let list = merged_chapters(&books);
+        assert_eq!(list.len(), 10);
+        assert_eq!(list[9].start, 0.9);
+        assert_eq!(list[9].end, 1.0);
     }
 
     /// Needs ffmpeg on PATH; skipped without it.

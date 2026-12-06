@@ -5,7 +5,7 @@ pub mod export;
 pub mod marks;
 pub mod settings;
 
-use crate::{CANCELLED, Meta, Options, Result, activation_for, audible, book_dir, convert, is_book, strip_html};
+use crate::{CANCELLED, Meta, Options, Result, audible, book_dir, convert, is_book, strip_html};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -39,6 +39,8 @@ pub struct Book {
     pub freed: bool,
     /// On the wishlist, not owned yet.
     pub wished: bool,
+    /// The Audible store of the account that lists it, such as `co.uk`.
+    pub store: String,
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -126,6 +128,11 @@ impl Book {
             wished: false,
             downloaded: false,
             freed: false,
+            store: v["store"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '.'))
+                .unwrap_or("com")
+                .to_owned(),
         }
     }
 
@@ -248,12 +255,12 @@ fn has_parts(dir: &Path) -> bool {
     let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
         return false;
     };
-    let prefix = format!("{} ", name.to_string_lossy());
+    let prefix = format!("{} Part ", name.to_string_lossy());
     fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().starts_with(&prefix))
 }
 
 /// Downloads books, given as (ASIN, title), and converts them if told where to.
@@ -263,8 +270,9 @@ pub fn grab_books(
     dir: &Path,
     small: bool,
     convert: Option<(&Path, &crate::Options, &HashMap<String, Meta>, &abs::Server)>,
-) {
+) -> Tally {
     let mut files = Vec::new();
+    let mut failed = 0;
     for (i, (asin, title)) in picked.iter().enumerate() {
         send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
         match download(send, asin, dir, small) {
@@ -272,13 +280,60 @@ pub fn grab_books(
                 note("grabbed", asin);
                 files.extend(new);
             }
-            Err(e) if e == crate::CANCELLED => return send.log("Chickened out.".into()),
-            Err(e) => send.log(format!("fail  {title}: {e}")),
+            Err(e) if e == crate::CANCELLED => {
+                send.log("Chickened out.".into());
+                return Tally {
+                    cancelled: true,
+                    ..Tally::default()
+                };
+            }
+            Err(e) => {
+                failed += 1;
+                send.log(format!("fail  {title}: {e}"));
+            }
         }
     }
-    match convert {
+    let mut tally = match convert {
         Some((out, options, metas, shelf)) => convert_all(send, &files, out, options, metas, shelf),
-        None => send.log("Grabbing finished.".into()),
+        None => {
+            send.log("Grabbing finished.".into());
+            Tally {
+                freed: files.len(),
+                ..Tally::default()
+            }
+        }
+    };
+    tally.failed += failed;
+    tally
+}
+
+/// How a batch went: books that came out (or were grabbed, without converting), books that failed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tally {
+    pub freed: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+}
+
+impl Tally {
+    /// A one-line summary for a watcher round of `new` picked books.
+    pub fn summary(&self, new: usize) -> String {
+        let Tally {
+            freed,
+            failed,
+            cancelled,
+        } = *self;
+        if cancelled {
+            "Watcher round cancelled.".into()
+        } else if failed == 0 && freed > 0 {
+            format!("{freed} new book(s) broke out.")
+        } else if freed > 0 {
+            format!("{freed} of {new} new book(s) broke out ({failed} failed; see the log).")
+        } else if failed > 0 {
+            format!("Couldn't free {new} new book(s) (see the log).")
+        } else {
+            "Nothing new broke out.".into()
+        }
     }
 }
 
@@ -309,6 +364,7 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
 /// Every signed-in account's shelf and wishlist. A book owned twice is listed once, under the first account.
 pub fn fetch_list() -> Result<Vec<Book>> {
     let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut owned_asins = HashSet::new();
     let mut wished = Vec::new();
     for (i, path) in audible::accounts().iter().enumerate() {
         // The main sign-in goes through stored() so a plain one gets sealed.
@@ -318,7 +374,18 @@ pub fn fetch_list() -> Result<Vec<Book>> {
             audible::Client::load(path)
         };
         let account = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let shelf = client.and_then(|c| Ok((c.library()?, c.wishlist().unwrap_or_default())));
+        let shelf = client.and_then(|c| {
+            let store = c.domain().to_owned();
+            let tag = |mut item: serde_json::Value| {
+                item["store"] = store.clone().into();
+                item
+            };
+            let wishes = c.wishlist().unwrap_or_default().into_iter().map(tag);
+            Ok((
+                c.library()?.into_iter().map(tag).collect::<Vec<_>>(),
+                wishes.collect::<Vec<_>>(),
+            ))
+        });
         let (owned, wishes) = match shelf {
             Ok(found) => found,
             // An added account failing must not hide the others' books.
@@ -329,8 +396,7 @@ pub fn fetch_list() -> Result<Vec<Book>> {
             Err(e) => return Err(e),
         };
         for mut item in owned {
-            let asin = item["asin"].clone();
-            if !items.iter().any(|known| known["asin"] == asin) {
+            if owned_asins.insert(item["asin"].as_str().unwrap_or_default().to_owned()) {
                 item["account"] = account.clone().into();
                 items.push(item);
             }
@@ -341,7 +407,8 @@ pub fn fetch_list() -> Result<Vec<Book>> {
     let _ = cache_file().parent().map(fs::create_dir_all);
     let _ = fs::write(cache_file(), serde_json::to_string(&items).unwrap_or_default());
     let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
-    let mut seen = std::collections::HashSet::new();
+    // A book one account owns isn't wished for, even if another account wishes for it.
+    let mut seen = owned_asins;
     books.extend(
         wished
             .iter()
@@ -357,17 +424,45 @@ pub fn fetch_list() -> Result<Vec<Book>> {
 
 /// The client of the account that owns `asin`, by the last library listing; the main one otherwise.
 pub fn client_for(asin: &str) -> Result<audible::Client> {
-    let owner = fs::read_to_string(cache_file())
+    match extra_owner(asin) {
+        Some(path) => audible::Client::load(&path),
+        None => audible::Client::stored(),
+    }
+}
+
+/// The sign-in file of the added account that owns `asin`, if not the main one.
+pub fn extra_owner(asin: &str) -> Option<PathBuf> {
+    fs::read_to_string(cache_file())
         .ok()
         .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
         .and_then(|items| {
             let item = items.into_iter().find(|i| i["asin"] == asin)?;
             audible::account_file(item["account"].as_str()?)
-        });
-    match owner {
-        Some(path) if path != audible::auth_file() => audible::Client::load(&path),
-        _ => audible::Client::stored(),
+        })
+        .filter(|path| *path != audible::auth_file())
+}
+
+/// Activation bytes for an `.aax` of `asin`, from the account that owns it; cached per account.
+fn activation_of(asin: &str, cache: &mut HashMap<Option<PathBuf>, String>) -> Result<String> {
+    if std::env::var_os("AUDIBLE_ACTIVATION_BYTES").is_some() {
+        return crate::activation_bytes();
     }
+    let owner = extra_owner(asin);
+    if let Some(bytes) = cache.get(&owner) {
+        return Ok(bytes.clone());
+    }
+    let bytes = match &owner {
+        None => crate::activation_bytes()?,
+        Some(path) => {
+            let client = audible::Client::load(path)?;
+            match client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
+                Some(bytes) => bytes,
+                None => client.activation_bytes()?,
+            }
+        }
+    };
+    cache.insert(owner, bytes.clone());
+    Ok(bytes)
 }
 
 /// Downloads a book, every part of one Audible sells in parts, and its PDF.
@@ -398,11 +493,8 @@ pub fn convert_all(
     options: &Options,
     metas: &HashMap<String, Meta>,
     shelf: &abs::Server,
-) {
-    let key = match activation_for(files) {
-        Ok(key) => key,
-        Err(e) => return send.log(e),
-    };
+) -> Tally {
+    let mut keys = HashMap::new();
     let mut failed = 0;
     for (i, file) in files.iter().enumerate() {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -413,6 +505,17 @@ pub fn convert_all(
             send.progress(p);
             !send.cancelled()
         };
+        let key = match crate::has_extension(file, "aax") {
+            true => match activation_of(&asin, &mut keys) {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    failed += 1;
+                    send.log(format!("fail  {name}: {e}"));
+                    continue;
+                }
+            },
+            false => None,
+        };
         match convert(file, out, key.as_deref(), options, &known, &progress) {
             Ok(line) => {
                 if metas.contains_key(&asin) {
@@ -420,7 +523,14 @@ pub fn convert_all(
                 }
                 send.log(line);
             }
-            Err(e) if e == CANCELLED => return send.log("Chickened out. The half-done file was tidied away.".into()),
+            Err(e) if e == CANCELLED => {
+                send.log("Chickened out. The half-done file was tidied away.".into());
+                return Tally {
+                    freed: i - failed,
+                    failed,
+                    cancelled: true,
+                };
+            }
             Err(e) => {
                 failed += 1;
                 send.log(format!("fail  {name}: {e}"));
@@ -433,6 +543,11 @@ pub fn convert_all(
             Ok(()) => "Told Audiobookshelf to look for the new arrivals.".into(),
             Err(e) => e,
         });
+    }
+    Tally {
+        freed: files.len() - failed,
+        failed,
+        cancelled: false,
     }
 }
 
@@ -511,7 +626,28 @@ mod tests {
         assert!(has_parts(&out.join("Neal Stephenson/Anathem")));
         assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         assert!(!has_parts(&out.join("Neal Stephenson/Anath")));
+        fs::create_dir_all(out.join("Isaac Asimov/Foundation and Empire")).unwrap();
+        fs::write(out.join("Neal Stephenson/Seveneves Part 1.txt"), "").unwrap();
+        assert!(!has_parts(&out.join("Isaac Asimov/Foundation")));
+        assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn tally_summaries_tell_failures_apart() {
+        let t = |freed, failed, cancelled| Tally {
+            freed,
+            failed,
+            cancelled,
+        };
+        assert_eq!(t(2, 0, false).summary(2), "2 new book(s) broke out.");
+        assert_eq!(
+            t(1, 2, false).summary(3),
+            "1 of 3 new book(s) broke out (2 failed; see the log)."
+        );
+        assert_eq!(t(0, 2, false).summary(2), "Couldn't free 2 new book(s) (see the log).");
+        assert_eq!(t(1, 0, true).summary(2), "Watcher round cancelled.");
+        assert_eq!(t(0, 0, false).summary(1), "Nothing new broke out.");
     }
 
     #[test]
