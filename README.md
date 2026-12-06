@@ -58,6 +58,8 @@ What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
 ## New in 1.1
 
+**1.1.1** adds a new icon and painted art inside the window, a menu bar icon for the watcher on macOS, and a few fixes from review.
+
 **Sturdier**
 - A conversion that fails no longer leaves a book marked *FREE!*. It stays in the queue, so the next grab tries again.
 - Interrupted downloads carry on where they stopped instead of starting over.

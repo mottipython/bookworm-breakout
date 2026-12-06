@@ -128,3 +128,10 @@ Worked by two agents in parallel: Claude on branch `fix/core` (Track A: core, Au
 - [x] macOS tray icon (PR #22). [ ] Hand-test it in the Mac VM.
 - [x] Windows tray hand-tested 2026-12-06 (icon, tooltip, menu, Quit). [ ] macOS menu bar icon (VM wants the login password). [ ] Media keys on Windows/macOS (Windows VM has no OpenGL 2 for the window). [ ] Removing this computer from Amazon devices.
 - [ ] bookworm-arr: bump `CORE_REF` to `v1.1.0`, switch `options()` to `s.options()`, merge `fix/core-tally`.
+
+## 11. 1.1.1 (2026-12-06)
+
+- [x] New painted-style icon (renamed `io.github.mottipython.BookwormBreakout` so icon themes don't swap it) and in-app art: worm header, hammock empty shelf, padlock-chomping busy strip, oops worm on errors.
+- [x] macOS menu bar icon for the watcher; Windows tray hand-tested.
+- [x] Gemini's 1.1 review fixes: notification icon, macOS launch and autorelease pools.
+- [x] `BOOKWORM_SHOTS` screenshot mode and fresh site screenshots.
