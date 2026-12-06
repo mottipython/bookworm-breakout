@@ -48,7 +48,7 @@ impl WorkerLock {
 
 pub enum Order {
     Check,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Stop,
     Quit,
 }
@@ -221,7 +221,7 @@ pub fn run() {
     loop {
         match rx.recv_timeout(wait) {
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Ok(Order::Stop) => {
                 let mut saved = settings::load();
                 saved.tray = false;
@@ -398,7 +398,82 @@ mod icon {
 }
 
 /// No tray icon here: the watcher runs quietly in the background.
-#[cfg(not(target_os = "linux"))]
+/// The tray icon on Windows: its own thread pumps the window messages the icon needs and
+/// passes menu clicks on as orders.
+#[cfg(windows)]
+mod icon {
+    use super::Order;
+    use std::{
+        sync::mpsc::{self, Sender},
+        thread,
+        time::Duration,
+    };
+    use tray_icon::{
+        Icon, TrayIconBuilder,
+        menu::{Menu, MenuEvent, MenuItem},
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    };
+
+    pub struct Handle(Sender<String>);
+
+    pub fn start(orders: Sender<Order>) -> Option<Handle> {
+        let (tx, rx) = mpsc::channel::<String>();
+        thread::spawn(move || -> Option<()> {
+            let image = image::load_from_memory(crate::theme::ICON).ok()?.to_rgba8();
+            let (width, height) = image.dimensions();
+            let icon = Icon::from_rgba(image.into_raw(), width, height).ok()?;
+            let check = MenuItem::new("Check now", true, None);
+            let stop = MenuItem::new("Stop watching", true, None);
+            let quit = MenuItem::new("Quit", true, None);
+            let menu = Menu::new();
+            menu.append_items(&[&check, &stop, &quit]).ok()?;
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("Bookworm Breakout")
+                .with_icon(icon)
+                .build()
+                .ok()?;
+            loop {
+                // SAFETY: a zeroed MSG is valid, and these calls only touch this thread's queue.
+                unsafe {
+                    let mut msg: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                while let Ok(text) = rx.try_recv() {
+                    let _ = tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}")));
+                }
+                while let Ok(event) = MenuEvent::receiver().try_recv() {
+                    let order = if event.id == *check.id() {
+                        Order::Check
+                    } else if event.id == *stop.id() {
+                        Order::Stop
+                    } else {
+                        Order::Quit
+                    };
+                    if orders.send(order).is_err() {
+                        return None;
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Some(Handle(tx))
+    }
+
+    /// Windows cuts tooltips at 127 characters.
+    pub fn status(tray: Option<&Handle>, text: &str) {
+        if let Some(Handle(tx)) = tray {
+            let _ = tx.send(text.chars().take(100).collect());
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod icon {
     pub fn start(_orders: std::sync::mpsc::Sender<super::Order>) -> Option<()> {
         None
