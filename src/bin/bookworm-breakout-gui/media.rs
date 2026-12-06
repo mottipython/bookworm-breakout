@@ -26,6 +26,8 @@ pub struct Media {
     events: mpsc::Receiver<MediaControlEvent>,
     last_meta: Option<MetaKey>,
     last_playing: Option<Option<bool>>,
+    /// Only MPRIS takes a volume.
+    #[cfg(target_os = "linux")]
     last_volume_bits: Option<u32>,
     last_sync: Instant,
     dirty: bool,
@@ -61,6 +63,7 @@ impl Media {
             events: rx,
             last_meta: None,
             last_playing: None,
+            #[cfg(target_os = "linux")]
             last_volume_bits: None,
             last_sync: Instant::now(),
             dirty: true,
