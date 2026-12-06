@@ -1,8 +1,11 @@
 //! The shelf shared by the window and the server: listing every account's books, what is
 //! already grabbed or freed, downloading and converting, plus settings, marks and exports.
 pub mod abs;
+pub mod backup;
+pub mod diary;
 pub mod export;
 pub mod marks;
+pub mod preflight;
 pub mod settings;
 pub mod stats;
 
@@ -31,7 +34,7 @@ pub trait Report: Sync {
     fn cancelled(&self) -> bool;
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Book {
     pub asin: String,
     /// Audible's details with the user's fixes applied.
@@ -264,6 +267,58 @@ fn note(name: &str, asin: &str) {
 
 pub fn remember(asin: &str) {
     note("freed", asin);
+    forget_failure(asin);
+}
+
+/// Books that failed their last try, as (ASIN, why), for "Retry failed". Kept in the config
+/// folder as `failed`, one tab-separated line each; a book leaves it once it grabs or frees.
+pub fn failures() -> Vec<(String, String)> {
+    failures_at(&ledger_file("failed"))
+}
+
+fn failures_at(file: &Path) -> Vec<(String, String)> {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(asin, why)| (asin.to_owned(), why.to_owned()))
+        .collect()
+}
+
+fn note_failure(asin: &str, why: &str) {
+    if !asin.is_empty() {
+        set_failure_at(&ledger_file("failed"), asin, Some(why));
+    }
+}
+
+fn forget_failure(asin: &str) {
+    set_failure_at(&ledger_file("failed"), asin, None);
+}
+
+/// Puts `asin` in the list with `why`, replacing an older reason, or takes it out with `None`.
+fn set_failure_at(file: &Path, asin: &str, why: Option<&str>) {
+    let mut list = failures_at(file);
+    let before = list.len();
+    list.retain(|(a, _)| a != asin);
+    if before == list.len() && why.is_none() {
+        return;
+    }
+    if let Some(why) = why {
+        let line = why.lines().next().unwrap_or_default().replace('\t', " ");
+        list.push((asin.to_owned(), line));
+    }
+    let text: String = list.iter().map(|(a, w)| format!("{a}\t{w}\n")).collect();
+    let _ = crate::audible::write_private(file, text.as_bytes());
+}
+
+/// Picks the owned books that failed last time and aren't freed since, and says how many.
+pub fn pick_failed(books: &mut [Book]) -> usize {
+    let failed: HashSet<String> = failures().into_iter().map(|(asin, _)| asin).collect();
+    let mut count = 0;
+    for book in books {
+        book.picked = !book.wished && !book.freed && failed.contains(&book.asin);
+        count += usize::from(book.picked);
+    }
+    count
 }
 
 /// Marks which books are already on disk.
@@ -340,6 +395,9 @@ pub fn grab_books(
             match download(send, asin, dir, small) {
                 Ok(new) => {
                     note("grabbed", asin);
+                    if convert.is_none() {
+                        forget_failure(asin);
+                    }
                     grabbed += new.len();
                     new.into_iter().for_each(|file| drop(tx.send(file)));
                 }
@@ -350,6 +408,7 @@ pub fn grab_books(
                 }
                 Err(e) => {
                     failed += 1;
+                    note_failure(asin, &e);
                     send.log(format!("fail  {title}: {e}"));
                 }
             }
@@ -640,6 +699,7 @@ impl<'a> Freer<'a> {
                 Ok(key) => Some(key),
                 Err(e) => {
                     self.tally.failed += 1;
+                    note_failure(&asin, &e);
                     send.log(format!("fail  {name}: {e}"));
                     return true;
                 }
@@ -655,6 +715,8 @@ impl<'a> Freer<'a> {
             Ok(line) => {
                 if self.metas.contains_key(&asin) {
                     remember(&asin);
+                } else {
+                    forget_failure(&asin);
                 }
                 self.tally.freed += 1;
                 send.log(line);
@@ -666,6 +728,7 @@ impl<'a> Freer<'a> {
             }
             Err(e) => {
                 self.tally.failed += 1;
+                note_failure(&asin, &e);
                 send.log(format!("fail  {name}: {e}"));
             }
         }
@@ -1081,5 +1144,22 @@ mod tests {
         assert_eq!(format_bytes(1536), "2 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failure_list_keeps_one_reason_per_book_and_forgets() {
+        let file = std::env::temp_dir().join(format!("bookworm-failed-{}", std::process::id()));
+        let _ = fs::remove_file(&file);
+        set_failure_at(&file, "B1", Some("timed out\nmore"));
+        set_failure_at(&file, "B2", Some("no\tkey"));
+        set_failure_at(&file, "B1", Some("CDN said 503"));
+        assert_eq!(
+            failures_at(&file),
+            [("B2".into(), "no key".into()), ("B1".into(), "CDN said 503".into())]
+        );
+        set_failure_at(&file, "B2", None);
+        set_failure_at(&file, "B9", None);
+        assert_eq!(failures_at(&file), [("B1".to_string(), "CDN said 503".to_string())]);
+        fs::remove_file(&file).unwrap();
     }
 }
