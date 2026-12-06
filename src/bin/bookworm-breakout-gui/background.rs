@@ -187,7 +187,12 @@ pub fn send_ntfy(url: &str, title: &str, text: &str) -> Result<(), String> {
 fn notify(text: &str) {
     if cfg!(target_os = "linux") {
         let _ = platform::command("notify-send")
-            .args(["-i", "bookworm-breakout", "Bookworm Breakout", text])
+            .args([
+                "-i",
+                "io.github.mottipython.BookwormBreakout",
+                "Bookworm Breakout",
+                text,
+            ])
             .spawn();
     }
 }
@@ -453,8 +458,11 @@ mod icon {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        // An accessory app has a menu bar item but no Dock icon.
-        NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        // An accessory app has a menu bar item but no Dock icon. Without `run()`, the launch is
+        // finished by hand before any event is pumped.
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
         while !worker.is_finished() {
             let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some((orders, rx)) = waiting {
@@ -485,7 +493,7 @@ mod icon {
             loop {
                 match status.try_recv() {
                     Ok(text) => {
-                        let _ = tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}")));
+                        pooled(|| tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}"))).ok());
                     }
                     Err(TryRecvError::Empty) => break,
                     // The watcher is done.
@@ -521,8 +529,24 @@ mod icon {
         }
     }
 
+    /// AppKit calls hand back autoreleased objects; nothing drains them without `run()`.
+    #[cfg(target_os = "macos")]
+    fn pooled<T>(f: impl FnOnce() -> T) -> T {
+        objc2::rc::autoreleasepool(|_| f())
+    }
+
+    #[cfg(windows)]
+    fn pooled<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+
     #[cfg(target_os = "macos")]
     fn pump() {
+        pooled(pump_events);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pump_events() {
         use objc2::MainThreadMarker;
         use objc2_app_kit::{NSApplication, NSEventMask};
         use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
