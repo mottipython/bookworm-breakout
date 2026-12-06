@@ -89,6 +89,7 @@ All of this is on `master`. It is **not in the 1.0.1 downloads yet**; no release
 **The watcher**
 - Round summaries say what happened: how many books were freed and how many failed, not just "done".
 - The window and the watcher share a lock, so they never grab at the same time.
+- On Windows the watcher has a tray icon: right-click to check now, stop watching or quit.
 - Optional [ntfy](https://ntfy.sh) alerts for new arrivals and failed checks, with a test button.
 
 **The terminal**
