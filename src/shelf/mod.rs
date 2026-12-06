@@ -39,6 +39,8 @@ pub struct Book {
     pub freed: bool,
     /// On the wishlist, not owned yet.
     pub wished: bool,
+    /// The Audible store of the account that lists it, such as `co.uk`.
+    pub store: String,
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -126,6 +128,11 @@ impl Book {
             wished: false,
             downloaded: false,
             freed: false,
+            store: v["store"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '.'))
+                .unwrap_or("com")
+                .to_owned(),
         }
     }
 
@@ -309,6 +316,7 @@ fn downloaded_files(dir: &Path) -> Vec<String> {
 /// Every signed-in account's shelf and wishlist. A book owned twice is listed once, under the first account.
 pub fn fetch_list() -> Result<Vec<Book>> {
     let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut owned_asins = HashSet::new();
     let mut wished = Vec::new();
     for (i, path) in audible::accounts().iter().enumerate() {
         // The main sign-in goes through stored() so a plain one gets sealed.
@@ -318,7 +326,18 @@ pub fn fetch_list() -> Result<Vec<Book>> {
             audible::Client::load(path)
         };
         let account = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let shelf = client.and_then(|c| Ok((c.library()?, c.wishlist().unwrap_or_default())));
+        let shelf = client.and_then(|c| {
+            let store = c.domain().to_owned();
+            let tag = |mut item: serde_json::Value| {
+                item["store"] = store.clone().into();
+                item
+            };
+            let wishes = c.wishlist().unwrap_or_default().into_iter().map(tag);
+            Ok((
+                c.library()?.into_iter().map(tag).collect::<Vec<_>>(),
+                wishes.collect::<Vec<_>>(),
+            ))
+        });
         let (owned, wishes) = match shelf {
             Ok(found) => found,
             // An added account failing must not hide the others' books.
@@ -329,8 +348,7 @@ pub fn fetch_list() -> Result<Vec<Book>> {
             Err(e) => return Err(e),
         };
         for mut item in owned {
-            let asin = item["asin"].clone();
-            if !items.iter().any(|known| known["asin"] == asin) {
+            if owned_asins.insert(item["asin"].as_str().unwrap_or_default().to_owned()) {
                 item["account"] = account.clone().into();
                 items.push(item);
             }
@@ -341,7 +359,8 @@ pub fn fetch_list() -> Result<Vec<Book>> {
     let _ = cache_file().parent().map(fs::create_dir_all);
     let _ = fs::write(cache_file(), serde_json::to_string(&items).unwrap_or_default());
     let mut books: Vec<Book> = items.iter().map(Book::from_json).collect();
-    let mut seen = std::collections::HashSet::new();
+    // A book one account owns isn't wished for, even if another account wishes for it.
+    let mut seen = owned_asins;
     books.extend(
         wished
             .iter()

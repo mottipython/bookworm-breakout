@@ -344,7 +344,7 @@ fn row(ui: &mut egui::Ui, book: &mut Book, cover: Option<&egui::TextureHandle>) 
             if book.wished {
                 book.picked = false;
                 if ui.small_button("🛒").on_hover_text("Open it on Audible").clicked() {
-                    platform::open_url(&format!("https://www.audible.com/pd/{}", book.asin));
+                    platform::open_url(&format!("https://www.audible.{}/pd/{}", book.store, book.asin));
                 }
             } else {
                 ui.checkbox(&mut book.picked, "");
@@ -453,6 +453,7 @@ mod tests {
             downloaded: false,
             freed: false,
             wished,
+            store: "com".into(),
         };
         if hidden {
             book.mark.hidden = true;
