@@ -1,6 +1,6 @@
 //! A small player for freed books that remembers where you stopped.
-use crate::{media, theme::*};
-use bookworm_breakout::{clean, platform, probe, read_asin};
+use crate::{library, media, theme::*};
+use bookworm_breakout::{audible, clean, platform, probe, read_asin};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -31,7 +31,7 @@ impl Pipe {
         let mut child = platform::command(platform::tool("ffmpeg"))
             .args(["-nostdin", "-v", "error", "-ss", &format!("{from:.3}"), "-i"])
             .arg(file)
-            .args(["-map", "0:a:0", "-af", &format!("atempo={speed}")])
+            .args(["-map", "0:a:0", "-af", &atempo_filter(speed)])
             .args(["-ac", "2", "-ar", &RATE.to_string(), "-f", "f32le", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -98,6 +98,23 @@ impl Entry {
             None => self.files[i].to_string_lossy().into_owned(),
         }
     }
+
+    fn book_key(&self) -> String {
+        match &self.asin {
+            Some(asin) => format!("asin:{asin}"),
+            None => self
+                .files
+                .first()
+                .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Bookmark {
+    secs: f64,
+    label: String,
+    note: String,
 }
 
 /// A chapter of the whole book: inside one file, or a whole chapter file.
@@ -167,6 +184,8 @@ enum List {
     Shelf,
 }
 
+type NotesRx = mpsc::Receiver<(String, Result<Vec<audible::Annotation>, String>)>;
+
 pub struct Player {
     entries: Vec<Entry>,
     scanned_from: Option<PathBuf>,
@@ -180,8 +199,20 @@ pub struct Player {
     positions: HashMap<String, f64>,
     saved_at: Instant,
     sleep: Sleep,
-    /// Per file: where, and what to call it.
-    bookmarks: HashMap<String, Vec<(f64, String)>>,
+    /// Per file: where, and optional note.
+    bookmarks: HashMap<String, Vec<Bookmark>>,
+    /// Draft note entered beside the Bookmark button.
+    bookmark_note: String,
+    /// Currently edited bookmark note: `(file_key, index, text)`.
+    editing_mark: Option<(String, usize, String)>,
+    /// Cloud Audible annotations fetch in flight for `(asin, ...)`.
+    notes_job: Option<NotesRx>,
+    /// Per-book preferred speed.
+    speeds: HashMap<String, f32>,
+    /// Queued upcoming books (by first audio file path).
+    queue: Vec<PathBuf>,
+    /// Automatically play the next book in the same series when a book ends.
+    auto_next: bool,
     list: List,
     /// Set by the audio thread when the sound output fails, such as a Bluetooth dropout.
     hiccup: Arc<AtomicBool>,
@@ -207,6 +238,10 @@ fn bookmarks_file() -> PathBuf {
 
 fn positions_file() -> PathBuf {
     crate::config_dir().join("positions")
+}
+
+fn speeds_file() -> PathBuf {
+    crate::config_dir().join("speeds")
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -348,18 +383,46 @@ fn write_atomic(path: &Path, text: &str) {
     }
 }
 
-fn load_bookmarks() -> HashMap<String, Vec<(f64, String)>> {
-    let mut marks: HashMap<String, Vec<(f64, String)>> = HashMap::new();
+fn clean_field(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ").trim().to_owned()
+}
+
+fn parse_bookmark_line(line: &str) -> Option<(String, Bookmark)> {
+    let mut parts = line.splitn(4, '\t');
+    let secs = parts.next()?.parse().ok()?;
+    let path = parts.next()?.to_owned();
+    let label = parts.next()?.to_owned();
+    let note = parts.next().unwrap_or("").to_owned();
+    Some((path, Bookmark { secs, label, note }))
+}
+
+fn format_bookmark_line(path: &str, bm: &Bookmark) -> String {
+    let label = clean_field(&bm.label);
+    let note = clean_field(&bm.note);
+    if note.is_empty() {
+        format!("{:.0}\t{path}\t{label}\n", bm.secs)
+    } else {
+        format!("{:.0}\t{path}\t{label}\t{note}\n", bm.secs)
+    }
+}
+
+fn load_bookmarks() -> HashMap<String, Vec<Bookmark>> {
+    let mut marks: HashMap<String, Vec<Bookmark>> = HashMap::new();
     let text = fs::read_to_string(bookmarks_file()).unwrap_or_default();
     for line in text.lines() {
-        let mut parts = line.splitn(3, '\t');
-        if let (Some(secs), Some(path), Some(label)) = (parts.next(), parts.next(), parts.next())
-            && let Ok(secs) = secs.parse()
-        {
-            marks.entry(path.to_owned()).or_default().push((secs, label.to_owned()));
+        if let Some((path, bm)) = parse_bookmark_line(line) {
+            marks.entry(path).or_default().push(bm);
         }
     }
     marks
+}
+
+fn load_speeds() -> HashMap<String, f32> {
+    let text = fs::read_to_string(speeds_file()).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(s, k)| Some((k.to_owned(), clamp_speed(s.parse().ok()?))))
+        .collect()
 }
 
 /// A big round control button.
@@ -392,6 +455,12 @@ impl Player {
             saved_at: Instant::now(),
             sleep: Sleep::Off,
             bookmarks: load_bookmarks(),
+            bookmark_note: String::new(),
+            editing_mark: None,
+            notes_job: None,
+            speeds: load_speeds(),
+            queue: Vec::new(),
+            auto_next: false,
             list: List::Shelf,
             find_current: false,
             hiccup: Arc::new(AtomicBool::new(false)),
@@ -432,14 +501,55 @@ impl Player {
         if self.scanned_from.as_deref() == Some(root) {
             return;
         }
-        self.entries.clear();
-        self.track = None;
-        self.loading = None;
-        if let Some((sink, player)) = &mut self.device {
-            *player = rodio::Player::connect_new(sink.mixer());
+        self.scan_into_entries(root, false);
+    }
+
+    /// Refreshes the player shelf from `output` without interrupting active playback.
+    pub fn rescan_shelf(&mut self, output: &str) {
+        self.scan_into_entries(Path::new(output), true);
+    }
+
+    pub fn rescan_if_loaded(&mut self, output: &str) {
+        if self.scanned_from.is_some() {
+            self.rescan_shelf(output);
         }
+    }
+
+    fn scan_into_entries(&mut self, root: &Path, preserve_active: bool) {
+        let active_id = preserve_active
+            .then(|| {
+                self.track.as_ref().and_then(|t| {
+                    let e = self.entries.get(t.entry)?;
+                    Some((e.asin.clone(), e.files.first().cloned()))
+                })
+            })
+            .flatten();
+        self.entries.clear();
         scan(root, 5, &mut self.entries);
         self.scanned_from = Some(root.to_path_buf());
+        if let Some((asin, first_file)) = active_id {
+            let matched = self.entries.iter().position(|e| {
+                asin.as_ref().is_some_and(|a| e.asin.as_ref() == Some(a))
+                    || first_file.as_ref().is_some_and(|f| e.files.first() == Some(f))
+            });
+            if let Some(idx) = matched
+                && let Some(t) = &mut self.track
+            {
+                t.entry = idx;
+            } else if matched.is_none() {
+                self.track = None;
+                self.loading = None;
+                if let Some((sink, player)) = &mut self.device {
+                    *player = rodio::Player::connect_new(sink.mixer());
+                }
+            }
+        } else if !preserve_active {
+            self.track = None;
+            self.loading = None;
+            if let Some((sink, player)) = &mut self.device {
+                *player = rodio::Player::connect_new(sink.mixer());
+            }
+        }
         self.adopt_keys();
         if let Some(m) = &mut self.media {
             m.mark_dirty();
@@ -452,8 +562,7 @@ impl Player {
         self.ensure_scanned(root);
         let found = find_entry(&self.entries, asin, title).or_else(|| {
             // Re-scan if missing in case the book was just freed since our last scan.
-            self.scanned_from = None;
-            self.ensure_scanned(root);
+            self.scan_into_entries(root, false);
             find_entry(&self.entries, asin, title)
         });
         let Some(i) = found else {
@@ -477,10 +586,17 @@ impl Player {
         (t.file < entry.files.len()).then(|| entry.key(t.file))
     }
 
-    /// Moves spots and bookmarks saved under a file's path to its ASIN key, once per book.
+    /// Moves spots, bookmarks and speeds saved under a file's path to its ASIN key, once per book.
     fn adopt_keys(&mut self) {
         let mut moved = false;
+        let mut speed_moved = false;
         for entry in self.entries.iter().filter(|e| e.asin.is_some()) {
+            if let Some(first) = entry.files.first()
+                && let Some(speed) = self.speeds.remove(&first.to_string_lossy().into_owned())
+            {
+                self.speeds.entry(entry.book_key()).or_insert(speed);
+                speed_moved = true;
+            }
             for (i, file) in entry.files.iter().enumerate() {
                 let path = file.to_string_lossy().into_owned();
                 if let Some(spot) = self.positions.remove(&path) {
@@ -496,6 +612,9 @@ impl Player {
         if moved {
             self.save();
             self.save_bookmarks();
+        }
+        if speed_moved {
+            self.save_speeds();
         }
     }
 
@@ -564,11 +683,35 @@ impl Player {
     fn save_bookmarks(&self) {
         let mut text = String::new();
         for (path, marks) in &self.bookmarks {
-            for (secs, label) in marks {
-                text.push_str(&format!("{secs:.0}\t{path}\t{label}\n"));
+            for bm in marks {
+                text.push_str(&format_bookmark_line(path, bm));
             }
         }
         write_atomic(&bookmarks_file(), &text);
+    }
+
+    fn save_speeds(&self) {
+        let text: String = self.speeds.iter().map(|(k, s)| format!("{s:.2}\t{k}\n")).collect();
+        write_atomic(&speeds_file(), &text);
+    }
+
+    fn apply_speed(&mut self, new_speed: f32, log: &mut Vec<String>) {
+        let clamped = clamp_speed(new_speed);
+        if (clamped - self.speed).abs() < 0.001 {
+            return;
+        }
+        // Measure where we were at the old speed, then carry on from there.
+        let spot = self.position();
+        self.speed = clamped;
+        if let Some(t) = &self.track
+            && let Some(entry) = self.entries.get(t.entry)
+        {
+            self.speeds.insert(entry.book_key(), clamped);
+            self.save_speeds();
+        }
+        if let Err(e) = self.restart(spot) {
+            log.push(e);
+        }
     }
 
     /// Opens a book. If it is already loaded, jumps immediately; otherwise probes off the UI thread.
@@ -633,6 +776,13 @@ impl Player {
         });
         self.list = List::Chapters;
         self.find_current = true;
+        if let Some(book_speed) = self
+            .entries
+            .get(loaded.entry)
+            .and_then(|e| self.speeds.get(&e.book_key()).copied())
+        {
+            self.speed = clamp_speed(book_speed);
+        }
         if let Err(e) = self.open_file(loaded.file, loaded.start) {
             log.push(e);
             return;
@@ -813,6 +963,11 @@ impl Player {
                     self.positions.remove(&entry_ref.key(f));
                 }
             }
+            let upcoming = next_queued_entry(&mut self.queue, &self.entries).or_else(|| {
+                self.auto_next
+                    .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
+                    .flatten()
+            });
             if let Some(t) = &mut self.track {
                 t.active = false;
                 t.file = 0;
@@ -822,7 +977,17 @@ impl Player {
                 *player = rodio::Player::connect_new(sink.mixer());
             }
             self.write_positions();
-            log.push("The end. Go free another one.".into());
+            if let Some(next_entry) = upcoming {
+                let next_name = self.entries[next_entry].name.clone();
+                self.track = None;
+                if let Err(e) = self.open(ctx, next_entry, 0, Some(0.0)) {
+                    log.push(e);
+                } else {
+                    log.push(format!("Up next: {next_name}"));
+                }
+            } else {
+                log.push("The end. Go free another one.".into());
+            }
         }
     }
 
@@ -874,6 +1039,24 @@ impl Player {
             self.remote = None;
             let here = self.book_spot().map_or(0.0, |(_, s)| s);
             self.offer = answer.filter(|remote| *remote > here + 30.0);
+        }
+        if let Some(Ok((asin, result))) = self.notes_job.as_ref().map(mpsc::Receiver::try_recv) {
+            self.notes_job = None;
+            match result {
+                Ok(notes) => {
+                    if let Some(t) = &self.track
+                        && t.asin.as_deref() == Some(asin.as_str())
+                        && let Some(entry) = self.entries.get(t.entry)
+                    {
+                        let added = merge_annotations(&mut self.bookmarks, entry, &t.lengths, &t.chapters, notes);
+                        if added > 0 {
+                            self.save_bookmarks();
+                        }
+                        log.push(format!("Pulled {added} new note(s) from Audible."));
+                    }
+                }
+                Err(e) => log.push(format!("Couldn't pull Audible notes: {e}")),
+            }
         }
         if self.playing() || matches!(self.sleep, Sleep::At(_)) {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1190,35 +1373,42 @@ impl Player {
         book_spot: f64,
         log: &mut Vec<String>,
     ) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Speed");
-            let before = self.speed;
+            let mut chosen = self.speed;
+            if ui.small_button("-").on_hover_text("Slower (-0.05×)").clicked() {
+                chosen = step_speed(chosen, -0.05);
+            }
             egui::ComboBox::from_id_salt("speed")
-                .selected_text(format!("{}x", self.speed))
+                .selected_text(speed_label(self.speed))
                 .show_ui(ui, |ui| {
-                    for speed in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
-                        ui.selectable_value(&mut self.speed, speed, format!("{speed}x"));
+                    for speed in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+                        ui.selectable_value(&mut chosen, speed, speed_label(speed));
                     }
                 });
-            if before != self.speed {
-                // Measure where we were at the old speed, then carry on from there.
-                let (new, old) = (self.speed, before);
-                self.speed = old;
-                let spot = self.position();
-                self.speed = new;
-                if let Err(e) = self.restart(spot) {
-                    log.push(e);
-                }
+            if ui.small_button("+").on_hover_text("Faster (+0.05×)").clicked() {
+                chosen = step_speed(chosen, 0.05);
             }
+            self.apply_speed(chosen, log);
             let file_idx = self.track.as_ref().map_or(0, |t| t.file);
             self.sleep_menu(ui, file_idx, chapter_end);
-            if ui.button("Bookmark").clicked()
+            let field = egui::TextEdit::singleline(&mut self.bookmark_note)
+                .hint_text("Optional note...")
+                .margin(4);
+            let enter =
+                ui.add(field.desired_width(130.0)).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button("Bookmark").clicked() || enter)
                 && let Some(key) = self.file_key()
             {
-                let label = chapter_title.replace(['\t', '\n', '\r'], " ");
+                let label = clean_field(chapter_title);
+                let note = clean_field(&std::mem::take(&mut self.bookmark_note));
                 let list = self.bookmarks.entry(key).or_default();
-                list.push((now, if label.is_empty() { "Bookmark".into() } else { label }));
-                list.sort_by(|a, b| a.0.total_cmp(&b.0));
+                list.push(Bookmark {
+                    secs: now,
+                    label: if label.is_empty() { "Bookmark".into() } else { label },
+                    note,
+                });
+                list.sort_by(|a, b| a.secs.total_cmp(&b.secs));
                 self.save_bookmarks();
                 log.push(format!("Bookmarked {}.", clock(book_spot)));
             }
@@ -1304,22 +1494,73 @@ impl Player {
 
     fn bookmark_list(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
         let Some(key) = self.file_key() else { return };
+        let asin = self.track.as_ref().and_then(|t| t.asin.clone());
+        let pulling = self.notes_job.is_some();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    asin.is_some() && !pulling,
+                    egui::Button::new(if pulling {
+                        "Pulling notes..."
+                    } else {
+                        "Pull Audible notes"
+                    }),
+                )
+                .on_hover_text("Merge bookmarks, clips and notes from your Audible account")
+                .clicked()
+                && let Some(asin) = asin
+            {
+                let (tx, rx) = mpsc::channel();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let res = library::client_for(&asin).and_then(|c| c.annotations(&asin));
+                    let _ = tx.send((asin, res));
+                    ctx.request_repaint();
+                });
+                self.notes_job = Some(rx);
+            }
+        });
         let marks = self.bookmarks.get(&key).cloned().unwrap_or_default();
         if marks.is_empty() {
             ui.colored_label(MUTED, "No bookmarks yet. Hit Bookmark when something good happens.");
             return;
         }
-        let (mut jump, mut remove) = (None, None);
+        let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, None, false);
         egui::ScrollArea::vertical()
             .id_salt("marks")
             .auto_shrink(false)
             .show(ui, |ui| {
-                for (i, (secs, label)) in marks.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.button(clock(*secs)).clicked() {
-                            jump = Some(*secs);
+                for (i, bm) in marks.iter().enumerate() {
+                    let is_editing = self
+                        .editing_mark
+                        .as_ref()
+                        .is_some_and(|(k, idx, _)| k == &key && *idx == i);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(clock(bm.secs)).clicked() {
+                            jump = Some(bm.secs);
                         }
-                        ui.label(label);
+                        ui.label(&bm.label);
+                        if is_editing {
+                            if let Some((_, _, buf)) = &mut self.editing_mark {
+                                ui.add(egui::TextEdit::singleline(buf).desired_width(180.0));
+                                if ui.small_button("save").clicked() {
+                                    save_edit = Some((i, buf.clone()));
+                                }
+                                if ui.small_button("cancel").clicked() {
+                                    cancel_edit = true;
+                                }
+                            }
+                        } else {
+                            if !bm.note.is_empty() {
+                                ui.colored_label(TEAL, &bm.note);
+                            }
+                            if ui
+                                .small_button(if bm.note.is_empty() { "note" } else { "edit" })
+                                .clicked()
+                            {
+                                start_edit = Some((i, bm.note.clone()));
+                            }
+                        }
                         if ui.small_button("toss").clicked() {
                             remove = Some(i);
                         }
@@ -1333,24 +1574,77 @@ impl Player {
                 self.sync_chapter_sleep();
             }
         }
+        if let Some((i, buf)) = start_edit {
+            self.editing_mark = Some((key.clone(), i, buf));
+        }
+        if cancel_edit {
+            self.editing_mark = None;
+        }
+        if let Some((i, text)) = save_edit
+            && let Some(list) = self.bookmarks.get_mut(&key)
+            && let Some(bm) = list.get_mut(i)
+        {
+            bm.note = clean_field(&text);
+            self.editing_mark = None;
+            self.save_bookmarks();
+        }
         if let Some(i) = remove
             && let Some(list) = self.bookmarks.get_mut(&key)
         {
             list.remove(i);
+            self.editing_mark = None;
             self.save_bookmarks();
         }
     }
 
     fn shelf(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
-        ui.horizontal(|ui| {
-            if ui.button("Rescan").clicked() {
-                self.scanned_from = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Rescan").clicked()
+                && let Some(root) = self.scanned_from.clone()
+            {
+                self.scan_into_entries(&root, true);
             }
+            ui.checkbox(&mut self.auto_next, "Auto-next series")
+                .on_hover_text("Play the next book in the same series when one finishes (when the queue is empty)");
             let search = egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Which one, boss?")
                 .margin(8);
             ui.add(search.desired_width(f32::INFINITY));
         });
+        if !self.queue.is_empty() {
+            let mut drop_q = None;
+            let mut move_up = None;
+            let mut clear_q = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(TEAL, format!("Up next ({}):", self.queue.len()));
+                for (q_idx, path) in self.queue.iter().enumerate() {
+                    let name = self
+                        .entries
+                        .iter()
+                        .find(|e| e.files.first() == Some(path))
+                        .map_or_else(|| name_of(Some(path)), |e| e.name.clone());
+                    ui.colored_label(ORANGE, format!("{}. {name}", q_idx + 1));
+                    if q_idx > 0 && ui.small_button("↑").clicked() {
+                        move_up = Some(q_idx);
+                    }
+                    if ui.small_button("×").clicked() {
+                        drop_q = Some(q_idx);
+                    }
+                }
+                if ui.small_button("Clear").clicked() {
+                    clear_q = true;
+                }
+            });
+            if let Some(q_idx) = move_up {
+                self.queue.swap(q_idx, q_idx - 1);
+            }
+            if let Some(q_idx) = drop_q {
+                self.queue.remove(q_idx);
+            }
+            if clear_q {
+                self.queue.clear();
+            }
+        }
         if self.entries.is_empty() {
             ui.colored_label(
                 MUTED,
@@ -1360,6 +1654,7 @@ impl Player {
         }
         let filter = self.filter.to_lowercase();
         let mut clicked = None;
+        let mut toggle_queue = None;
         egui::ScrollArea::vertical()
             .id_salt("listen")
             .auto_shrink(false)
@@ -1371,7 +1666,19 @@ impl Player {
                     }
                     let now = self.track.as_ref().is_some_and(|t| t.entry == i);
                     let saved = entry_saved_spot(&self.positions, entry);
+                    let first_path = entry.files.first().cloned();
+                    let queued = first_path.as_ref().is_some_and(|p| self.queue.contains(p));
                     ui.horizontal(|ui| {
+                        if let Some(path) = first_path {
+                            let label = if queued {
+                                egui::RichText::new("Queued").color(TEAL)
+                            } else {
+                                egui::RichText::new("+ Next")
+                            };
+                            if ui.small_button(label).clicked() {
+                                toggle_queue = Some(path);
+                            }
+                        }
                         let mut title = egui::RichText::new(&entry.name);
                         if now {
                             title = title.color(ORANGE);
@@ -1391,6 +1698,13 @@ impl Player {
                     });
                 }
             });
+        if let Some(path) = toggle_queue {
+            if let Some(pos) = self.queue.iter().position(|p| p == &path) {
+                self.queue.remove(pos);
+            } else {
+                self.queue.push(path);
+            }
+        }
         if let Some(i) = clicked {
             // For chapter files, carry on in the last one you were in.
             let entry = &self.entries[i];
@@ -1539,6 +1853,122 @@ fn find_entry(entries: &[Entry], asin: &str, title: &str) -> Option<usize> {
         .position(|e| e.name.eq_ignore_ascii_case(title) || clean(&e.name).to_lowercase() == clean_title)
 }
 
+fn atempo_filter(speed: f32) -> String {
+    let s = clamp_speed(speed);
+    if s <= 2.0 {
+        format!("atempo={s:.2}")
+    } else {
+        format!("atempo=2.0,atempo={:.2}", s / 2.0)
+    }
+}
+
+fn step_speed(speed: f32, delta: f32) -> f32 {
+    let base = clamp_speed(speed);
+    clamp_speed(((base + delta) * 20.0).round() / 20.0)
+}
+
+fn speed_label(speed: f32) -> String {
+    let s = clamp_speed(speed);
+    let formatted = format!("{s:.2}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}x")
+}
+
+fn book_to_file_offset(lengths: &[f64], book_secs: f64) -> (usize, f64) {
+    let mut rest = book_secs.max(0.0);
+    let mut file = 0;
+    while file + 1 < lengths.len() && rest >= lengths[file] {
+        rest -= lengths[file];
+        file += 1;
+    }
+    (file, rest)
+}
+
+fn merge_annotations(
+    bookmarks: &mut HashMap<String, Vec<Bookmark>>,
+    entry: &Entry,
+    lengths: &[f64],
+    chapters: &[Mark],
+    items: Vec<audible::Annotation>,
+) -> usize {
+    let mut added = 0;
+    for ann in items {
+        if !ann.start.is_finite() || ann.start < 0.0 || lengths.is_empty() {
+            continue;
+        }
+        let (file, secs) = book_to_file_offset(lengths, ann.start);
+        if file >= entry.files.len() {
+            continue;
+        }
+        let key = entry.key(file);
+        let label = chapters
+            .iter()
+            .rposition(|c| c.file < file || (c.file == file && c.start <= secs + 0.5))
+            .and_then(|i| chapters.get(i))
+            .map(|c| clean_field(&c.title))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Audible {}", ann.kind));
+        let raw_note = if ann.note.trim().is_empty() {
+            &ann.title
+        } else {
+            &ann.note
+        };
+        let note = clean_field(raw_note);
+        let list = bookmarks.entry(key).or_default();
+        let dup = list
+            .iter()
+            .any(|b| (b.secs - secs).abs() < 2.0 && b.label == label && b.note == note);
+        if !dup {
+            list.push(Bookmark { secs, label, note });
+            list.sort_by(|a, b| a.secs.total_cmp(&b.secs));
+            added += 1;
+        }
+    }
+    added
+}
+
+fn next_queued_entry(queue: &mut Vec<PathBuf>, entries: &[Entry]) -> Option<usize> {
+    while !queue.is_empty() {
+        let path = queue.remove(0);
+        if let Some(i) = entries.iter().position(|e| e.files.first() == Some(&path)) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn next_in_series(entries: &[Entry], current_idx: usize, cache_path: &Path) -> Option<usize> {
+    let current = entries.get(current_idx)?;
+    let text = fs::read_to_string(cache_path).ok()?;
+    let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+    let meta_for = |e: &Entry| -> Option<(String, f64)> {
+        let wanted = clean(&e.name).to_lowercase();
+        let item = items.iter().find(|item| {
+            e.asin.as_deref() == item["asin"].as_str()
+                || item["title"]
+                    .as_str()
+                    .is_some_and(|t| clean(t).to_lowercase() == wanted)
+        })?;
+        let series = item["series"].as_str()?.trim();
+        if series.is_empty() {
+            return None;
+        }
+        let seq: f64 = item["sequence"].as_str()?.trim().parse().ok()?;
+        Some((series.to_lowercase(), seq))
+    };
+    let (cur_series, cur_seq) = meta_for(current)?;
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != current_idx)
+        .filter_map(|(i, e)| {
+            let (s, seq) = meta_for(e)?;
+            (s == cur_series && seq > cur_seq).then_some((i, seq))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1658,5 +2088,112 @@ mod tests {
         ];
         assert_eq!(find_entry(&entries, "B001", "Other"), Some(0));
         assert_eq!(find_entry(&entries, "B999", "What You Want:"), Some(1));
+    }
+
+    #[test]
+    fn speed_helpers_step_format_and_chain_atempo() {
+        assert_eq!(step_speed(1.0, 0.05), 1.05);
+        assert_eq!(step_speed(1.05, 0.05), 1.1);
+        assert_eq!(step_speed(3.0, 0.05), 3.0);
+        assert_eq!(step_speed(0.5, -0.05), 0.5);
+        assert_eq!(speed_label(1.0), "1x");
+        assert_eq!(speed_label(1.25), "1.25x");
+        assert_eq!(speed_label(1.5), "1.5x");
+        assert_eq!(atempo_filter(1.5), "atempo=1.50");
+        assert_eq!(atempo_filter(3.0), "atempo=2.0,atempo=1.50");
+    }
+
+    #[test]
+    fn bookmark_lines_and_audible_annotations_merge_cleanly() {
+        let legacy = "42\tasin:B1#0\tChapter 1";
+        let (path, bm) = parse_bookmark_line(legacy).unwrap();
+        assert_eq!(path, "asin:B1#0");
+        assert_eq!(bm.note, "");
+
+        let rich = format_bookmark_line(
+            "asin:B1#0",
+            &Bookmark {
+                secs: 42.0,
+                label: "Ch\t1".into(),
+                note: "good\nline".into(),
+            },
+        );
+        let (_, back) = parse_bookmark_line(rich.trim_end()).unwrap();
+        assert_eq!(back.label, "Ch 1");
+        assert_eq!(back.note, "good line");
+
+        let entry = Entry {
+            name: "Book".into(),
+            author: "A".into(),
+            files: vec![PathBuf::from("01.m4b"), PathBuf::from("02.m4b")],
+            asin: Some("B1".into()),
+        };
+        let lengths = [100.0, 100.0];
+        let chapters = vec![Mark {
+            title: "Two".into(),
+            file: 1,
+            start: 0.0,
+            end: 100.0,
+        }];
+        let mut map = HashMap::new();
+        let anns = vec![audible::Annotation {
+            kind: "note",
+            start: 125.0,
+            end: None,
+            created: String::new(),
+            title: "Clip".into(),
+            note: "Great part".into(),
+        }];
+        assert_eq!(merge_annotations(&mut map, &entry, &lengths, &chapters, anns), 1);
+        assert_eq!(
+            map.get(&entry.key(1)).unwrap(),
+            &[Bookmark {
+                secs: 25.0,
+                label: "Two".into(),
+                note: "Great part".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn queue_and_series_advance_picks_next_entry() {
+        let dir = std::env::temp_dir().join(format!("bookworm-series-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("library.json");
+        fs::write(
+            &cache,
+            r#"[
+                {"asin": "B1", "title": "First", "series": "Space", "sequence": "1"},
+                {"asin": "B2", "title": "Second", "series": "Space", "sequence": "2"},
+                {"asin": "B3", "title": "Other", "series": "Fantasy", "sequence": "1"}
+            ]"#,
+        )
+        .unwrap();
+        let entries = vec![
+            Entry {
+                name: "First".into(),
+                author: "A".into(),
+                files: vec![PathBuf::from("1.m4b")],
+                asin: Some("B1".into()),
+            },
+            Entry {
+                name: "Other".into(),
+                author: "A".into(),
+                files: vec![PathBuf::from("other.m4b")],
+                asin: Some("B3".into()),
+            },
+            Entry {
+                name: "Second".into(),
+                author: "A".into(),
+                files: vec![PathBuf::from("2.m4b")],
+                asin: Some("B2".into()),
+            },
+        ];
+        assert_eq!(next_in_series(&entries, 0, &cache), Some(2));
+        let mut q = vec![PathBuf::from("missing.m4b"), PathBuf::from("other.m4b")];
+        assert_eq!(next_queued_entry(&mut q, &entries), Some(1));
+        assert!(q.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

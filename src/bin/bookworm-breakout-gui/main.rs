@@ -14,7 +14,7 @@ use bookworm_breakout::{CANCELLED, Meta, Options, audible, book_dir, inputs, pla
 use eframe::egui;
 use library::{Book, Show, Sort};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -37,6 +37,8 @@ pub enum Msg {
     Progress(f32),
     /// Audiobookshelf libraries, as (id, name).
     Libraries(Vec<(String, String)>),
+    /// Results of `shelf::self_check()`: (step name, error message if failed).
+    SelfCheck(Vec<(&'static str, Option<String>)>),
     /// A newer release's tag.
     Update(String),
     Idle,
@@ -122,6 +124,10 @@ pub struct App {
     covers: HashMap<String, egui::TextureHandle>,
     /// Owning account display label per ASIN when more than one account is signed in.
     book_accounts: HashMap<String, String>,
+    /// Expanded podcast show names in the Library view.
+    open_shows: HashSet<String>,
+    /// Results from the last connection self-check on the Setup tab.
+    self_check: Vec<(&'static str, Option<String>)>,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
     accounts: Vec<(PathBuf, String)>,
     /// The sign-in under way adds an account instead of replacing the main one.
@@ -188,6 +194,8 @@ impl App {
             batch_tag: String::new(),
             covers: HashMap::new(),
             book_accounts: HashMap::new(),
+            open_shows: HashSet::new(),
+            self_check: Vec::new(),
             accounts: Vec::new(),
             adding: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -241,6 +249,8 @@ impl App {
         self.books.clear();
         self.covers.clear();
         self.book_accounts.clear();
+        self.open_shows.clear();
+        self.self_check.clear();
         self.accounts.clear();
         self.adding = false;
         self.login = None;
@@ -276,11 +286,13 @@ impl App {
                         .push(format!("Audiobookshelf answered: {} book librar(ies).", list.len()));
                     self.abs_libraries = list;
                 }
+                Msg::SelfCheck(results) => self.self_check = results,
                 Msg::Update(tag) => self.update = Some(tag),
                 Msg::Idle => {
                     self.busy = false;
                     self.progress = None;
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
+                    self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;
                         self.sync(ctx);
@@ -397,6 +409,34 @@ impl App {
                     }
                 }
                 self.switch_account(ui);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Check connection")
+                        .on_hover_text("Read-only check: sign-in, library, activation bytes, and licence request")
+                        .clicked()
+                    {
+                        self.job(ui.ctx(), |send| {
+                            let report: Vec<(&'static str, Option<String>)> = library::self_check()
+                                .into_iter()
+                                .map(|(step, res)| {
+                                    match &res {
+                                        Ok(()) => send.log(format!("ok    {step}")),
+                                        Err(e) => send.log(format!("FAIL  {step}: {e}")),
+                                    }
+                                    (step, res.err())
+                                })
+                                .collect();
+                            send.send(Msg::SelfCheck(report));
+                        });
+                    }
+                });
+                for (step, err) in &self.self_check {
+                    match err {
+                        None => ui.colored_label(TEAL, format!("✓ {step}")),
+                        Some(e) => ui.colored_label(PINK, format!("✗ {step}: {e}")),
+                    };
+                }
                 return;
             }
             self.sign_in(ui);
@@ -461,6 +501,33 @@ impl App {
             if self.saved.tray && ui.button("Check now").clicked() {
                 self.saved.save();
                 background::launch(true);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Alert topic (ntfy)");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.saved.ntfy)
+                        .hint_text("https://ntfy.sh/my-topic")
+                        .desired_width(260.0),
+                )
+                .on_hover_text("Optional ntfy topic URL notified on new arrivals or failed checks")
+                .lost_focus()
+            {
+                self.saved.save();
+            }
+            let can_test = background::valid_ntfy_url(&self.saved.ntfy).is_some();
+            if ui.add_enabled(can_test, egui::Button::new("Test alert")).clicked() {
+                self.saved.save();
+                let url = self.saved.ntfy.clone();
+                self.job(ui.ctx(), move |send| {
+                    send.log(
+                        match background::send_ntfy(&url, "Bookworm Breakout", "Test alert from Bookworm.") {
+                            Ok(()) => "Sent a test alert to ntfy.".into(),
+                            Err(e) => e,
+                        },
+                    );
+                });
             }
         });
     }

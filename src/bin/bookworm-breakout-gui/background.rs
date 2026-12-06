@@ -127,7 +127,12 @@ fn round(send: &Send, s: &settings::Settings) -> String {
     }
     let mut books = match library::fetch_list() {
         Ok(books) => books,
-        Err(e) => return format!("Couldn't reach Audible: {e}"),
+        Err(e) => {
+            let msg = format!("Couldn't reach Audible: {e}");
+            notify(&msg);
+            let _ = send_ntfy(&s.ntfy, "Bookworm check failed", &msg);
+            return msg;
+        }
     };
     library::refresh(&mut books, &s.source, &s.output, &s.template);
     let new = library::pick_new(&mut books);
@@ -146,8 +151,37 @@ fn round(send: &Send, s: &settings::Settings) -> String {
     let summary = tally.summary(new);
     if tally.freed > 0 || tally.failed > 0 {
         notify(&summary);
+        let title = if tally.failed > 0 {
+            "Bookworm watcher issue"
+        } else {
+            "Bookworm watcher"
+        };
+        let _ = send_ntfy(&s.ntfy, title, &summary);
     }
     summary
+}
+
+pub fn valid_ntfy_url(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://")).then_some(trimmed)
+}
+
+pub fn send_ntfy(url: &str, title: &str, text: &str) -> Result<(), String> {
+    let Some(target) = valid_ntfy_url(url) else {
+        if url.trim().is_empty() {
+            return Ok(());
+        }
+        return Err("Alert address must start with http:// or https://".into());
+    };
+    ureq::post(target)
+        .config()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .header("Title", title)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .send(text)
+        .map(|_| ())
+        .map_err(|e| format!("ntfy: {e}"))
 }
 
 fn notify(text: &str) {
@@ -388,5 +422,21 @@ mod tests {
         drop(first);
         assert!(WorkerLock::acquire_at(&path).is_some());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_ntfy_url_requires_http_or_https() {
+        assert_eq!(
+            valid_ntfy_url("  https://ntfy.sh/books "),
+            Some("https://ntfy.sh/books")
+        );
+        assert_eq!(
+            valid_ntfy_url("http://localhost:8080/topic"),
+            Some("http://localhost:8080/topic")
+        );
+        assert_eq!(valid_ntfy_url(""), None);
+        assert_eq!(valid_ntfy_url("ftp://example.com/x"), None);
+        assert!(send_ntfy("", "t", "body").is_ok());
+        assert!(send_ntfy("notaurl", "t", "body").is_err());
     }
 }

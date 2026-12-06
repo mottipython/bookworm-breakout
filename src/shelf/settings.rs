@@ -32,6 +32,8 @@ pub struct Settings {
     /// Playback speed and volume remembered by the desktop player.
     pub speed: f32,
     pub volume: f32,
+    /// Optional ntfy topic URL for background watcher alerts.
+    pub ntfy: String,
 }
 
 impl Default for Settings {
@@ -57,6 +59,7 @@ impl Default for Settings {
             small_downloads: false,
             speed: 1.0,
             volume: 1.0,
+            ntfy: String::new(),
         }
     }
 }
@@ -144,23 +147,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_default_speed_and_volume_when_missing() {
+    fn settings_default_speed_volume_and_ntfy_when_missing() {
         let parsed: Settings = serde_json::from_str(r#"{"mp3": true}"#).unwrap();
         assert!(parsed.mp3);
         assert_eq!(parsed.speed, 1.0);
         assert_eq!(parsed.volume, 1.0);
+        assert_eq!(parsed.ntfy, "");
     }
 
     #[test]
-    fn settings_round_trips_speed_and_volume() {
+    fn settings_round_trips_speed_volume_and_ntfy() {
         let s = Settings {
             speed: 1.75,
             volume: 0.65,
+            ntfy: "https://ntfy.sh/bookworm-test".into(),
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.speed, 1.75);
         assert_eq!(back.volume, 0.65);
+        assert_eq!(back.ntfy, "https://ntfy.sh/bookworm-test");
     }
 }
