@@ -92,10 +92,11 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
         }
         "--list" => {
             let words = rest.join(" ").to_lowercase();
-            for book in shelf_now(&s)?
-                .iter()
-                .filter(|b| b.details().to_lowercase().contains(&words))
-            {
+            for book in shelf_now(&s)?.iter().filter(|b| {
+                format!("{} {} {}", b.asin, b.meta.title, b.details())
+                    .to_lowercase()
+                    .contains(&words)
+            }) {
                 let state = if book.wished {
                     "wished"
                 } else if book.freed {
