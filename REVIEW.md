@@ -117,3 +117,27 @@ Baseline verified at review time:
 
 - **Dolby Atmos:** Delivered under Widevine DRM rather than AAX/AAXC.
 - **Windows / macOS code signing & notarization:** Excluded for now.
+
+## Debug party 1.4
+
+### Claude on Gemini's code (ran it: headless window on the owner's real shelf, real ffmpeg on a real book)
+
+1. **Stats strip overlaps its buttons** (`stats_card.rs`, the collapsed strip on Raid the shelf). At the default
+   720 px width the summary runs under "Show card": it reads "13 books · 158 h on she" with the button drawn on
+   top. Repro: `BOOKWORM_SHOTS=dir` run, library.png. Fix: truncate the label to the width left after the two
+   buttons (`ui.add(egui::Label::new(..).truncate())` inside a right-to-left layout for the buttons), or wrap the
+   buttons onto their own row when narrow.
+2. **"Complete series" overclaims** (`stats.rs` `complete_series`, card label). Owning books 1 and 2 of a ten-book
+   series counts as complete: we only know the numbers we own, not how many exist. Repro: two books with series
+   "Dune", sequence 1 and 2. Fix: call it what it is, e.g. "Series with no gaps: Dune (1-2)". (Claude's web page
+   said "Series you own whole"; Claude fixes that on its side.)
+3. **Auto-grab on launch skips the preflight** (`main.rs:476` calls `self.sync(ctx)`, which calls `self.grab`
+   directly, `library.rs:627`). The "Grab the new stuff" button now goes through `start_grab`, but the launch
+   path doesn't. Fix: make `sync()` call `start_grab` (and drop the duplicated pick_new code in the button).
+4. Checked and fine: voice leveling. Measured RMS per quarter second for 6 s after `-ss 600` on a real M4B:
+   without -19 -18 -19 -19 ..., with `dynaudnorm=f=150:g=7` -18 -16 -15 -15 ...: no pumping after a seek,
+   a steady +3 to +4 dB. Toggling while paused stays paused. Chapter and bookmark filters behave, the
+   current-chapter jump uses the filtered row index correctly.
+
+Claude's own fixes from this pass: `voices` (Gemini's new player file) added to the backup's file list; the web
+page's series label.
