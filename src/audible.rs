@@ -1250,6 +1250,7 @@ pub fn plain_copy_left() -> Option<PathBuf> {
 const SEALED: &[u8] = b"bookworm-sealed-v1\n";
 
 /// The 32-byte key that seals the sign-in, kept in the system keyring and made on first use.
+#[cfg(feature = "keyring")]
 fn keyring_key(create: bool) -> Result<[u8; 32]> {
     let entry = keyring::Entry::new("bookworm-breakout", "sign-in key").map_err(|e| format!("keyring: {e}"))?;
     match entry.get_secret() {
@@ -1264,6 +1265,12 @@ fn keyring_key(create: bool) -> Result<[u8; 32]> {
         }
         Err(e) => Err(format!("keyring: {e}")),
     }
+}
+
+/// Built without a keyring (the server image): sign-ins stay plain mode-600 files.
+#[cfg(not(feature = "keyring"))]
+fn keyring_key(_create: bool) -> Result<[u8; 32]> {
+    Err("keyring: not in this build".into())
 }
 
 fn gcm(key: &[u8; 32]) -> Result<aead::LessSafeKey> {

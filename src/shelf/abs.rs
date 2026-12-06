@@ -1,5 +1,5 @@
 //! Telling an Audiobookshelf server to pick up newly freed books.
-use bookworm_breakout::Result;
+use crate::Result;
 
 #[derive(Clone, Default)]
 pub struct Server {

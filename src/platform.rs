@@ -71,6 +71,20 @@ pub fn open_url(url: &str) {
     let _ = opener.arg(url).spawn();
 }
 
+/// Settings, ledgers and marks. `BOOKWORM_CONFIG_DIR` moves it (the server image uses `/config`).
+pub fn config_dir() -> PathBuf {
+    env::var_os("BOOKWORM_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| home().join(".config/bookworm-breakout"), PathBuf::from)
+}
+
+/// The library list and covers. `BOOKWORM_CACHE_DIR` moves it.
+pub fn cache_dir() -> PathBuf {
+    env::var_os("BOOKWORM_CACHE_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| home().join(".cache/bookworm-breakout"), PathBuf::from)
+}
+
 /// Where audible-cli keeps its sign-in.
 pub fn audible_dir() -> PathBuf {
     if let Some(dir) = env::var_os("AUDIBLE_CONFIG_DIR") {

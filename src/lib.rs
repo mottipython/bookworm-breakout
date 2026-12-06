@@ -14,6 +14,7 @@ use std::{
 pub mod audible;
 pub mod platform;
 pub mod report;
+pub mod shelf;
 use platform::{command, tool};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -929,6 +930,25 @@ pub fn merged_chapters(books: &[(String, f64, Vec<Chapter>)]) -> Vec<Chapter> {
         offset += seconds;
     }
     out
+}
+
+/// The details a glued book gets: the first book's, titled after the output file, without a blurb.
+pub fn glued_meta(first: Meta, output: &Path) -> Meta {
+    Meta {
+        title: output.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        description: String::new(),
+        ..first
+    }
+}
+
+/// [`merge`] with the details taken from the first book, as the window, CLI and server all do.
+pub fn glue(files: &[PathBuf], output: &Path, progress: &dyn Fn(f32) -> bool) -> Result<String> {
+    let first = files
+        .first()
+        .and_then(|f| probe(f).ok())
+        .map(|i| i.meta)
+        .unwrap_or_default();
+    merge(files, output, &glued_meta(first, output), progress)
 }
 
 /// Glues freed books (all M4B or all MP3, same sound settings) into one file without re-encoding.
