@@ -828,6 +828,12 @@ impl Player {
         Ok(())
     }
 
+    pub fn pause(&self) {
+        if let Some((_, p)) = &self.device {
+            p.pause();
+        }
+    }
+
     /// Play or pause; reconnects the sound output if it went away.
     fn toggle(&mut self, log: &mut Vec<String>) {
         let idle = self.device.as_ref().is_none_or(|(_, p)| p.empty());

@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod background;
+mod shots;
 pub(crate) use bookworm_breakout::shelf::{abs, export, marks, settings};
 mod library;
 mod media;
@@ -111,6 +112,7 @@ pub struct App {
     abs_libraries: Vec<(String, String)>,
     pending_sync: bool,
     started: bool,
+    shots: Option<shots::Shots>,
     confirm_switch: bool,
     confirm_drop: Option<PathBuf>,
     deregister_on_signout: bool,
@@ -189,6 +191,7 @@ impl App {
             abs_libraries: Vec::new(),
             pending_sync: false,
             started: false,
+            shots: shots::Shots::from_env(),
             confirm_switch: false,
             confirm_drop: None,
             deregister_on_signout: false,
@@ -218,6 +221,9 @@ impl App {
 
     /// Remembers the folders and format for next time.
     fn save_settings(&mut self) {
+        if self.shots.is_some() {
+            return;
+        }
         self.sync_saved_fields();
         self.saved.save();
     }
@@ -348,6 +354,7 @@ impl App {
         let mut drop = None;
         for (i, (path, label)) in self.accounts.iter().enumerate() {
             ui.horizontal(|ui| {
+                let label = if self.shots.is_some() { "Bookworm (us)" } else { label };
                 ui.colored_label(MUTED, format!("Signed in: {label}"));
                 if i > 0 && self.confirm_drop.as_ref() != Some(path) && ui.small_button("Sign this one out").clicked() {
                     self.confirm_drop = Some(path.clone());
@@ -423,7 +430,7 @@ impl App {
             if signed_in() {
                 ui.colored_label(MUTED, "Signed in to Audible. Go raid your shelf.");
                 self.accounts(ui);
-                if let Some(plain) = audible::plain_copy_left() {
+                if let Some(plain) = audible::plain_copy_left().filter(|_| self.shots.is_none()) {
                     ui.colored_label(
                         MUTED,
                         format!(
@@ -1002,6 +1009,7 @@ impl eframe::App for App {
                 Tab::Convert | Tab::Listen => self.convert_tab(ui),
             });
         });
+        self.shots(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1033,7 +1041,11 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
         renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("Bookworm Breakout")
-            .with_inner_size([820.0, 700.0])
+            .with_inner_size(if std::env::var_os("BOOKWORM_SHOTS").is_some() {
+                [720.0, 900.0]
+            } else {
+                [820.0, 700.0]
+            })
             .with_min_inner_size([680.0, 560.0])
             .with_icon(eframe::icon_data::from_png_bytes(ICON).unwrap_or_default())
             .with_app_id("io.github.mottipython.BookwormBreakout"),
