@@ -309,6 +309,52 @@ impl Client {
         self.domain
     }
 
+    /// A fresh bearer token from the stored refresh token. Requests are signed with the device
+    /// key instead, so only account calls such as [`Client::deregister`] need one.
+    fn access_token(&self) -> Result<String> {
+        let refresh = self.auth.rest.get("refresh_token").and_then(Value::as_str);
+        let refresh = refresh.ok_or("this sign-in has no refresh token")?;
+        let mut reply = ureq::post(format!("https://api.amazon.{}/auth/token", self.domain))
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
+            .send_form([
+                ("app_name", "Audible"),
+                ("app_version", APP_VERSION),
+                ("source_token", refresh),
+                ("requested_token_type", "access_token"),
+                ("source_token_type", "refresh_token"),
+            ])
+            .map_err(|e| e.to_string())?;
+        let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_str(&text).unwrap_or_default();
+        value["access_token"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("Amazon wouldn't refresh the sign-in ({})", reply.status().as_u16()))
+    }
+
+    /// Removes this computer from the account's devices, as signing out of the Audible app does.
+    /// The sign-in file is useless afterwards.
+    pub fn deregister(&self) -> Result<()> {
+        let token = self.access_token()?;
+        let reply = ureq::post(format!("https://api.amazon.{}/auth/deregister", self.domain))
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
+            .header("Authorization", &format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .send(json!({"deregister_all_existing_accounts": false}).to_string())
+            .map_err(|e| e.to_string())?;
+        if reply.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("Amazon kept this device ({})", reply.status().as_u16()))
+        }
+    }
+
     /// The three `x-adp-*` headers for one request; `path` includes the query string.
     pub fn sign(&self, method: &str, path: &str, body: &[u8], now: SystemTime) -> Result<[(&'static str, String); 3]> {
         let date = timestamp(now);
@@ -1403,6 +1449,13 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "talks to Amazon with a real account"]
+    fn refreshes_the_access_token() {
+        let token = Client::stored().unwrap().access_token().unwrap();
+        assert!(token.starts_with("Atna|"), "unexpected token shape");
+    }
 
     #[test]
     fn broken_off_downloads_resume() {
