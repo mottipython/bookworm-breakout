@@ -4,14 +4,31 @@ on:
   schedule:
     - cron: "23 7 * * *"
   workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Only send a test push to the phone, skip the canary"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  test-alert:
+    if: github.ref == 'refs/heads/master' && inputs.test_alert
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Send a test push
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          [ -n "$NTFY_TOPIC" ] || { echo "::error::NTFY_TOPIC secret is missing"; exit 1; }
+          curl -fsS -o /dev/null -H "Title: Bookworm canary test" -H "Tags: books,white_check_mark" \
+            --data-binary "GitHub can reach your phone. When Amazon breaks something, you'll hear it here." "https://ntfy.sh/$NTFY_TOPIC"
+
   canary:
     # The secret is never exposed to pull requests or other branches.
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.test_alert))
     runs-on: ubuntu-22.04
     permissions:
       contents: read
