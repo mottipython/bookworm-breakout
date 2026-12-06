@@ -34,6 +34,8 @@ pub struct Settings {
     pub volume: f32,
     /// Optional ntfy topic URL for background watcher alerts.
     pub ntfy: String,
+    /// Move locked downloads to the OS trash once conversion verifies OK.
+    pub trash_locked: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             speed: 1.0,
             volume: 1.0,
             ntfy: String::new(),
+            trash_locked: false,
         }
     }
 }
@@ -74,6 +77,7 @@ impl Settings {
             name: self.name.clone(),
             mp3_kbps: self.mp3_kbps,
             mono: self.mono,
+            trash_locked: self.trash_locked,
         }
     }
 
@@ -86,7 +90,9 @@ impl Settings {
             name,
             mp3_kbps,
             mono,
+            trash_locked,
         } = options.clone();
+        self.trash_locked = trash_locked;
         (self.mp3, self.split, self.template, self.name, self.mp3_kbps, self.mono) =
             (mp3, split, template, name, mp3_kbps, mono);
     }
@@ -153,6 +159,8 @@ mod tests {
         assert_eq!(parsed.speed, 1.0);
         assert_eq!(parsed.volume, 1.0);
         assert_eq!(parsed.ntfy, "");
+        assert!(!parsed.trash_locked);
+        assert!(!parsed.options().trash_locked);
     }
 
     #[test]
@@ -161,6 +169,7 @@ mod tests {
             speed: 1.75,
             volume: 0.65,
             ntfy: "https://ntfy.sh/bookworm-test".into(),
+            trash_locked: true,
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
@@ -168,5 +177,7 @@ mod tests {
         assert_eq!(back.speed, 1.75);
         assert_eq!(back.volume, 0.65);
         assert_eq!(back.ntfy, "https://ntfy.sh/bookworm-test");
+        assert!(back.trash_locked);
+        assert!(back.options().trash_locked);
     }
 }

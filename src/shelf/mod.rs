@@ -5,7 +5,10 @@ pub mod export;
 pub mod marks;
 pub mod settings;
 
-use crate::{CANCELLED, Meta, Options, Result, audible, book_dir, convert, is_book, strip_html};
+use crate::{
+    CANCELLED, Meta, Options, Result, asin_of, audible, book_dir, convert, has_extension, is_book, is_locked,
+    locked_sidecars, strip_html, trash_locked,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -738,6 +741,158 @@ fn check_with(client: Result<audible::Client>) -> Vec<(&'static str, Result<()>)
     steps
 }
 
+/// Space held by locked Audible downloads and stale `.part` files in the downloads folder.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SourceStorage {
+    pub locked_files: usize,
+    pub locked_bytes: u64,
+    pub freed_locked_files: usize,
+    pub freed_locked_bytes: u64,
+    pub freed_inputs: Vec<PathBuf>,
+    pub part_files: usize,
+    pub part_bytes: u64,
+    pub parts: Vec<PathBuf>,
+}
+
+impl SourceStorage {
+    pub fn cleanable_files(&self) -> usize {
+        self.freed_locked_files + self.part_files
+    }
+
+    pub fn cleanable_bytes(&self) -> u64 {
+        self.freed_locked_bytes + self.part_bytes
+    }
+}
+
+/// Scans `source` for locked `.aax`/`.aaxc` downloads (+ sidecars) and stale `.part` files,
+/// splitting out locked downloads whose ASIN already appears freed in `output`, the `freed`
+/// ledger, or `extra_freed`.
+pub fn source_storage(source: &Path, output: &Path, extra_freed: &HashSet<String>) -> SourceStorage {
+    let mut freed = ledger("freed");
+    freed.extend(freed_asins(output, 4));
+    freed.extend(extra_freed.iter().cloned());
+    source_storage_from(source, &freed)
+}
+
+fn source_storage_from(source: &Path, freed_asins: &HashSet<String>) -> SourceStorage {
+    let mut storage = SourceStorage::default();
+    let mut counted_all = HashSet::new();
+    let mut counted_freed = HashSet::new();
+    let mut entries: Vec<PathBuf> = fs::read_dir(source)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if !path.is_file() {
+            continue;
+        }
+        if is_locked(&path) {
+            let group = locked_sidecars(&path);
+            let group_bytes: u64 = group
+                .iter()
+                .filter(|p| counted_all.insert((*p).clone()))
+                .filter_map(|p| fs::metadata(p).ok())
+                .map(|m| m.len())
+                .sum();
+            storage.locked_files += 1;
+            storage.locked_bytes = storage.locked_bytes.saturating_add(group_bytes);
+            if asin_of(&path).is_some_and(|a| freed_asins.contains(&a)) {
+                let freed_bytes: u64 = group
+                    .iter()
+                    .filter(|p| counted_freed.insert((*p).clone()))
+                    .filter_map(|p| fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .sum();
+                storage.freed_locked_files += 1;
+                storage.freed_locked_bytes = storage.freed_locked_bytes.saturating_add(freed_bytes);
+                storage.freed_inputs.push(path);
+            }
+        } else if has_extension(&path, "part") {
+            let len = fs::metadata(&path).map_or(0, |m| m.len());
+            storage.part_files += 1;
+            storage.part_bytes = storage.part_bytes.saturating_add(len);
+            storage.parts.push(path);
+        }
+    }
+    storage
+}
+
+/// All locked `.aax`/`.aaxc` downloads for `asin` sitting in `dir`.
+pub fn locked_for_asin(dir: &Path, asin: &str) -> Vec<PathBuf> {
+    if asin.is_empty() {
+        return Vec::new();
+    }
+    let prefix = format!("{asin}_");
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && is_locked(p)
+                && (p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+                    || asin_of(p).as_deref() == Some(asin))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Moves already-freed locked copies (+ sidecars) and stale `.part` files to the OS trash.
+/// Returns `(trashed_names, errors)`.
+pub fn clean_locked_storage(storage: &SourceStorage) -> (Vec<String>, Vec<String>) {
+    clean_locked_storage_with(storage, trash_locked, |p| {
+        trash::delete(p).map_err(|e| e.to_string())?;
+        Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    })
+}
+
+fn clean_locked_storage_with(
+    storage: &SourceStorage,
+    mut trash_book: impl FnMut(&Path) -> Result<Vec<String>>,
+    mut trash_part: impl FnMut(&Path) -> Result<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut trashed = Vec::new();
+    let mut errors = Vec::new();
+    for path in &storage.freed_inputs {
+        match trash_book(path) {
+            Ok(names) => trashed.extend(names),
+            Err(e) => errors.push(format!("{}: {e}", file_name(path))),
+        }
+    }
+    for part in &storage.parts {
+        match trash_part(part) {
+            Ok(name) => trashed.push(name),
+            Err(e) => errors.push(format!("{}: {e}", file_name(part))),
+        }
+    }
+    (trashed, errors)
+}
+
+/// Human-friendly byte count (`0 B`, `14.2 MB`, `2.15 GB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,5 +1018,59 @@ mod tests {
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].0, "sign-in");
         assert!(steps[0].1.is_err());
+    }
+
+    #[test]
+    fn source_storage_and_cleanup_distinguish_freed_unfreed_and_parts() {
+        let dir = std::env::temp_dir().join(format!("bookworm-storage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let freed_aaxc = dir.join("B001111111_Freed.aaxc");
+        let freed_voucher = dir.join("B001111111_Freed.voucher");
+        let unfreed_aax = dir.join("B002222222_Locked.aax");
+        let part = dir.join("B003333333_Partial.part");
+        let plain = dir.join("B004444444_Podcast.mp3");
+        fs::write(&freed_aaxc, vec![b'a'; 100]).unwrap();
+        fs::write(&freed_voucher, vec![b'v'; 25]).unwrap();
+        fs::write(&unfreed_aax, vec![b'b'; 200]).unwrap();
+        fs::write(&part, vec![b'p'; 50]).unwrap();
+        fs::write(&plain, vec![b'm'; 300]).unwrap();
+
+        let mut freed = HashSet::new();
+        freed.insert("B001111111".into());
+        let st = source_storage_from(&dir, &freed);
+        assert_eq!(st.locked_files, 2);
+        assert_eq!(st.locked_bytes, 325);
+        assert_eq!(st.freed_locked_files, 1);
+        assert_eq!(st.freed_locked_bytes, 125);
+        assert_eq!(st.freed_inputs, vec![freed_aaxc.clone()]);
+        assert_eq!(st.part_files, 1);
+        assert_eq!(st.part_bytes, 50);
+        assert_eq!(st.cleanable_files(), 2);
+        assert_eq!(st.cleanable_bytes(), 175);
+        assert_eq!(locked_for_asin(&dir, "B001111111"), vec![freed_aaxc.clone()]);
+        assert!(locked_for_asin(&dir, "B004444444").is_empty());
+
+        let (trashed, errs) = clean_locked_storage_with(
+            &st,
+            |p| {
+                fs::remove_file(p).map_err(|e| e.to_string())?;
+                fs::remove_file(p.with_extension("voucher")).map_err(|e| e.to_string())?;
+                Ok(vec!["B001111111_Freed.aaxc".into(), "B001111111_Freed.voucher".into()])
+            },
+            |p| {
+                fs::remove_file(p).map_err(|e| e.to_string())?;
+                Ok("B003333333_Partial.part".into())
+            },
+        );
+        assert!(errs.is_empty());
+        assert_eq!(trashed.len(), 3);
+        assert!(!freed_aaxc.exists() && !freed_voucher.exists() && !part.exists());
+        assert!(unfreed_aax.exists() && plain.exists());
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1536), "2 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

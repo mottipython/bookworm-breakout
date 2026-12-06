@@ -1,7 +1,7 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
 pub use bookworm_breakout::shelf::*;
-use bookworm_breakout::{Meta, asin_of, audible, book_dir, clean, is_book, platform, rebust};
+use bookworm_breakout::{Meta, asin_of, audible, book_dir, clean, is_book, platform, rebust, trash_locked};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
@@ -173,12 +173,82 @@ impl App {
         });
     }
 
+    /// Moves the locked `.aax`/`.aaxc` (+ sidecars) for one book to the OS trash.
+    pub fn trash_book_locked(&mut self, ctx: &egui::Context, asin: String, title: String) {
+        let source = self.source.clone();
+        self.locked_job(ctx, move |send| {
+            let files = locked_for_asin(Path::new(&source), &asin);
+            if files.is_empty() {
+                send.log(format!("No locked download found for \"{title}\" in {source}."));
+                return;
+            }
+            for file in files {
+                match trash_locked(&file) {
+                    Ok(names) if !names.is_empty() => {
+                        send.log(format!("Trashed locked copy for \"{title}\": {}", names.join(", ")));
+                    }
+                    Ok(_) => {}
+                    Err(e) => send.log(format!("Couldn't trash locked copy for \"{title}\": {e}")),
+                }
+            }
+        });
+    }
+
+    /// Moves already-freed locked downloads and stale `.part` files in `source` to the OS trash,
+    /// skipped if another process holds `WorkerLock`.
+    pub fn clean_storage(&mut self, ctx: &egui::Context) {
+        let (source, output) = (self.source.clone(), self.output.clone());
+        let freed: HashSet<String> = self.books.iter().filter(|b| b.freed).map(|b| b.asin.clone()).collect();
+        self.locked_job(ctx, move |send| {
+            let fresh = source_storage(Path::new(&source), Path::new(&output), &freed);
+            if fresh.cleanable_files() == 0 {
+                send.log("Nothing cleanable left in the locked folder.");
+                return;
+            }
+            let (trashed, errors) = clean_locked_storage(&fresh);
+            if !trashed.is_empty() {
+                send.log(format!("Trashed {}: {}", trashed.len(), trashed.join(", ")));
+            }
+            for err in errors {
+                send.log(format!("Couldn't trash {err}"));
+            }
+        });
+    }
+
+    fn storage_bar(&mut self, ui: &mut egui::Ui) {
+        let summary = storage_summary(&self.source_storage);
+        let cleanable_files = self.source_storage.cleanable_files();
+        let cleanable_bytes = self.source_storage.cleanable_bytes();
+        let busy = self.busy;
+        let mut trigger = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(MUTED, summary);
+            if cleanable_files > 0 {
+                let label = format!("Trash freed & .part ({})", format_bytes(cleanable_bytes));
+                if ui
+                    .add_enabled(!busy, egui::Button::new(label))
+                    .on_hover_text(
+                        "Moves locked .aax/.aaxc (+ sidecars) for already-freed books and stale .part files to your OS trash. Skips if the watcher holds the lock. \"Bust out again\" will need a fresh download.",
+                    )
+                    .clicked()
+                {
+                    trigger = true;
+                }
+            }
+        });
+        if trigger {
+            self.clean_storage(ui.ctx());
+        }
+    }
+
     pub fn library_tab(&mut self, ui: &mut egui::Ui) {
         let mut save = false;
         card(ui, TEAL, |ui| save = folder_row(ui, "Stash in", &mut self.source));
         if save {
             self.save_settings();
+            self.refresh_storage();
         }
+        self.storage_bar(ui);
         if self.books.is_empty() {
             if primary(ui, "Show me my books!") {
                 self.load(ui.ctx());
@@ -224,6 +294,8 @@ impl App {
                                     RowAction::Edit => {
                                         self.editing = Some(book.asin.clone());
                                         self.editing_tags = book.mark.tags.join(", ");
+                                        self.editing_locked = locked_for_asin(Path::new(&self.source), &book.asin);
+                                        self.confirm_trash_locked = false;
                                     }
                                     RowAction::Listen => listen = Some(*i),
                                     RowAction::OpenFolder => open_folder_idx = Some(*i),
@@ -269,7 +341,10 @@ impl App {
         };
         let before = book.mark.clone();
         let can_rebust = !book.wished && book.freed;
+        let has_locked = !book.wished && !self.editing_locked.is_empty();
+        let is_freed = book.freed;
         let mut trigger_rebust = false;
+        let mut trigger_trash = false;
         let mut open = true;
         let mut tags_buf = std::mem::take(&mut self.editing_tags);
         egui::Window::new(&book.audible.title)
@@ -326,17 +401,40 @@ impl App {
                         ui.end_row();
                     }
                 });
-                if can_rebust {
+                if can_rebust || has_locked {
                     ui.separator();
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Bust out again"))
-                        .on_hover_text(
-                            "Re-convert from the downloaded file with your details and current format (keeps the old copy until done)",
-                        )
-                        .clicked()
-                    {
-                        trigger_rebust = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if can_rebust
+                            && ui
+                                .add_enabled(!busy, egui::Button::new("Bust out again"))
+                                .on_hover_text(
+                                    "Re-convert from the downloaded file with your details and current format (keeps the old copy until done)",
+                                )
+                                .clicked()
+                        {
+                            trigger_rebust = true;
+                        }
+                        if has_locked {
+                            let label = if !is_freed && self.confirm_trash_locked {
+                                egui::RichText::new("Not freed yet — click again to trash").color(PINK)
+                            } else {
+                                egui::RichText::new("Throw away the locked copy")
+                            };
+                            if ui
+                                .add_enabled(!busy, egui::Button::new(label))
+                                .on_hover_text(
+                                    "Moves the locked .aax/.aaxc, .voucher and unused -chapters.json to your OS trash. \"Bust out again\" will need a fresh download.",
+                                )
+                                .clicked()
+                            {
+                                if is_freed || self.confirm_trash_locked {
+                                    trigger_trash = true;
+                                } else {
+                                    self.confirm_trash_locked = true;
+                                }
+                            }
+                        }
+                    });
                 }
             });
         self.editing_tags = tags_buf;
@@ -349,11 +447,17 @@ impl App {
         let meta = book.meta.clone();
         if trigger_rebust {
             open = false;
-            self.rebust_book(ctx, asin, meta);
+            self.rebust_book(ctx, asin.clone(), meta.clone());
+        }
+        if trigger_trash {
+            open = false;
+            self.trash_book_locked(ctx, asin, meta.title);
         }
         if !open {
             self.editing = None;
             self.editing_tags.clear();
+            self.editing_locked.clear();
+            self.confirm_trash_locked = false;
         }
     }
 
@@ -783,6 +887,33 @@ fn account_map_from_cache(cache_path: &Path, accounts: &[(String, String)]) -> H
         .collect()
 }
 
+fn storage_summary(st: &SourceStorage) -> String {
+    if st.locked_files == 0 && st.part_files == 0 {
+        return "Locked folder clean (no .aax/.aaxc or stale .part files).".into();
+    }
+    let mut parts = Vec::new();
+    if st.locked_files > 0 {
+        let note = if st.freed_locked_files > 0 {
+            format!("{} already freed", format_bytes(st.freed_locked_bytes))
+        } else {
+            "none freed yet".into()
+        };
+        parts.push(format!(
+            "Locked downloads: {} in {} file(s) ({note})",
+            format_bytes(st.locked_bytes),
+            st.locked_files
+        ));
+    }
+    if st.part_files > 0 {
+        parts.push(format!(
+            "Stale .part: {} ({} file(s))",
+            format_bytes(st.part_bytes),
+            st.part_files
+        ));
+    }
+    parts.join("  ·  ")
+}
+
 fn book_folder(out: &Path, template: &str, meta: &Meta) -> PathBuf {
     let dir = book_dir(out, template, meta);
     if dir.is_dir() {
@@ -1080,5 +1211,25 @@ mod tests {
         assert_eq!(expanded.len(), 4);
         assert!(matches!(expanded[2], ShelfItem::Book(2)));
         assert!(matches!(expanded[3], ShelfItem::Book(1)));
+    }
+
+    #[test]
+    fn storage_summary_formats_clean_and_occupied_states() {
+        assert_eq!(
+            storage_summary(&SourceStorage::default()),
+            "Locked folder clean (no .aax/.aaxc or stale .part files)."
+        );
+        let st = SourceStorage {
+            locked_files: 3,
+            locked_bytes: 2 * 1024 * 1024,
+            freed_locked_files: 2,
+            freed_locked_bytes: 1024 * 1024,
+            part_files: 1,
+            part_bytes: 512 * 1024,
+            ..SourceStorage::default()
+        };
+        let text = storage_summary(&st);
+        assert!(text.contains("2.0 MB in 3 file(s) (1.0 MB already freed)"));
+        assert!(text.contains("Stale .part: 512 KB (1 file(s))"));
     }
 }
