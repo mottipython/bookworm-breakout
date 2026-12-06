@@ -4,6 +4,9 @@ pub mod abs;
 pub mod export;
 pub mod marks;
 pub mod settings;
+pub mod stats;
+
+pub use stats::{CompleteSeries, LongestBook, PodcastStats, Rank, Stats, stats};
 
 use crate::{
     CANCELLED, Meta, Options, Result, asin_of, audible, book_dir, convert, has_extension, is_book, is_locked,

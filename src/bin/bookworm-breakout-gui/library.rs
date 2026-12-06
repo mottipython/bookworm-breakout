@@ -255,6 +255,7 @@ impl App {
             self.empty_shelf(ui);
             return;
         }
+        self.stats_card(ui);
         let shown = self.shown_indices();
         self.toolbar(ui, &shown);
         self.edit_window(ui.ctx());

@@ -8,6 +8,7 @@ mod library;
 mod media;
 mod player;
 mod spot;
+mod stats_card;
 mod theme;
 mod update;
 
@@ -136,6 +137,10 @@ pub struct App {
     watch_line: Option<(std::time::Instant, Option<String>)>,
     /// Cached space held by locked downloads and stale `.part` files in `source`.
     source_storage: library::SourceStorage,
+    /// Cached all-time stats for the shelf card and picture export.
+    stats: bookworm_breakout::shelf::Stats,
+    show_stats: bool,
+    stats_shot: Option<stats_card::StatsShot>,
     /// Locked `.aax`/`.aaxc` files for the book currently open in the pencil editor.
     editing_locked: Vec<PathBuf>,
     confirm_trash_locked: bool,
@@ -212,6 +217,9 @@ impl App {
             self_check: Vec::new(),
             watch_line: None,
             source_storage: library::SourceStorage::default(),
+            stats: bookworm_breakout::shelf::Stats::default(),
+            show_stats: false,
+            stats_shot: None,
             editing_locked: Vec::new(),
             confirm_trash_locked: false,
             accounts: Vec::new(),
@@ -295,6 +303,10 @@ impl App {
         }
     }
 
+    pub(crate) fn refresh_stats(&mut self) {
+        self.stats = bookworm_breakout::shelf::stats(&self.books);
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -305,6 +317,7 @@ impl App {
                     library::sort(&mut self.books, self.sort);
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                     self.refresh_storage();
+                    self.refresh_stats();
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
@@ -328,6 +341,7 @@ impl App {
                     self.progress = None;
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                     self.refresh_storage();
+                    self.refresh_stats();
                     self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;
@@ -1070,6 +1084,7 @@ impl eframe::App for App {
             });
         });
         self.shots(ui.ctx());
+        self.stats_picture_pass(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
