@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::Duration,
 };
 
 pub mod audible;
@@ -227,47 +226,6 @@ fn real_chapters(input: &Path, asin: &str, seconds: f64) -> Vec<Chapter> {
     reply
         .map(|r| parse_chapters(&r.to_string(), seconds))
         .unwrap_or_default()
-}
-
-/// Runs a command until it ends or `cancelled` says stop. On success, returns stdout then stderr.
-pub fn run_until(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<String> {
-    let name = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
-    let drain = |pipe: Option<Box<dyn Read + std::marker::Send>>| {
-        thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut text);
-            }
-            String::from_utf8_lossy(&text).into_owned()
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let status = loop {
-        if cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(CANCELLED.into());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => thread::sleep(Duration::from_millis(200)),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if status.success() {
-        Ok(out + &err)
-    } else if let Some(line) = err.lines().find(|l| l.contains("No Library Record Found")) {
-        Err(line.to_owned())
-    } else {
-        Err(format!("{name}: {}", err.lines().last().unwrap_or("failed")))
-    }
 }
 
 pub fn run(cmd: &mut Command) -> Result<String> {
@@ -529,18 +487,60 @@ pub fn strip_html(html: &str) -> String {
             (None, c) => text.push(c),
         }
     }
-    let text = [
-        ("&nbsp;", " "),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&amp;", "&"),
-    ]
-    .iter()
-    .fold(text, |t, (from, to)| t.replace(from, to));
+    let text = decode_entities(&text);
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines.join("\n\n")
+}
+
+/// Named entities Audible's blurbs use, plus any numeric one, in one pass so `&amp;lt;` stays `&lt;`.
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let entity = rest[1..].find(';').filter(|&end| end <= 10).map(|end| &rest[1..=end]);
+        let decoded = entity.and_then(|name| {
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => ' ',
+                "lsquo" => '\u{2018}',
+                "rsquo" => '\u{2019}',
+                "ldquo" => '\u{201c}',
+                "rdquo" => '\u{201d}',
+                "mdash" => '\u{2014}',
+                "ndash" => '\u{2013}',
+                "hellip" => '\u{2026}',
+                "eacute" => '\u{e9}',
+                "copy" => '\u{a9}',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => number.parse().ok()?,
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, name.len() + 2))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// PDFs that audible-cli saved beside a book, matched by the ASIN at the start of the name.
@@ -829,6 +829,10 @@ mod tests {
         let html = "<p><b>Big</b> &amp; bold</p><p>Second&nbsp;line<br/>third</p>";
         assert_eq!(strip_html(html), "Big & bold\n\nSecond line\n\nthird");
         assert_eq!(strip_html("a < b"), "a");
+        assert_eq!(
+            strip_html("It&rsquo;s &#8220;big&#x201D; &mdash; &amp;lt; &unknown; & co"),
+            "It\u{2019}s \u{201c}big\u{201d} \u{2014} &lt; &unknown; & co"
+        );
     }
 
     #[test]

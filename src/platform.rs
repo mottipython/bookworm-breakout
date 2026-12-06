@@ -19,10 +19,10 @@ pub fn current_exe() -> std::io::Result<PathBuf> {
     }
 }
 
-/// A command that never flashes a console window on Windows and always talks UTF-8.
+/// A command that never flashes a console window on Windows.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(program);
-    command.env("PYTHONUTF8", "1");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     command

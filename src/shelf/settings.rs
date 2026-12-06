@@ -94,14 +94,7 @@ impl Settings {
         let Ok(text) = serde_json::to_string_pretty(self) else {
             return;
         };
-        let _ = fs::create_dir_all(crate::platform::config_dir());
-        let path = file();
-        let _ = fs::write(&path, text);
         // The file can hold an Audiobookshelf token.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
+        let _ = crate::audible::write_private(&file(), text.as_bytes());
     }
 }

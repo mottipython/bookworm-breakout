@@ -1337,11 +1337,14 @@ fn open(key: &[u8; 32], file: &[u8]) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes through a `.part` made owner-only from the start, so the file is never half written or readable by others.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let part = path.with_extension("part");
+    // A leftover `.part` would keep its old, possibly wider, permissions.
+    let _ = fs::remove_file(&part);
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

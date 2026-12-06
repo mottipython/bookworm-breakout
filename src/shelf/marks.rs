@@ -81,7 +81,8 @@ pub fn save(asin: &str, mark: &Mark) -> std::io::Result<()> {
         marks.insert(asin.to_owned(), mark.clone());
     }
     fs::create_dir_all(crate::platform::config_dir())?;
-    fs::write(file(), serde_json::to_string_pretty(&marks).unwrap_or_default())
+    let text = serde_json::to_string_pretty(&marks).unwrap_or_default();
+    crate::audible::write_private(&file(), text.as_bytes()).map_err(std::io::Error::other)
 }
 
 /// "sci-fi, re-read" as tags, trimmed, without blanks or repeats.
