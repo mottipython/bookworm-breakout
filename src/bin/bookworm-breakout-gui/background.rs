@@ -184,16 +184,97 @@ pub fn send_ntfy(url: &str, title: &str, text: &str) -> Result<(), String> {
         .map_err(|e| format!("ntfy: {e}"))
 }
 
-fn notify(text: &str) {
-    if cfg!(target_os = "linux") {
-        let _ = platform::command("notify-send")
-            .args([
-                "-i",
-                "io.github.mottipython.BookwormBreakout",
-                "Bookworm Breakout",
-                text,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Desktop {
+    Linux,
+    Windows,
+    MacOs,
+    Other,
+}
+
+impl Desktop {
+    const fn current() -> Self {
+        if cfg!(target_os = "linux") {
+            Self::Linux
+        } else if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Other
+        }
+    }
+}
+
+const MACOS_NOTIFY_SCRIPT: &str =
+    "on run argv\n  display notification (item 1 of argv) with title (item 2 of argv)\nend run";
+
+const WINDOWS_NOTIFY_SCRIPT: &str = "\
+$body = $env:BOOKWORM_NOTIFY_BODY; if (-not $body) { return }
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$n = New-Object System.Windows.Forms.NotifyIcon
+try {
+  $ico = $null
+  if ($env:BOOKWORM_NOTIFY_EXE) {
+    try { $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($env:BOOKWORM_NOTIFY_EXE) } catch {}
+  }
+  if (-not $ico) { $ico = [System.Drawing.SystemIcons]::Information }
+  $n.Icon = $ico
+  $n.Visible = $true
+  $n.ShowBalloonTip(5000, $env:BOOKWORM_NOTIFY_TITLE, $body, [System.Windows.Forms.ToolTipIcon]::Info)
+  Start-Sleep -Seconds 6
+} finally {
+  $n.Dispose()
+}";
+
+fn notify_command(os: Desktop, title: &str, text: &str, exe: Option<&Path>) -> Option<std::process::Command> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    match os {
+        Desktop::Linux => {
+            let mut cmd = platform::command("notify-send");
+            cmd.args(["-i", "io.github.mottipython.BookwormBreakout", title, text]);
+            Some(cmd)
+        }
+        Desktop::MacOs => {
+            let mut cmd = platform::command("osascript");
+            cmd.args(["-e", MACOS_NOTIFY_SCRIPT, "--", text, title]);
+            Some(cmd)
+        }
+        Desktop::Windows => {
+            let mut cmd = platform::command("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                WINDOWS_NOTIFY_SCRIPT,
             ])
-            .spawn();
+            .env("BOOKWORM_NOTIFY_TITLE", title)
+            .env("BOOKWORM_NOTIFY_BODY", text);
+            if let Some(exe) = exe {
+                cmd.env("BOOKWORM_NOTIFY_EXE", exe);
+            }
+            Some(cmd)
+        }
+        Desktop::Other => None,
+    }
+}
+
+fn notify(text: &str) {
+    let exe = platform::current_exe().ok();
+    let Some(mut cmd) = notify_command(Desktop::current(), "Bookworm Breakout", text, exe.as_deref()) else {
+        return;
+    };
+    if let Ok(mut child) = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        thread::spawn(move || child.wait());
     }
 }
 
@@ -614,5 +695,53 @@ mod tests {
         assert_eq!(valid_ntfy_url("ftp://example.com/x"), None);
         assert!(send_ntfy("", "t", "body").is_ok());
         assert!(send_ntfy("notaurl", "t", "body").is_err());
+    }
+
+    #[test]
+    fn notify_commands_keep_text_out_of_script_sources() {
+        let tricky = "New \"Book\"'s $(calc)\nline 2";
+        assert!(notify_command(Desktop::Linux, "Title", "   ", None).is_none());
+
+        let linux = notify_command(Desktop::Linux, "Bookworm Breakout", tricky, None).unwrap();
+        assert_eq!(linux.get_program(), "notify-send");
+        let args: Vec<_> = linux.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-i",
+                "io.github.mottipython.BookwormBreakout",
+                "Bookworm Breakout",
+                tricky
+            ]
+        );
+
+        let mac = notify_command(Desktop::MacOs, "Bookworm Breakout", tricky, None).unwrap();
+        assert_eq!(mac.get_program(), "osascript");
+        let args: Vec<_> = mac.get_args().collect();
+        assert_eq!(args, ["-e", MACOS_NOTIFY_SCRIPT, "--", tricky, "Bookworm Breakout"]);
+        assert!(!args[1].to_string_lossy().contains("calc"));
+
+        let win = notify_command(
+            Desktop::Windows,
+            "Bookworm Breakout",
+            tricky,
+            Some(Path::new(r"C:\Program Files\Bookworm\bookworm-breakout-gui.exe")),
+        )
+        .unwrap();
+        assert_eq!(win.get_program(), "powershell");
+        let script = win.get_args().last().unwrap().to_string_lossy();
+        assert!(!script.contains("calc"));
+        let envs: Vec<(String, Option<String>)> = win
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("BOOKWORM_NOTIFY_TITLE".into(), Some("Bookworm Breakout".into()))));
+        assert!(envs.contains(&("BOOKWORM_NOTIFY_BODY".into(), Some(tricky.into()))));
+        assert!(envs.iter().any(|(k, v)| k == "BOOKWORM_NOTIFY_EXE" && v.is_some()));
     }
 }
