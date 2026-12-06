@@ -1,16 +1,171 @@
 //! Command line front end.
-use bookworm_breakout::{Meta, Options, Result, activation_for, convert, glue, inputs, is_book};
-use std::{env, path::PathBuf, process::ExitCode};
+use bookworm_breakout::{
+    Meta, Options, Result, activation_for, audible, convert, glue, inputs, is_book,
+    shelf::{self, Book, Report, export, settings},
+};
+use std::{
+    env, fs,
+    io::{self, BufRead, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 const USAGE: &str = "usage: bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <output-folder>
        bookworm-breakout --glue <book>... <glued-book>   join freed M4Bs (or MP3s) into one, in the order given
+       bookworm-breakout --sign-in [COUNTRY]       sign in to Audible (us, uk, de, fr, ca, it, au, in, jp, es, br)
+       bookworm-breakout --list [WORDS]            your shelf, optionally only books matching WORDS
+       bookworm-breakout --grab ASIN...            download and free those books
+       bookworm-breakout --sync                    download and free everything new, as the watcher does
+       bookworm-breakout --export FILE.csv|FILE.html|FILE-bookmarks.csv
+       bookworm-breakout --check                   test the sign-in, Audible, ffmpeg and folders
+The shelf commands use the folders and format saved by the window.
   --mp3              re-encode to MP3 (default: M4B, no re-encoding)
   --split            one file per chapter
   --folders PATTERN  folder layout, default {author}/{title}; also {series} {sequence} {narrator} {year}
 Reads .aax, and .aaxc with its .voucher file beside it.
 Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else the Audible sign-in.";
 
+/// Prints a job's log lines; never cancels.
+struct Console;
+
+impl Report for Console {
+    fn log(&self, line: String) {
+        println!("{line}");
+    }
+
+    fn progress(&self, _done: f32) {}
+
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+fn saved_options(s: &settings::Settings) -> Options {
+    Options {
+        mp3: s.mp3,
+        split: s.split,
+        template: s.template.clone(),
+    }
+}
+
+/// The shelf as the window sees it: Audible's list with what's on disk marked.
+fn shelf_now(s: &settings::Settings) -> Result<Vec<Book>> {
+    let mut books = shelf::fetch_list()?;
+    shelf::refresh(&mut books, &s.source, &s.output, &s.template);
+    Ok(books)
+}
+
+/// Grabs the picked books, converting them into the saved output folder.
+fn grab(s: &settings::Settings, books: &[Book]) -> bool {
+    let picked: Vec<(String, String)> = books
+        .iter()
+        .filter(|b| b.picked)
+        .map(|b| (b.asin.clone(), b.meta.title.clone()))
+        .collect();
+    let (options, metas, abs) = (saved_options(s), shelf::metas(books), s.shelf());
+    let convert = Some((Path::new(&s.output), &options, &metas, &abs));
+    let tally = shelf::grab_books(&Console, &picked, Path::new(&s.source), s.small_downloads, convert);
+    println!("{}", tally.summary(picked.len()));
+    tally.failed == 0 && !tally.cancelled
+}
+
+/// Runs a shelf command (the first argument starts with `--` and isn't a conversion flag).
+fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
+    let s = settings::load();
+    match command {
+        "--sign-in" => {
+            let country = rest.first().map_or("us", String::as_str);
+            let pending = audible::start_sign_in(country)?;
+            println!(
+                "Open this address, sign in, then paste the address of the page you land on (it may say \"page not found\"):\n\n{}\n",
+                pending.url
+            );
+            print!("Address: ");
+            io::stdout().flush().map_err(|e| e.to_string())?;
+            let mut reply = String::new();
+            io::stdin().lock().read_line(&mut reply).map_err(|e| e.to_string())?;
+            audible::finish_sign_in(&pending, reply.trim())?.store()?;
+            audible::saved_activation_bytes()?;
+            println!("Signed in.");
+        }
+        "--list" => {
+            let words = rest.join(" ").to_lowercase();
+            for book in shelf_now(&s)?
+                .iter()
+                .filter(|b| b.details().to_lowercase().contains(&words))
+            {
+                let state = if book.wished {
+                    "wished"
+                } else if book.freed {
+                    "FREE!"
+                } else if book.downloaded {
+                    "grabbed"
+                } else {
+                    "locked"
+                };
+                println!("{}  {state:<7}  {}  ({})", book.asin, book.meta.title, book.meta.author);
+            }
+        }
+        "--grab" => {
+            let mut books = shelf_now(&s)?;
+            for book in &mut books {
+                book.picked = !book.wished && rest.contains(&book.asin);
+            }
+            if books.iter().filter(|b| b.picked).count() != rest.len() || rest.is_empty() {
+                return Err("give ASINs of books you own; --list shows them".into());
+            }
+            return Ok(Some(grab(&s, &books)));
+        }
+        "--sync" => {
+            let mut books = shelf_now(&s)?;
+            if shelf::pick_new(&mut books) == 0 {
+                println!("Nothing new on the shelf.");
+                return Ok(Some(true));
+            }
+            return Ok(Some(grab(&s, &books)));
+        }
+        "--export" => {
+            let [file] = rest else { return Err(USAGE.into()) };
+            let books = shelf_now(&s)?;
+            let owned: Vec<&Book> = books.iter().filter(|b| !b.wished).collect();
+            let text = if file.ends_with("-bookmarks.csv") {
+                let rows = shelf::bookmarks(&Console, &owned).ok_or("cancelled")?;
+                export::bookmarks_csv(&rows)
+            } else if file.ends_with(".html") {
+                export::html(&owned)
+            } else if file.ends_with(".csv") {
+                export::csv(&owned)
+            } else {
+                return Err(USAGE.into());
+            };
+            fs::write(file, text).map_err(|e| format!("{file}: {e}"))?;
+            println!("Exported to {file}");
+        }
+        "--check" => {
+            let mut ok = true;
+            for (step, result) in shelf::self_check() {
+                match result {
+                    Ok(()) => println!("ok    {step}"),
+                    Err(e) => {
+                        ok = false;
+                        println!("FAIL  {step}: {e}");
+                    }
+                }
+            }
+            return Ok(Some(ok));
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(true))
+}
+
 fn main_inner() -> Result<bool> {
+    let all: Vec<String> = env::args_os().skip(1).filter_map(|a| a.into_string().ok()).collect();
+    if let Some((command, rest)) = all.split_first()
+        && let Some(ok) = shelf_command(command, rest)?
+    {
+        return Ok(ok);
+    }
     let mut options = Options::default();
     let mut paths = Vec::new();
     let mut args = env::args_os().skip(1);
