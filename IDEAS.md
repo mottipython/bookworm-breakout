@@ -7,6 +7,9 @@ Nothing here is promised.
 **Owner's pick (2026-12-06):** build Claude #1 (second copy, Claude) and Gemini #1 (clean up locked downloads,
 Gemini) now. Claude #10 (chapter titles) and the rest of Gemini's list are later features.
 
+**1.3 batch (2026-12-06):** Gemini builds its #2, #6, #5 and #8 (desktop); Claude builds #10, chapter titles, and the
+cleanup in bookworm-arr.
+
 ## Claude's ideas (core and bookworm-arr)
 
 1. ★ **Second copy for a synced folder** (core, GUI, arr; M). After a book is freed, also copy or hardlink it into
