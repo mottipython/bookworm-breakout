@@ -14,7 +14,7 @@
 
 Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
 
-[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
+[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Coming in 1.1](#coming-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
 
 </div>
 
@@ -53,6 +53,48 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - 👯 **Several accounts at once**: add a partner's account or another country's store and every shelf shows up together; each book downloads through the account that owns it.
 
 Your original downloads are never touched.
+
+That is 1.0.1. Newer things sit on `master` and are listed under [Coming in 1.1](#coming-in-11).
+
+## Coming in 1.1
+
+All of this is on `master`. It is **not in the 1.0.1 downloads yet**; no release is cut. Want it now? [Build from source](#from-source).
+
+**Sturdier**
+- A conversion that fails no longer leaves a book marked *FREE!*. It stays in the queue, so the next grab tries again.
+- Interrupted downloads carry on where they stopped instead of starting over.
+- Network calls have time limits, so **Chicken out** works even when a connection stalls.
+- Downloading and converting overlap: the next book downloads while the last one is being freed.
+- Added accounts get their own chapters and activation bytes, and the wishlist cart link opens your own Audible store.
+- Settings and marks are written safely, so a crash can't leave half a file.
+- Sign-in tokens refresh themselves from the stored refresh token.
+
+**The window**
+- **Bust out again** on a book re-converts it and keeps the old copy until the new one is done.
+- MP3 options: a steady bitrate or mono (half the size for spoken books), and a **file name pattern** next to the folder pattern, with a preview.
+- Podcast episodes group under their show. New filters: *Books only* and *Podcasts only*.
+- **▶ Listen** and **Open folder** on freed books. **Pick all** ticks only what you can see.
+- Tick several books to star, tag or hide them in one go.
+- Account badges on every row when you have more than one account.
+- Signing out can also remove this computer from your Amazon devices (it asks first).
+- *Gear up* has a self-check button for sign-in, Audible, ffmpeg and folders.
+
+**The player**
+- Space plays and pauses, the arrow keys skip.
+- Media keys and headphone buttons work through the system's media controls. Tested on Linux (MPRIS); the Windows and macOS hooks are in the code but nobody has tried them on real machines yet.
+- Remembers speed and volume. Speed moves in 0.05× steps from 0.5× to 3×, and each book can keep its own.
+- Bookmarks take a note.
+- **Up next** queue, plus *Auto-next series* to roll into the next book of a series.
+
+**The watcher**
+- Round summaries say what happened: how many books were freed and how many failed, not just "done".
+- The window and the watcher share a lock, so they never grab at the same time.
+- Optional [ntfy](https://ntfy.sh) alerts for new arrivals and failed checks, with a test button.
+
+**The terminal**
+- The whole shelf, from scripts: `--sign-in`, `--list`, `--grab`, `--sync`, `--export` and `--check`. Also `--name`, `--kbps` and `--mono` for conversions. See [For terminal goblins](#for-terminal-goblins).
+
+**Not yet:** a tray icon on macOS (Windows has one in the works, not merged), Opus or FLAC export, splitting by time, and uploading your own cover.
 
 ## Install
 
@@ -180,24 +222,27 @@ Audiobooks/
 ## For terminal goblins
 
 ```bash
-bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <output-folder>
+bookworm-breakout [--mp3] [--split] [--folders PATTERN] [--name PATTERN] [--kbps N] [--mono] [--again] <file | folder>... <output-folder>
 
 bookworm-breakout ~/Downloads ~/Audiobooks
 bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
 bookworm-breakout --again dracula.aax ~/Audiobooks   # free it again, replacing the old copy once the new one is done
 bookworm-breakout --folders '{author}/{series}/{sequence} - {title}' ~/Downloads ~/Audiobooks
+bookworm-breakout --mp3 --kbps 64 --mono --name '{sequence} {title}' ~/Downloads ~/Audiobooks
 bookworm-breakout --glue book1.m4b book2.m4b book3.m4b 'Whole Trilogy.m4b'
 ```
 
-The whole shelf works from the terminal too, which is handy for cron and scripts. These commands use the folders and format saved by the window.
+`--name` sets the file name (default `{title}`, same tokens as `--folders`). `--kbps N` makes a steady MP3 from 32 to 320 kbps instead of variable bitrate. `--mono` squashes MP3 to one channel.
+
+*New in 1.1 (on master, not in the 1.0.1 downloads):* the whole shelf works from the terminal too, which is handy for cron and scripts. These commands use the folders and format saved by the window. `--name`, `--kbps`, `--mono` and `--again` are new as well.
 
 ```bash
 bookworm-breakout --sign-in uk            # prints an address; paste back where Amazon lands you
-bookworm-breakout --list scalzi           # ASIN, state (FREE!, grabbed, locked, wished), title
+bookworm-breakout --list scalzi           # ASIN, state (FREE!, grabbed, locked, wished), title; WORDS match title, author, ASIN...
 bookworm-breakout --grab B00WNBF0RM       # download and free those books
 bookworm-breakout --sync                  # everything new, like the watcher
 bookworm-breakout --export shelf.html     # or shelf.csv, or shelf-bookmarks.csv
-bookworm-breakout --check                 # sign-in, library, activation bytes, licence
+bookworm-breakout --check                 # sign-in, Audible, ffmpeg, folders
 ```
 
 An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from the app's Audible sign-in.

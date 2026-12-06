@@ -429,3 +429,8 @@ pre { background: var(--ink); color: var(--paper); padding: .9rem 1rem; overflow
 }
 @keyframes chew { to { background-position: 133.333% 0; } }
 @keyframes wobble { 50% { transform: rotate(8deg) scale(1.04); } }
+
+.next { margin-top: 1.6rem; border-top: 2px dashed currentColor; padding-top: 1rem; }
+.next .ticks { columns: 2 15rem; column-gap: 1.8rem; }
+.next .ticks li { break-inside: avoid; font-size: .9rem; color: var(--muted); }
+.next .ticks b { color: var(--text); }
