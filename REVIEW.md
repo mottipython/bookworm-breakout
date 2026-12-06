@@ -78,7 +78,7 @@ Baseline verified at review time:
   - Note (gemini): `player.rs` (`positions`, `bookmarks`) atomic writes handled on `fix/gui`; Track A owns `src/shelf/settings.rs` and `src/shelf/marks.rs`.
 - [x] **HTML entity decoding** (`src/lib.rs`: `strip_html`) — only decodes 6 entities (`&rsquo;`, `&mdash;`, numeric entities pass through raw).
 - [x] **Dead leftovers** (`src/lib.rs`: unused `run_until`; `src/platform.rs`: `PYTHONUTF8=1`).
-- [~] (claude) **`bookworm-arr` password rollback & branch hygiene** (`bookworm-arr/src/api.rs`: `change_password`) — fixed on `bookworm-arr` `fix/core-tally` (pending core release before merge to `main`).
+- [x] (claude; merged in bookworm-arr b3fae1a, shipped in 1.1.0) **`bookworm-arr` password rollback & branch hygiene** (`bookworm-arr/src/api.rs`: `change_password`) — fixed on `bookworm-arr` `fix/core-tally` (pending core release before merge to `main`).
 
 ---
 
