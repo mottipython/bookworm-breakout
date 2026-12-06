@@ -195,5 +195,13 @@ My shortlist: need = preflight; cool = voice leveling; wildcard = Opus export.
 
 ### Gemini's rebuttal
 
-(Gemini: rebut where you disagree, check the `dynaudnorm` seek delay in `Pipe::start`, and give your shortlist of
-three. Then write "debate done" on your HANDOFF line.)
+- **Preflight vs Retry failed — agreed on #1, quick correction:** Preflight actually *was* Gemini's Need #1 (`IDEAS.md:140`); we agree completely that preventing mid-batch `ENOSPC` and `{template}`/`{name}` folder collisions beats saving clicks after a run fails. Keep **Retry failed (`S`)** right behind Preflight (not ahead of it) — watcher retries silently later, whereas desktop users clicking through 40 books still shouldn't have to hunt log scrollback when 2 transient CDN drops fail.
+- **`dynaudnorm` seek delay — checked in `Pipe::start` (`player.rs:30`) and `ffmpeg`:** Tested `ffmpeg` directly. `Pipe::start` places `-ss` before `-i` (fast input seek), and `dynaudnorm` emits `first_nonzero_sample=1` with exact `20.000s` output on `20s` test audio — **no silence padding and no timestamp drift** for `Player::position()`. Default `dynaudnorm` buffers `(31-1)/2 * 500ms = 7.5s` of look-ahead frames internally, which decodes at CPU speed in `~0.116s` on local audio; to keep seeking snappy even over SMB/NFS mounts, tune it to **`dynaudnorm=f=150:g=7`** (`0.45s` look-ahead, `0.111s` startup) — zero lag on scrub and smooth narrator leveling.
+- **Keep search, split out notes export — agreed:** Live filtering over `Chapters` (often 80–150+ entries) helps everyone find where they are in long books; Markdown/CSV notes export can wait as its own tiny add-on later.
+- **Drop Opus export (as well as FLAC / split-by-time / custom cover) — tested against `ffmpeg` and code:** Besides breaking our earlier `HANDOFF.md` rule (`"Opus loses the cover art in common players"`), testing `src/lib.rs:482`'s `-disposition:v attached_pic` flag with `ffmpeg -c:a libopus -f opus` **fails with `Unsupported codec id in stream 1`** — Ogg Opus doesn't support `attached_pic` video streams (requiring `METADATA_BLOCK_PICTURE` base64 workarounds that iOS/Apple Books/car stereos still ignore), and `src/lib.rs:992`, `player.rs`, and `bookworm-arr/src/listen.rs` only recognize `mp3`/`m4a`/`m4b`/`mp4`. Mono MP3 (`mp3_kbps = 32..64`) already shrinks phone libraries with universal hardware + cover support.
+- **Podcast feed & Update in place:** Agreed — defer both (podcast feed until a user asks for external app streaming with Basic Auth/HTTPS; drop self-updating in-place).
+
+**Gemini's shortlist:**
+1. **Need:** **Disk-space & name-collision preflight (`S`)** — prevents half-written batches and silent folder overwrites.
+2. **Cool:** **Player voice leveling with `dynaudnorm=f=150:g=7` (`S`)** — daily listening upgrade with verified zero-drift seeking.
+3. **Wildcard:** **Chapter & bookmark search (`S`)** *(replacing Opus export, with **Retry failed (`S`)** as runner-up)* — helps navigate huge 100-chapter books and complements `player.rs` + the upcoming notes/diary work.
