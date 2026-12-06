@@ -777,6 +777,7 @@ mod tests {
             freed: false,
             wished,
             store: "com".into(),
+            show: String::new(),
         };
         if hidden {
             book.mark.hidden = true;

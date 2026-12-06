@@ -447,7 +447,11 @@ impl Client {
             let asin = item["asin"].as_str().unwrap_or_default();
             check_asin(asin)?;
             let episodes = self.all_pages("1.0/library", "items", groups, (1, 1000), &[("parent_asin", asin)])?;
-            items.extend(episodes.iter().map(flatten));
+            items.extend(episodes.iter().map(|episode| {
+                let mut flat = flatten(episode);
+                flat["show"] = item["title"].clone();
+                flat
+            }));
         }
         Ok(items)
     }

@@ -46,6 +46,8 @@ pub struct Book {
     pub wished: bool,
     /// The Audible store of the account that lists it, such as `co.uk`.
     pub store: String,
+    /// For a podcast episode, the show it belongs to; empty for books.
+    pub show: String,
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -58,10 +60,12 @@ pub enum Show {
     Finished,
     Wishlist,
     Hidden,
+    Books,
+    Podcasts,
 }
 
 impl Show {
-    pub const ALL: [(Show, &str); 7] = [
+    pub const ALL: [(Show, &str); 9] = [
         (Show::All, "Everything"),
         (Show::NotFreed, "Still locked up"),
         (Show::NotStarted, "Haven't started"),
@@ -69,6 +73,8 @@ impl Show {
         (Show::Finished, "Finished"),
         (Show::Wishlist, "Wishlist"),
         (Show::Hidden, "Hidden"),
+        (Show::Books, "Books only"),
+        (Show::Podcasts, "Podcasts only"),
     ];
 
     pub fn wants(self, book: &Book) -> bool {
@@ -84,8 +90,31 @@ impl Show {
             Show::NotStarted => !book.finished && book.percent < 1.0,
             Show::Listening => !book.finished && book.percent >= 1.0,
             Show::Finished => book.finished,
+            Show::Books => book.show.is_empty(),
+            Show::Podcasts => !book.show.is_empty(),
         }
     }
+}
+
+/// Podcast episodes by show, as (show, indexes into `books`), shows by name, episodes newest first.
+pub fn by_show(books: &[Book]) -> Vec<(String, Vec<usize>)> {
+    let mut shows: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+    for (i, book) in books.iter().enumerate().filter(|(_, b)| !b.show.is_empty()) {
+        shows.entry(&book.show).or_default().push(i);
+    }
+    shows
+        .into_iter()
+        .map(|(show, mut episodes)| {
+            episodes.sort_by(|&a, &b| {
+                books[b]
+                    .meta
+                    .year
+                    .cmp(&books[a].meta.year)
+                    .then(books[b].added.cmp(&books[a].added))
+            });
+            (show.to_owned(), episodes)
+        })
+        .collect()
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -138,6 +167,7 @@ impl Book {
                 .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '.'))
                 .unwrap_or("com")
                 .to_owned(),
+            show: text("show"),
         }
     }
 
@@ -789,6 +819,25 @@ mod tests {
             }
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn podcasts_group_by_show_and_filter_apart() {
+        let item = |asin: &str, show: &str, added: &str| {
+            Book::from_json(&serde_json::json!({"asin": asin, "title": asin, "show": show, "purchase_date": added}))
+        };
+        let books = [
+            item("B000000001", "", "2024"),
+            item("B000000002", "Show B", "2023"),
+            item("B000000003", "Show A", "2022"),
+            item("B000000004", "Show B", "2025"),
+        ];
+        assert_eq!(
+            by_show(&books),
+            [("Show A".to_string(), vec![2]), ("Show B".to_string(), vec![3, 1])]
+        );
+        assert!(Show::Books.wants(&books[0]) && !Show::Books.wants(&books[1]));
+        assert!(Show::Podcasts.wants(&books[1]) && !Show::Podcasts.wants(&books[0]));
     }
 
     #[test]
