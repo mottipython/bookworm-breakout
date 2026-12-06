@@ -132,6 +132,8 @@ pub struct App {
     open_shows: HashSet<String>,
     /// Results from the last connection self-check on the Setup tab.
     self_check: Vec<(&'static str, Option<String>)>,
+    /// Cached watcher schedule line `(fetched_at, label)` for the Keep watch card.
+    watch_line: Option<(std::time::Instant, Option<String>)>,
     /// Cached space held by locked downloads and stale `.part` files in `source`.
     source_storage: library::SourceStorage,
     /// Locked `.aax`/`.aaxc` files for the book currently open in the pencil editor.
@@ -208,6 +210,7 @@ impl App {
             book_accounts: HashMap::new(),
             open_shows: HashSet::new(),
             self_check: Vec::new(),
+            watch_line: None,
             source_storage: library::SourceStorage::default(),
             editing_locked: Vec::new(),
             confirm_trash_locked: false,
@@ -522,7 +525,7 @@ impl App {
 
     fn watcher(&mut self, ui: &mut egui::Ui) {
         step(ui, 3, "Keep watch (optional)", self.saved.tray);
-        let place = if cfg!(target_os = "linux") {
+        let place = if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
             "from the tray"
         } else {
             "in the background"
@@ -546,6 +549,7 @@ impl App {
             if on != self.saved.tray {
                 self.saved.tray = on;
                 self.saved.save();
+                self.watch_line = None;
                 if let Err(e) = background::autostart(on) {
                     self.log.push(format!("Couldn't set up start at login: {e}"));
                 }
@@ -560,9 +564,23 @@ impl App {
             }
             if self.saved.tray && ui.button("Check now").clicked() {
                 self.saved.save();
+                self.watch_line = None;
                 background::launch(true);
             }
         });
+        if self.saved.tray {
+            let stale = self
+                .watch_line
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_secs(5));
+            if stale {
+                self.watch_line = Some((std::time::Instant::now(), background::watch_summary()));
+            }
+            if let Some((_, Some(line))) = &self.watch_line {
+                ui.colored_label(MUTED, line);
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+        }
         ui.horizontal(|ui| {
             ui.label("Alert topic (ntfy)");
             if ui

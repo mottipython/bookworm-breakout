@@ -8,12 +8,12 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::AtomicBool,
         mpsc::{self, RecvTimeoutError},
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// The watcher listens here. Holding the port also keeps it to one copy.
@@ -99,6 +99,156 @@ pub fn launch(check_now: bool) {
 
 fn log_file() -> PathBuf {
     crate::config_dir().join("watcher.log")
+}
+
+fn status_file() -> PathBuf {
+    crate::config_dir().join("watcher-status.txt")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WatchState {
+    next_unix: u64,
+    checking: bool,
+    last_result: String,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn save_watch_state(state: &WatchState) {
+    save_watch_state_at(&status_file(), state);
+}
+
+fn save_watch_state_at(path: &Path, state: &WatchState) {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let clean: String = state
+        .last_result
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+        .collect();
+    let body = format!("{}\t{}\t{}\n", state.next_unix, u8::from(state.checking), clean.trim());
+    let tmp = path.with_extension("tmp");
+    if fs::write(&tmp, &body).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    }
+}
+
+fn load_watch_state_at(path: &Path) -> Option<WatchState> {
+    let raw = fs::read_to_string(path).ok()?;
+    let mut parts = raw.lines().next()?.splitn(3, '\t');
+    let next_unix = parts.next()?.parse().ok()?;
+    let checking = parts.next()? == "1";
+    let last_result = parts.next().unwrap_or("").trim().to_owned();
+    Some(WatchState {
+        next_unix,
+        checking,
+        last_result,
+    })
+}
+
+fn parse_utc_offset(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let (sign, rest) = match s.as_bytes().first()? {
+        b'+' => (1_i64, &s[1..]),
+        b'-' => (-1_i64, &s[1..]),
+        _ => return None,
+    };
+    if rest.len() != 4 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hours: i64 = rest[..2].parse().ok()?;
+    let mins: i64 = rest[2..].parse().ok()?;
+    Some(sign * (hours * 3600 + mins * 60))
+}
+
+fn local_utc_offset_secs() -> i64 {
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        if cfg!(windows) {
+            platform::command("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "[int][TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).TotalSeconds",
+                ])
+                .output()
+                .ok()
+                .and_then(|o| o.status.success().then_some(o.stdout))
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or(0)
+        } else {
+            platform::command("date")
+                .arg("+%z")
+                .output()
+                .ok()
+                .and_then(|o| o.status.success().then_some(o.stdout))
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|s| parse_utc_offset(&s))
+                .unwrap_or(0)
+        }
+    })
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+fn format_watch_summary(state: &WatchState, now_unix: u64, offset_secs: i64) -> Option<String> {
+    if state.checking {
+        return Some("Checking your shelf now...".into());
+    }
+    let last = state.last_result.trim();
+    if state.next_unix == 0 {
+        return (!last.is_empty()).then(|| format!("Last check: {last}"));
+    }
+    let next_label = if state.next_unix <= now_unix {
+        String::from("Next check due soon")
+    } else {
+        let next_local = i64::try_from(state.next_unix).ok()?.saturating_add(offset_secs);
+        let now_local = i64::try_from(now_unix).ok()?.saturating_add(offset_secs);
+        let next_day = next_local.div_euclid(86_400);
+        let now_day = now_local.div_euclid(86_400);
+        let secs = next_local.rem_euclid(86_400);
+        let (hour, minute) = (secs / 3600, (secs % 3600) / 60);
+        if next_day == now_day {
+            format!("Next check at {hour:02}:{minute:02}")
+        } else if next_day == now_day + 1 {
+            format!("Next check tomorrow at {hour:02}:{minute:02}")
+        } else {
+            let (year, month, day) = civil_from_days(next_day);
+            format!("Next check on {year:04}-{month:02}-{day:02} at {hour:02}:{minute:02}")
+        }
+    };
+    if last.is_empty() {
+        Some(next_label)
+    } else {
+        Some(format!("{next_label}  ·  Last: {last}"))
+    }
+}
+
+/// Reads the watcher's next scheduled check time and latest result for the Keep watch card.
+pub fn watch_summary() -> Option<String> {
+    let state = load_watch_state_at(&status_file())?;
+    format_watch_summary(&state, unix_now(), local_utc_offset_secs())
 }
 
 /// Keeps the last few hundred lines of what the watcher did.
@@ -336,6 +486,12 @@ fn watch() {
     // At login the first look waits a couple of minutes, so the network is up.
     let now = std::env::args().any(|a| a == "--now");
     let mut wait = Duration::from_secs(if now { 1 } else { 120 });
+    let mut state = WatchState {
+        next_unix: unix_now().saturating_add(wait.as_secs()),
+        checking: false,
+        last_result: String::new(),
+    };
+    save_watch_state(&state);
     loop {
         match rx.recv_timeout(wait) {
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -345,6 +501,10 @@ fn watch() {
                 let msg = "Snoozed for 24 h.";
                 write_log(&[msg.into()]);
                 icon::status(tray.as_ref(), msg);
+                state.next_unix = unix_now().saturating_add(wait.as_secs());
+                state.checking = false;
+                state.last_result = msg.into();
+                save_watch_state(&state);
             }
             #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             Ok(Order::Stop) => {
@@ -359,12 +519,22 @@ fn watch() {
                 if !saved.tray {
                     break;
                 }
+                state.checking = true;
+                save_watch_state(&state);
                 icon::status(tray.as_ref(), "Checking your shelf...");
-                icon::status(tray.as_ref(), &check());
+                let summary = check();
+                icon::status(tray.as_ref(), &summary);
                 wait = Duration::from_secs(u64::from(saved.tray_hours.clamp(1, 168)) * 3600);
+                state.next_unix = unix_now().saturating_add(wait.as_secs());
+                state.checking = false;
+                state.last_result = summary;
+                save_watch_state(&state);
             }
         }
     }
+    state.next_unix = 0;
+    state.checking = false;
+    save_watch_state(&state);
 }
 
 /// Starts the watcher at login, or stops doing so.
@@ -789,5 +959,56 @@ mod tests {
         let trimmed = truncate_status(&long);
         assert_eq!(trimmed.chars().count(), 100);
         assert!("Bookworm Breakout\n".len() + trimmed.chars().count() < 127);
+    }
+
+    #[test]
+    fn watch_state_round_trips_and_formats_next_check_times() {
+        let dir = std::env::temp_dir().join(format!("bookworm-watch-state-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("watcher-status.txt");
+        let state = WatchState {
+            next_unix: 1_796_580_000,
+            checking: false,
+            last_result: "Nothing new\non the shelf.".into(),
+        };
+        save_watch_state_at(&path, &state);
+        let loaded = load_watch_state_at(&path).unwrap();
+        assert_eq!(loaded.next_unix, 1_796_580_000);
+        assert!(!loaded.checking);
+        assert_eq!(loaded.last_result, "Nothing new on the shelf.");
+
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(parse_utc_offset("-0500"), Some(-18_000));
+        assert_eq!(parse_utc_offset("+0530"), Some(19_800));
+        assert_eq!(parse_utc_offset("UTC"), None);
+
+        let same_day = format_watch_summary(&loaded, 1_796_580_000 - 3600, 0).unwrap();
+        assert!(same_day.starts_with("Next check at "));
+        assert!(same_day.contains("Last: Nothing new on the shelf."));
+
+        let tomorrow = format_watch_summary(&loaded, 1_796_580_000 - 86_400, 0).unwrap();
+        assert!(tomorrow.starts_with("Next check tomorrow at "));
+
+        let next_week = format_watch_summary(&loaded, 1_796_580_000 - 3 * 86_400, 0).unwrap();
+        assert!(next_week.starts_with("Next check on "));
+
+        let active = WatchState {
+            checking: true,
+            ..loaded.clone()
+        };
+        assert_eq!(
+            format_watch_summary(&active, 1_796_580_000, 0).as_deref(),
+            Some("Checking your shelf now...")
+        );
+        let stopped = WatchState {
+            next_unix: 0,
+            checking: false,
+            last_result: "1 new book broke out.".into(),
+        };
+        assert_eq!(
+            format_watch_summary(&stopped, 1_796_580_000, 0).as_deref(),
+            Some("Last check: 1 new book broke out.")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
