@@ -474,13 +474,35 @@ impl App {
         let picked = self.books.iter().filter(|b| b.picked).count();
         ui.horizontal_wrapped(|ui| {
             if primary(ui, &format!("Grab & bust out ({picked})")) && picked > 0 {
-                self.grab(ui.ctx(), true);
+                self.start_grab(ui.ctx(), true);
             }
             if ui.button("Just grab").clicked() && picked > 0 {
-                self.grab(ui.ctx(), false);
+                self.start_grab(ui.ctx(), false);
             }
             if ui.button("Grab the new stuff").clicked() {
-                self.sync(ui.ctx());
+                let before = pick_new(&mut self.books);
+                if before == 0 {
+                    self.log.push("Nothing new. You've freed them all, you menace.".into());
+                } else {
+                    self.log.push(format!("{before} new book(s) spotted."));
+                    self.start_grab(ui.ctx(), true);
+                }
+            }
+            let (failed_n, failed_tip) = failed_count_and_tip(&self.books, &self.failures);
+            if failed_n > 0
+                && ui
+                    .add_enabled(!self.busy, egui::Button::new(format!("Retry failed ({failed_n})")))
+                    .on_hover_text(failed_tip)
+                    .clicked()
+            {
+                let count = pick_failed(&mut self.books);
+                if count > 0 {
+                    self.log.push(format!("Picked {count} book(s) from the failed list."));
+                    self.start_grab(ui.ctx(), true);
+                } else {
+                    self.refresh_failures();
+                    self.log.push("Nothing left to retry.".into());
+                }
             }
             let shown_owned: Vec<usize> = shown.iter().copied().filter(|&i| !self.books[i].wished).collect();
             let owned_total = self.books.iter().filter(|b| !b.wished).count();
@@ -1016,6 +1038,25 @@ fn add_tags(existing: &mut Vec<String>, new: &[String]) {
     }
 }
 
+pub(crate) fn failed_count_and_tip(books: &[Book], failures: &[(String, String)]) -> (usize, String) {
+    let mut lines = Vec::new();
+    for (asin, why) in failures {
+        if let Some(book) = books.iter().find(|b| !b.wished && !b.freed && b.asin == *asin) {
+            lines.push(format!("• {}: {why}", book.meta.title));
+        }
+    }
+    let count = lines.len();
+    if count == 0 {
+        return (0, String::new());
+    }
+    let more = count.saturating_sub(8);
+    lines.truncate(8);
+    if more > 0 {
+        lines.push(format!("… and {more} more"));
+    }
+    (count, format!("Pick and retry failed books:\n{}", lines.join("\n")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1240,5 +1281,27 @@ mod tests {
         let text = storage_summary(&st);
         assert!(text.contains("2.0 MB in 3 file(s) (1.0 MB already freed)"));
         assert!(text.contains("Stale .part: 512 KB (1 file(s))"));
+    }
+
+    #[test]
+    fn failed_count_and_tip_skips_wished_or_freed_books() {
+        let mut freed_book = sample("B2", "Already Freed", false, false);
+        freed_book.freed = true;
+        let books = vec![
+            sample("B1", "Waiting", false, false),
+            freed_book,
+            sample("B3", "Wishlist", false, true),
+        ];
+        let failures = vec![
+            ("B1".into(), "timeout".into()),
+            ("B2".into(), "old error".into()),
+            ("B3".into(), "not owned".into()),
+            ("B9".into(), "gone".into()),
+        ];
+        let (count, tip) = failed_count_and_tip(&books, &failures);
+        assert_eq!(count, 1);
+        assert!(tip.contains("Waiting: timeout"));
+        assert!(!tip.contains("Already Freed"));
+        assert!(!tip.contains("Wishlist"));
     }
 }

@@ -94,6 +94,16 @@ enum Tab {
     Listen,
 }
 
+enum PendingBatch {
+    Grab { then_convert: bool },
+    ConvertAll,
+}
+
+struct PreflightPrompt {
+    warnings: Vec<String>,
+    action: PendingBatch,
+}
+
 pub struct App {
     tab: Tab,
     country: &'static str,
@@ -144,6 +154,9 @@ pub struct App {
     stats: bookworm_breakout::shelf::Stats,
     show_stats: bool,
     stats_shot: Option<stats_card::StatsShot>,
+    /// Books that failed their last try `(asin, reason)`, for "Retry failed".
+    failures: Vec<(String, String)>,
+    preflight: Option<PreflightPrompt>,
     /// Locked `.aax`/`.aaxc` files for the book currently open in the pencil editor.
     editing_locked: Vec<PathBuf>,
     /// The chapter name editor, while it is open.
@@ -225,6 +238,8 @@ impl App {
             stats: bookworm_breakout::shelf::Stats::default(),
             show_stats: false,
             stats_shot: None,
+            failures: library::failures(),
+            preflight: None,
             editing_locked: Vec::new(),
             chapter_edit: None,
             confirm_trash_locked: false,
@@ -313,6 +328,110 @@ impl App {
         self.stats = bookworm_breakout::shelf::stats(&self.books);
     }
 
+    pub(crate) fn refresh_failures(&mut self) {
+        self.failures = library::failures();
+    }
+
+    pub(crate) fn start_grab(&mut self, ctx: &egui::Context, then_convert: bool) {
+        let out = then_convert.then_some(Path::new(&self.output));
+        let warnings = library::preflight::check(
+            &self.books,
+            Path::new(&self.source),
+            out,
+            &self.options,
+            self.saved.small_downloads,
+        );
+        if warnings.is_empty() {
+            self.grab(ctx, then_convert);
+        } else {
+            self.preflight = Some(PreflightPrompt {
+                warnings,
+                action: PendingBatch::Grab { then_convert },
+            });
+        }
+    }
+
+    fn start_convert_all(&mut self, ctx: &egui::Context) {
+        let warnings = if self.books.is_empty() {
+            Vec::new()
+        } else {
+            let mut probe = self.books.clone();
+            for book in &mut probe {
+                book.picked = !book.wished && book.downloaded && !book.freed;
+            }
+            library::preflight::check(
+                &probe,
+                Path::new(&self.source),
+                Some(Path::new(&self.output)),
+                &self.options,
+                self.saved.small_downloads,
+            )
+        };
+        if warnings.is_empty() {
+            self.convert_all_now(ctx);
+        } else {
+            self.preflight = Some(PreflightPrompt {
+                warnings,
+                action: PendingBatch::ConvertAll,
+            });
+        }
+    }
+
+    fn convert_all_now(&mut self, ctx: &egui::Context) {
+        let (source, out) = (PathBuf::from(&self.source), PathBuf::from(&self.output));
+        let options = self.options.clone();
+        let metas = library::metas(&self.books);
+        let shelf = self.shelf();
+        self.locked_job(ctx, move |send| match inputs(&[source]) {
+            Ok(files) => {
+                library::convert_all(send, &files, &out, &options, &metas, &shelf);
+            }
+            Err(e) => send.log(e),
+        });
+    }
+
+    fn preflight_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &self.preflight else { return };
+        let warnings = prompt.warnings.clone();
+        let mut open = true;
+        let mut proceed = false;
+        let mut cancel = false;
+        egui::Window::new("Heads up before starting")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .fill(CARD)
+                    .stroke((3.0, ORANGE)),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(480.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for line in &warnings {
+                    ui.colored_label(ORANGE, format!("• {line}"));
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if primary(ui, "Go ahead anyway") {
+                        proceed = true;
+                    }
+                    if ui.button("Stop and fix").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if proceed && let Some(prompt) = self.preflight.take() {
+            match prompt.action {
+                PendingBatch::Grab { then_convert } => self.grab(ctx, then_convert),
+                PendingBatch::ConvertAll => self.convert_all_now(ctx),
+            }
+        } else if cancel || !open {
+            self.preflight = None;
+        }
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -325,6 +444,7 @@ impl App {
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                     self.refresh_storage();
                     self.refresh_stats();
+                    self.refresh_failures();
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
@@ -349,6 +469,7 @@ impl App {
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                     self.refresh_storage();
                     self.refresh_stats();
+                    self.refresh_failures();
                     self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;
@@ -949,16 +1070,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             if primary(ui, "Bust 'em all out!") {
-                let (source, out) = (PathBuf::from(&self.source), PathBuf::from(&self.output));
-                let options = self.options.clone();
-                let metas = library::metas(&self.books);
-                let shelf = self.shelf();
-                self.locked_job(ui.ctx(), move |send| match inputs(&[source]) {
-                    Ok(files) => {
-                        library::convert_all(send, &files, &out, &options, &metas, &shelf);
-                    }
-                    Err(e) => send.log(e),
-                });
+                self.start_convert_all(ui.ctx());
             }
             if ui.button("Open the free shelf").clicked() {
                 let _ = fs::create_dir_all(&self.output);
@@ -1142,6 +1254,7 @@ impl eframe::App for App {
                 Tab::Convert | Tab::Listen => self.convert_tab(ui),
             });
         });
+        self.preflight_window(ui.ctx());
         self.shots(ui.ctx());
         self.stats_picture_pass(ui.ctx());
     }
