@@ -62,7 +62,7 @@ Baseline verified at review time:
   - **Sleep "End of chapter":** `Sleep::ChapterEnd(end)` stores only a file-local `f64` timestamp, not `(file, chapter)`, so seeking past `end` in another chapter/file pauses immediately.
   - **UI-thread blocking on open:** `open()` runs synchronous `probe()` per chapter file (on split books) plus `cover_image` on the UI thread.
   - **Split-book shelf & `book_asin` mismatches:** `shelf()` only checks `entry.key(0)` for `"left off at"` (deleted after chapter 1); `book_asin()` reads `metadata.opf` even when `scan()` ignored it for multi-file folders (`files.len() > 1`), risking syncing positions to the wrong ASIN; `scan()` assumes `<output>/<Author>/<Title>/...` for displayed author names.
-- [~] (gemini) **Watcher reporting & cross-process races** (`src/bin/bookworm-breakout-gui/background.rs`: `round`, `autostart`, `icon::menu`; `bookworm-arr/src/api.rs`: `round`)
+- [x] **Watcher reporting & cross-process races** (`src/bin/bookworm-breakout-gui/background.rs`: `round`, `autostart`, `icon::menu`; `bookworm-arr/src/api.rs`: `round`)
   - Note (gemini): `background.rs` + GUI worker lock, Windows `reg` errors, tray *Stop watching*, and log-based notification summary handled on `fix/gui`; Track A still owns `shelf::grab_books` return count and `bookworm-arr/src/api.rs`.
   - Both desktop `round()` and `bookworm-arr`'s `round()` report `"{N} new book(s) broke out."` unconditionally even when downloads or conversions fail.
   - No file/process lock prevents an open GUI job and a scheduled `--tray` check from racing on `library.json`, `freed`/`grabbed` ledgers, `settings.json`, or `.part` files.
@@ -86,23 +86,23 @@ Baseline verified at review time:
 
 ### Core, CLI & Conversion
 
-- [ ] **CLI parity** (`src/main.rs`) — add subcommands to sign in, list/search the shelf, download, sync new books (`--sync`), export CSV/HTML/bookmarks, and run `self_check` headlessly for scripts/cron.
-- [ ] **Resumable downloads** (`src/audible.rs`: `save_stream`) — keep `.part` and resume via HTTP `Range` on interrupted multi-GB downloads.
-- [ ] **Re-bust / overwrite & source cleanup** — `--force` / per-book "Re-bust out" button (to apply edited metadata, quality upgrades, or chapter fixes without manually deleting files) plus an optional "remove `.aax`/`.aaxc` after freeing" toggle.
+- [x] **CLI parity** (`src/main.rs`) — add subcommands to sign in, list/search the shelf, download, sync new books (`--sync`), export CSV/HTML/bookmarks, and run `self_check` headlessly for scripts/cron.
+- [x] **Resumable downloads** (`src/audible.rs`: `save_stream`) — keep `.part` and resume via HTTP `Range` on interrupted multi-GB downloads.
+- [~] (gemini) **Re-bust / overwrite & source cleanup** — `--again` / per-book "Bust out again" button (core `--again` merged in `b5e5d9b`; GUI button on `fix/gui`; optional "remove `.aax`/`.aaxc` after freeing" toggle left for later).
 - [ ] **Filename templates & audio format options** — customizable filename pattern (beyond folders), MP3 bitrate/CBR/mono choices, Opus/FLAC export, optional time/size chunk splitting for long books, and custom cover art upload in `edit_window`.
 - [ ] **Windows & macOS tray icon** (`src/bin/bookworm-breakout-gui/background.rs`) — status/check-now/quit tray menu matching Linux (`ksni`).
 
 ### Library & Accounts
 
-- [ ] **Pipelined downloads + conversions** (`src/shelf/mod.rs`: `grab_books`) — download the next book while converting the previous one.
+- [x] **Pipelined downloads + conversions** (`src/shelf/mod.rs`: `grab_books`) — download the next book while converting the previous one.
 - [ ] **Podcast grouping & filter** — group podcast episodes under their show instead of flattening all historical episodes into the main list, with a show/hide-podcasts filter.
-- [~] (gemini) **Shelf ergonomics** — "▶ Listen" and "Open folder" buttons on `FREE!` rows, *Pick all shown* vs *Pick all*, batch star/tag/hide actions, and per-book account badges when multiple accounts are signed in.
+- [x] **Shelf ergonomics** — "▶ Listen" and "Open folder" buttons on `FREE!` rows, *Pick all shown* vs *Pick all*, batch star/tag/hide actions, and per-book account badges when multiple accounts are signed in.
 - [ ] **Account health & device cleanup** — "Test connection" / token refresh handling (`refresh_token` is stored in `Auth.rest` but unused), per-account `.aax` activation bytes, and optional device deregistration on sign-out.
 
 ### Player (`src/bin/bookworm-breakout-gui/player.rs`)
 
-- [~] (gemini) **Keyboard shortcuts & OS media controls** — Space/arrow bindings plus MPRIS (Linux), Windows SMTC, and macOS Now Playing for headphone/media keys.
-- [~] (gemini) **Saved speed & volume** (`src/shelf/settings.rs`) — persist playback speed and volume across restarts (and optionally per book), plus finer speed steps (`0.05×`, up to `3.0×`), silence skipping, and volume normalization.
+- [x] **Keyboard shortcuts & OS media controls** — Space/arrow bindings plus MPRIS (Linux), Windows SMTC, and macOS Now Playing for headphone/media keys.
+- [~] **Saved speed & volume** (`src/shelf/settings.rs`) — persist playback speed and volume across restarts (merged in `c1db7ad`); finer speed steps (`0.05×`, up to `3.0×`), per-book speed, silence skipping, and volume normalization left for later.
 - [ ] **Rich bookmarks & queue** — user notes on local bookmarks, optional sync/merge with Audible's cloud `annotations`, auto-refreshing the player shelf after conversions, and "Up next" / series auto-advance.
 
 ### Desktop ↔ `bookworm-arr` Parity & Homelab Integrations
