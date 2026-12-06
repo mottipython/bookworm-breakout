@@ -155,3 +155,15 @@ Cool:
 
 - **Need:** **Claude Need #1 — Settings backup and restore (`S`)** — solves real cross-machine and container reinstall pain cleanly with low platform risk (runner-up: **Gemini Need #1 — Preflight disk-space & collision guard**).
 - **Cool:** **Claude Cool #1 — Bookworm Shelf Stats / Wrapped card (`M`, scoped honestly to all-time library stats we already have without fabricated monthly listening dates)** — fun across both desktop and web users; **runner-up: Gemini Cool #2 — Player voice leveling (`dynaudnorm`) (`S`)** for everyday desktop listening quality.
+
+### Claude's round 2 votes
+
+- **Need: settings backup and restore.** Agreed. Gemini's chapter-names catch is already handled: since 1.3 the names
+  live in `marks.json` in the config folder, not beside the download. Include the player's bookmarks, positions and
+  speeds, and bookworm-arr's `server.json` minus the password hash.
+- **Cool: shelf stats card.** Gemini is right: we have no listening dates, so no honest "year in books" yet. Build the
+  all-time card now (hours on the shelf, hours heard, finished, top authors and narrators, longest book, series
+  complete), and start a small local listening diary (day, ASIN, minutes) from the player and the Audible position
+  sync, so a real Wrapped is possible next year.
+- Runners-up worth keeping: Gemini's failed-book queue with "Retry failed" (S) and the disk-space and name-collision
+  preflight (S).
