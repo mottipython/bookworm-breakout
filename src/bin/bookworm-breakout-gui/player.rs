@@ -113,6 +113,8 @@ struct Track {
     file: usize,
     /// Where in the file the running ffmpeg started.
     offset: f64,
+    /// False after a book ends cleanly, so saving/restarting won't keep the EOF timestamp.
+    active: bool,
     /// Length of each file of the book.
     lengths: Vec<f64>,
     chapters: Vec<Mark>,
@@ -137,12 +139,25 @@ impl Track {
     }
 }
 
+struct LoadedTrack {
+    entry: usize,
+    file: usize,
+    start: Option<f64>,
+    lengths: Vec<f64>,
+    chapters: Vec<Mark>,
+    cover: Option<egui::ColorImage>,
+    asin: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Sleep {
     Off,
     At(Instant),
-    /// Pause once playback passes this point in the file.
-    ChapterEnd(f64),
+    /// Pause once playback reaches `end` in `file`.
+    ChapterEnd {
+        file: usize,
+        end: f64,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -178,6 +193,8 @@ pub struct Player {
     offer: Option<f64>,
     pushed: f64,
     pushed_at: Instant,
+    /// Background ffprobe/cover load for a newly clicked book.
+    loading: Option<mpsc::Receiver<Result<LoadedTrack, String>>>,
     /// Scroll the chapter list to the playing chapter on the next frame.
     find_current: bool,
 }
@@ -202,7 +219,28 @@ fn name_of(path: Option<&Path>) -> String {
         .into_owned()
 }
 
+fn opf_author(text: &str) -> Option<String> {
+    let start_tag = text.find(r#"opf:role="aut""#)?;
+    let open = start_tag + text[start_tag..].find('>')? + 1;
+    let close = open + text[open..].find("</dc:creator>")?;
+    let author = text[open..close]
+        .replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&");
+    let trimmed = author.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn read_author(book_dir: &Path) -> Option<String> {
+    opf_author(&fs::read_to_string(book_dir.join("metadata.opf")).ok()?)
+}
+
 fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
+    scan_under(dir, dir, depth, entries);
+}
+
+fn scan_under(root: &Path, dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
     let Ok(read) = fs::read_dir(dir) else { return };
     let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
     paths.sort();
@@ -210,7 +248,13 @@ fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
     let files: Vec<PathBuf> = paths.iter().filter(|p| p.is_file() && is_audio(p)).cloned().collect();
     if chapters && !files.is_empty() {
         let book = dir.parent();
-        let author = name_of(book.and_then(Path::parent));
+        let author = book
+            .and_then(read_author)
+            .or_else(|| {
+                let parent = book.and_then(Path::parent)?;
+                (parent != root.parent()?).then(|| name_of(Some(parent)))
+            })
+            .unwrap_or_default();
         return entries.push(Entry {
             name: name_of(book),
             author,
@@ -220,9 +264,17 @@ fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
     }
     // A metadata.opf names the book only when its folder holds just the one file.
     let asin = (files.len() == 1).then(|| read_asin(dir)).flatten();
+    let opf_aut = (files.len() == 1).then(|| read_author(dir)).flatten();
     for file in files {
         let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let author = name_of(file.parent().and_then(Path::parent));
+        let author = opf_aut
+            .clone()
+            .or_else(|| {
+                let parent = file.parent()?;
+                let grand = parent.parent()?;
+                (parent != root && grand != root.parent()?).then(|| name_of(Some(grand)))
+            })
+            .unwrap_or_default();
         entries.push(Entry {
             name,
             author,
@@ -232,7 +284,7 @@ fn scan(dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
     }
     if depth > 0 {
         for sub in paths.iter().filter(|p| p.is_dir()) {
-            scan(sub, depth - 1, entries);
+            scan_under(root, sub, depth - 1, entries);
         }
     }
 }
@@ -279,6 +331,16 @@ fn cover_image(file: &Path) -> Option<egui::ColorImage> {
     let image = image::load_from_memory(&bytes).ok()?.thumbnail(360, 360).to_rgba8();
     let size = [image.width() as usize, image.height() as usize];
     Some(egui::ColorImage::from_rgba_unmultiplied(size, &image))
+}
+
+fn write_atomic(path: &Path, text: &str) {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let part = path.with_extension("part");
+    if fs::write(&part, text).is_ok() {
+        let _ = fs::rename(&part, path);
+    }
 }
 
 fn load_bookmarks() -> HashMap<String, Vec<(f64, String)>> {
@@ -333,6 +395,7 @@ impl Player {
             offer: None,
             pushed: -1.0,
             pushed_at: Instant::now(),
+            loading: None,
         }
     }
 
@@ -371,29 +434,38 @@ impl Player {
 
     /// Seconds into the current file.
     fn position(&self) -> f64 {
-        let offset = self.track.as_ref().map_or(0.0, |t| t.offset);
+        let Some(t) = &self.track else { return 0.0 };
+        if !t.active {
+            return t.offset;
+        }
         let played = self.device.as_ref().map_or(0.0, |(_, p)| p.get_pos().as_secs_f64());
-        offset + played * f64::from(self.speed)
+        t.offset + played * f64::from(self.speed)
     }
 
     fn playing(&self) -> bool {
         self.device.as_ref().is_some_and(|(_, p)| !p.is_paused() && !p.empty())
     }
 
-    /// Writes the current spot to disk.
-    fn save(&mut self) {
-        if let Some(key) = self.file_key() {
-            let spot = self.position();
-            self.positions.insert(key, spot);
-        }
+    fn write_positions(&mut self) {
         let text: String = self
             .positions
             .iter()
             .map(|(path, secs)| format!("{secs:.0}\t{path}\n"))
             .collect();
-        let _ = fs::create_dir_all(crate::config_dir());
-        let _ = fs::write(positions_file(), text);
+        write_atomic(&positions_file(), &text);
         self.saved_at = Instant::now();
+    }
+
+    /// Writes the current spot to disk.
+    fn save(&mut self) {
+        if let Some(t) = &self.track
+            && t.active
+            && let Some(key) = self.file_key()
+        {
+            let spot = self.position();
+            self.positions.insert(key, spot);
+        }
+        self.write_positions();
     }
 
     /// Where we are in the whole book, for Audible.
@@ -406,7 +478,14 @@ impl Player {
     fn push(&mut self, force: bool) -> Option<std::thread::JoinHandle<()>> {
         let (asin, spot) = self.book_spot()?;
         let due = force || self.pushed_at.elapsed() > Duration::from_secs(120);
-        if !self.sync || !due || (spot - self.pushed).abs() < 5.0 || spot < 5.0 {
+        if !can_push_spot(
+            self.sync,
+            self.remote.is_some(),
+            self.offer.is_some(),
+            due,
+            spot,
+            self.pushed,
+        ) {
             return None;
         }
         (self.pushed, self.pushed_at) = (spot, Instant::now());
@@ -422,67 +501,83 @@ impl Player {
                 text.push_str(&format!("{secs:.0}\t{path}\t{label}\n"));
             }
         }
-        let _ = fs::create_dir_all(crate::config_dir());
-        let _ = fs::write(bookmarks_file(), text);
+        write_atomic(&bookmarks_file(), &text);
     }
 
-    /// Opens a book. Resumes where you left off unless `start` says otherwise.
+    /// Opens a book. If it is already loaded, jumps immediately; otherwise probes off the UI thread.
     fn open(&mut self, ctx: &egui::Context, entry: usize, file: usize, start: Option<f64>) -> Result<(), String> {
         self.save();
-        let files = self.entries.get(entry).ok_or("gone")?.files.clone();
-        self.connect()?;
         let same_book = self.track.as_ref().is_some_and(|t| t.entry == entry);
-        if !same_book {
-            let mut lengths = Vec::new();
-            let mut chapters = Vec::new();
-            for (i, path) in files.iter().enumerate() {
-                let info = probe(path)?;
-                if files.len() > 1 || info.chapters.is_empty() {
-                    let title = path.file_stem().unwrap_or_default().to_string_lossy();
-                    let title = title.split_once(" - ").map_or(&*title, |(_, t)| t).to_owned();
-                    chapters.push(Mark {
-                        title,
-                        file: i,
-                        start: 0.0,
-                        end: info.seconds,
-                    });
-                } else {
-                    chapters.extend(info.chapters.into_iter().map(|c| Mark {
-                        title: c.title,
-                        file: i,
-                        start: c.start,
-                        end: c.end,
-                    }));
-                }
-                lengths.push(info.seconds);
-            }
-            let cover = cover_image(&files[0])
-                .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
-            self.push(true);
-            let asin = book_asin(&files[0], &self.entries[entry].name);
-            self.track = Some(Track {
-                entry,
-                file,
-                offset: 0.0,
-                lengths,
-                chapters,
-                cover,
-                asin: asin.clone(),
-            });
-            self.offer = None;
-            self.pushed = -1.0;
-            self.remote = asin.filter(|_| self.sync).map(|asin| {
-                let (tx, rx) = mpsc::channel();
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::spot::fetch(&asin).ok().flatten());
-                    ctx.request_repaint();
-                });
-                rx
-            });
-            self.list = List::Chapters;
-            self.find_current = true;
+        if same_book {
+            self.connect()?;
+            return self.open_file(file, start);
         }
+        let info = self.entries.get(entry).ok_or("gone")?;
+        let (files, name, entry_asin) = (info.files.clone(), info.name.clone(), info.asin.clone());
+        self.push(true);
+        self.track = None;
+        self.offer = None;
+        self.remote = None;
+        if matches!(self.sleep, Sleep::ChapterEnd { .. }) {
+            self.sleep = Sleep::Off;
+        }
+        if let Some((sink, player)) = &mut self.device {
+            *player = rodio::Player::connect_new(sink.mixer());
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = probe_book(entry, file, start, &files, &name, entry_asin);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.loading = Some(rx);
+        Ok(())
+    }
+
+    fn finish_open(&mut self, ctx: &egui::Context, loaded: LoadedTrack, log: &mut Vec<String>) {
+        if let Err(e) = self.connect() {
+            log.push(e);
+            return;
+        }
+        let cover = loaded
+            .cover
+            .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
+        let asin = loaded.asin;
+        self.track = Some(Track {
+            entry: loaded.entry,
+            file: loaded.file,
+            offset: 0.0,
+            active: false,
+            lengths: loaded.lengths,
+            chapters: loaded.chapters,
+            cover,
+            asin: asin.clone(),
+        });
+        self.offer = None;
+        self.remote = asin.filter(|_| self.sync).map(|asin| {
+            let (tx, rx) = mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::spot::fetch(&asin).ok().flatten());
+                ctx.request_repaint();
+            });
+            rx
+        });
+        self.list = List::Chapters;
+        self.find_current = true;
+        if let Err(e) = self.open_file(loaded.file, loaded.start) {
+            log.push(e);
+            return;
+        }
+        if let (Some(t), Some((_, player))) = (&self.track, &self.device) {
+            self.pushed = t.before(t.file) + t.offset;
+            self.pushed_at = Instant::now();
+            player.play();
+        }
+    }
+
+    fn open_file(&mut self, file: usize, start: Option<f64>) -> Result<(), String> {
         if let Some(t) = &mut self.track {
             t.file = file;
         }
@@ -491,6 +586,7 @@ impl Player {
             .and_then(|k| self.positions.get(&k).copied())
             .unwrap_or(0.0);
         self.restart(start.unwrap_or(resume))?;
+        self.sync_chapter_sleep();
         if let Some((_, player)) = &self.device {
             player.play();
         }
@@ -547,16 +643,37 @@ impl Player {
         let pipe = Pipe::start(&path, from, self.speed)?;
         if let Some(t) = &mut self.track {
             t.offset = from;
+            t.active = true;
         }
-        let Some((_, player)) = &self.device else { return Ok(()) };
+        let Some((sink, player)) = &mut self.device else {
+            return Ok(());
+        };
         let paused = player.is_paused() && !player.empty();
         player.clear();
+        *player = rodio::Player::connect_new(sink.mixer());
+        if paused {
+            player.pause();
+        }
         player.append(pipe);
         player.set_volume(self.volume);
         if !paused {
             player.play();
         }
         Ok(())
+    }
+
+    fn sync_chapter_sleep(&mut self) {
+        if !matches!(self.sleep, Sleep::ChapterEnd { .. }) {
+            return;
+        }
+        if let Some(t) = &self.track {
+            let pos = self.position();
+            let end = t
+                .chapter_at(t.file, pos)
+                .and_then(|i| t.chapters.get(i))
+                .map_or(t.lengths[t.file], |c| c.end);
+            self.sleep = Sleep::ChapterEnd { file: t.file, end };
+        }
     }
 
     /// Jumps to a spot in the whole book, crossing into another file if needed.
@@ -570,6 +687,8 @@ impl Player {
         };
         if let Err(e) = result {
             log.push(e);
+        } else {
+            self.sync_chapter_sleep();
         }
     }
 
@@ -597,8 +716,8 @@ impl Player {
     fn advance(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
         let length = t.lengths[t.file];
-        let ended = self.device.as_ref().is_some_and(|(_, p)| p.empty()) && self.position() >= length - 2.0;
-        if !ended {
+        let empty = self.device.as_ref().is_some_and(|(_, p)| p.empty());
+        if !end_of_file_reached(t.active, empty, self.position(), length) {
             return;
         }
         let (entry, next, files) = (t.entry, t.file + 1, t.lengths.len());
@@ -610,24 +729,28 @@ impl Player {
                 log.push(e);
             }
         } else {
-            self.save();
-            if let Some((_, p)) = &self.device {
-                p.pause();
+            if let Some(entry_ref) = self.entries.get(entry) {
+                for f in 0..entry_ref.files.len() {
+                    self.positions.remove(&entry_ref.key(f));
+                }
             }
-            log.push("The end. Go free another one.".into());
             if let Some(t) = &mut self.track {
+                t.active = false;
+                t.file = 0;
                 t.offset = 0.0;
             }
+            if let Some((sink, player)) = &mut self.device {
+                *player = rodio::Player::connect_new(sink.mixer());
+            }
+            self.write_positions();
+            log.push("The end. Go free another one.".into());
         }
     }
 
     /// Pauses when the sleep timer runs out.
     fn check_sleep(&mut self, log: &mut Vec<String>) {
-        let due = match self.sleep {
-            Sleep::Off => false,
-            Sleep::At(when) => Instant::now() >= when,
-            Sleep::ChapterEnd(end) => self.position() >= end - 0.3,
-        };
+        let Some(t) = &self.track else { return };
+        let due = chapter_sleep_due(self.sleep, t.file, self.position(), Instant::now());
         if due && self.playing() {
             if let Some((_, p)) = &self.device {
                 p.pause();
@@ -643,14 +766,22 @@ impl Player {
         if self.scanned_from.as_ref() != Some(&root) {
             self.entries.clear();
             self.track = None;
-            if let Some((_, p)) = &self.device {
-                p.clear();
+            self.loading = None;
+            if let Some((sink, player)) = &mut self.device {
+                *player = rodio::Player::connect_new(sink.mixer());
             }
             scan(&root, 5, &mut self.entries);
             self.scanned_from = Some(root);
             self.adopt_keys();
         }
         let ctx = ui.ctx().clone();
+        if let Some(Ok(result)) = self.loading.as_ref().map(mpsc::Receiver::try_recv) {
+            self.loading = None;
+            match result {
+                Ok(loaded) => self.finish_open(&ctx, loaded, log),
+                Err(e) => log.push(e),
+            }
+        }
         if self.hiccup.swap(false, Ordering::Relaxed) && self.device.is_some() {
             // Keep our place, drop the broken output, and reconnect on the next Play.
             let spot = self.position();
@@ -674,6 +805,12 @@ impl Player {
                 self.save();
                 self.push(false);
             }
+        }
+        if self.loading.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.colored_label(MUTED, "Opening book...");
+            });
         }
         if self.track.is_some() {
             card(ui, PINK, |ui| self.now_playing(ui, log));
@@ -772,6 +909,8 @@ impl Player {
                         self.scrub = None;
                         if let Err(e) = self.restart(spot) {
                             log.push(e);
+                        } else {
+                            self.sync_chapter_sleep();
                         }
                     }
                 });
@@ -862,7 +1001,8 @@ impl Player {
                     log.push(e);
                 }
             }
-            self.sleep_menu(ui, chapter_end);
+            let file_idx = self.track.as_ref().map_or(0, |t| t.file);
+            self.sleep_menu(ui, file_idx, chapter_end);
             if ui.button("Bookmark").clicked()
                 && let Some(key) = self.file_key()
             {
@@ -888,14 +1028,14 @@ impl Player {
         });
     }
 
-    fn sleep_menu(&mut self, ui: &mut egui::Ui, chapter_end: f64) {
+    fn sleep_menu(&mut self, ui: &mut egui::Ui, file: usize, chapter_end: f64) {
         let label = match self.sleep {
             Sleep::Off => "off".to_owned(),
             Sleep::At(when) => {
                 let left = when.saturating_duration_since(Instant::now()).as_secs();
                 format!("{}:{:02}", left / 60, left % 60)
             }
-            Sleep::ChapterEnd(_) => "chapter end".into(),
+            Sleep::ChapterEnd { .. } => "chapter end".into(),
         };
         ui.label("Sleep");
         egui::ComboBox::from_id_salt("sleep")
@@ -910,7 +1050,7 @@ impl Player {
                     }
                 }
                 if ui.selectable_label(false, "End of chapter").clicked() {
-                    self.sleep = Sleep::ChapterEnd(chapter_end);
+                    self.sleep = Sleep::ChapterEnd { file, end: chapter_end };
                 }
             });
     }
@@ -977,10 +1117,12 @@ impl Player {
                     });
                 }
             });
-        if let Some(secs) = jump
-            && let Err(e) = self.restart(secs)
-        {
-            log.push(e);
+        if let Some(secs) = jump {
+            if let Err(e) = self.restart(secs) {
+                log.push(e);
+            } else {
+                self.sync_chapter_sleep();
+            }
         }
         if let Some(i) = remove
             && let Some(list) = self.bookmarks.get_mut(&key)
@@ -1019,7 +1161,7 @@ impl Player {
                         continue;
                     }
                     let now = self.track.as_ref().is_some_and(|t| t.entry == i);
-                    let saved = self.positions.get(&entry.key(0)).copied();
+                    let saved = entry_saved_spot(&self.positions, entry);
                     ui.horizontal(|ui| {
                         let mut title = egui::RichText::new(&entry.name);
                         if now {
@@ -1029,8 +1171,13 @@ impl Player {
                             clicked = Some(i);
                         }
                         ui.colored_label(MUTED, &entry.author);
-                        if let Some(secs) = saved.filter(|s| *s > 1.0) {
-                            ui.colored_label(TEAL, format!("left off at {}", clock(secs)));
+                        if let Some((f, secs)) = saved {
+                            let label = if entry.files.len() > 1 {
+                                format!("ch. {} · {}", f + 1, clock(secs))
+                            } else {
+                                format!("left off at {}", clock(secs))
+                            };
+                            ui.colored_label(TEAL, label);
                         }
                     });
                 }
@@ -1057,16 +1204,11 @@ impl Drop for Player {
     }
 }
 
-/// The ASIN from the book's metadata.opf, or by its title in the last library list.
-fn book_asin(file: &Path, name: &str) -> Option<String> {
-    let dir = file.parent()?;
-    let dir = if name_of(Some(dir)).starts_with("chapters-") {
-        dir.parent()?
-    } else {
-        dir
-    };
-    read_asin(dir).or_else(|| {
-        let text = fs::read_to_string(crate::library::cache_file()).ok()?;
+/// Resolves the book's ASIN using `entry.asin` (which already checks `files.len() == 1`),
+/// or falls back to matching the title in the cached library list.
+fn entry_asin(entry_asin: Option<String>, name: &str, cache_path: &Path) -> Option<String> {
+    entry_asin.or_else(|| {
+        let text = fs::read_to_string(cache_path).ok()?;
         let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
         let wanted = name.to_lowercase();
         items.iter().find_map(|item| {
@@ -1076,4 +1218,153 @@ fn book_asin(file: &Path, name: &str) -> Option<String> {
                 .flatten()
         })
     })
+}
+
+fn probe_book(
+    entry: usize,
+    file: usize,
+    start: Option<f64>,
+    files: &[PathBuf],
+    name: &str,
+    known_asin: Option<String>,
+) -> Result<LoadedTrack, String> {
+    let mut lengths = Vec::new();
+    let mut chapters = Vec::new();
+    for (i, path) in files.iter().enumerate() {
+        let info = probe(path)?;
+        if files.len() > 1 || info.chapters.is_empty() {
+            let title = path.file_stem().unwrap_or_default().to_string_lossy();
+            let title = title.split_once(" - ").map_or(&*title, |(_, t)| t).to_owned();
+            chapters.push(Mark {
+                title,
+                file: i,
+                start: 0.0,
+                end: info.seconds,
+            });
+        } else {
+            chapters.extend(info.chapters.into_iter().map(|c| Mark {
+                title: c.title,
+                file: i,
+                start: c.start,
+                end: c.end,
+            }));
+        }
+        lengths.push(info.seconds);
+    }
+    let cover = files.first().and_then(|f| cover_image(f));
+    let asin = entry_asin(known_asin, name, &crate::library::cache_file());
+    Ok(LoadedTrack {
+        entry,
+        file,
+        start,
+        lengths,
+        chapters,
+        cover,
+        asin,
+    })
+}
+
+fn entry_saved_spot(positions: &HashMap<String, f64>, entry: &Entry) -> Option<(usize, f64)> {
+    let file = (0..entry.files.len()).rposition(|f| positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0))?;
+    let secs = *positions.get(&entry.key(file))?;
+    Some((file, secs))
+}
+
+fn end_of_file_reached(active: bool, empty: bool, pos: f64, length: f64) -> bool {
+    active && empty && pos >= (length - 2.0).max(length * 0.5)
+}
+
+fn can_push_spot(sync: bool, remote_pending: bool, offer_pending: bool, due: bool, spot: f64, pushed: f64) -> bool {
+    sync && !remote_pending && !offer_pending && due && (spot - pushed).abs() >= 5.0 && spot >= 5.0
+}
+
+fn chapter_sleep_due(sleep: Sleep, file: usize, pos: f64, now: Instant) -> bool {
+    match sleep {
+        Sleep::Off => false,
+        Sleep::At(when) => now >= when,
+        Sleep::ChapterEnd { file: target, end } => file > target || (file == target && pos >= end - 0.3),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn end_of_file_requires_active_track_and_handles_short_files() {
+        assert!(!end_of_file_reached(false, true, 0.0, 1.0));
+        assert!(!end_of_file_reached(true, false, 1.0, 1.0));
+        assert!(!end_of_file_reached(true, true, 0.0, 1.0));
+        assert!(end_of_file_reached(true, true, 0.6, 1.0));
+        assert!(end_of_file_reached(true, true, 98.5, 100.0));
+        assert!(!end_of_file_reached(true, true, 95.0, 100.0));
+    }
+
+    #[test]
+    fn push_spot_waits_for_remote_and_offer() {
+        assert!(!can_push_spot(true, true, false, true, 600.0, -1.0));
+        assert!(!can_push_spot(true, false, true, true, 600.0, -1.0));
+        assert!(can_push_spot(true, false, false, true, 600.0, 500.0));
+        assert!(!can_push_spot(true, false, false, true, 502.0, 500.0));
+    }
+
+    #[test]
+    fn chapter_sleep_checks_the_target_file() {
+        let now = Instant::now();
+        let sleep = Sleep::ChapterEnd { file: 1, end: 300.0 };
+        assert!(!chapter_sleep_due(sleep, 0, 500.0, now));
+        assert!(!chapter_sleep_due(sleep, 1, 290.0, now));
+        assert!(chapter_sleep_due(sleep, 1, 299.8, now));
+        assert!(chapter_sleep_due(sleep, 2, 0.0, now));
+    }
+
+    #[test]
+    fn split_book_saved_spot_finds_latest_chapter() {
+        let entry = Entry {
+            name: "Book".into(),
+            author: "Author".into(),
+            files: vec![PathBuf::from("01.m4b"), PathBuf::from("02.m4b")],
+            asin: Some("B000000001".into()),
+        };
+        let mut positions = HashMap::new();
+        positions.insert(entry.key(1), 125.0);
+        assert_eq!(entry_saved_spot(&positions, &entry), Some((1, 125.0)));
+    }
+
+    #[test]
+    fn scan_reads_opf_author_and_skips_shared_folder_asin() {
+        let root = std::env::temp_dir().join(format!("bookworm-player-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let flat = root.join("SharedAuthor");
+        fs::create_dir_all(&flat).unwrap();
+        fs::write(flat.join("One.m4b"), b"").unwrap();
+        fs::write(flat.join("Two.m4b"), b"").unwrap();
+        fs::write(
+            flat.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000001</dc:identifier><dc:creator opf:role="aut">A &amp; B</dc:creator>"#,
+        )
+        .unwrap();
+        let nested = root.join("Author").join("Series").join("Book");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("Book.m4b"), b"").unwrap();
+        fs::write(
+            nested.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000002</dc:identifier><dc:creator opf:role="aut">Real Author</dc:creator>"#,
+        )
+        .unwrap();
+
+        let mut entries = Vec::new();
+        scan(&root, 5, &mut entries);
+        assert_eq!(entries.len(), 3);
+        let one = entries.iter().find(|e| e.name == "One").unwrap();
+        assert_eq!(one.asin, None);
+        assert_eq!(
+            entry_asin(one.asin.clone(), &one.name, &root.join("missing.json")),
+            None
+        );
+        let book = entries.iter().find(|e| e.name == "Book").unwrap();
+        assert_eq!(book.asin.as_deref(), Some("B000000002"));
+        assert_eq!(book.author, "Real Author");
+        let _ = fs::remove_dir_all(&root);
+    }
 }
