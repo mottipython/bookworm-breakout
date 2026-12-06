@@ -48,7 +48,7 @@ impl WorkerLock {
 
 pub enum Order {
     Check,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     Stop,
     Quit,
 }
@@ -194,6 +194,18 @@ fn notify(text: &str) {
 
 /// Runs the watcher until told to quit or the setting is switched off.
 pub fn run() {
+    // macOS wants the tray on the main thread, so the watching moves to a worker there.
+    #[cfg(target_os = "macos")]
+    {
+        let worker = thread::spawn(watch);
+        icon::serve_main(&worker);
+        let _ = worker.join();
+    }
+    #[cfg(not(target_os = "macos"))]
+    watch();
+}
+
+fn watch() {
     let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) else {
         return;
     };
@@ -221,7 +233,7 @@ pub fn run() {
     loop {
         match rx.recv_timeout(wait) {
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             Ok(Order::Stop) => {
                 let mut saved = settings::load();
                 saved.tray = false;
@@ -398,13 +410,14 @@ mod icon {
 }
 
 /// No tray icon here: the watcher runs quietly in the background.
-/// The tray icon on Windows: its own thread pumps the window messages the icon needs and
-/// passes menu clicks on as orders.
-#[cfg(windows)]
+/// The tray icon on Windows and macOS: one loop pumps the system's events, shows the latest
+/// status as the tooltip and passes menu clicks on as orders. Windows runs it on its own
+/// thread; macOS needs it on the main thread, which `serve_main` hands over.
+#[cfg(any(windows, target_os = "macos"))]
 mod icon {
     use super::Order;
     use std::{
-        sync::mpsc::{self, Sender},
+        sync::mpsc::{self, Receiver, Sender, TryRecvError},
         thread,
         time::Duration,
     };
@@ -412,57 +425,121 @@ mod icon {
         Icon, TrayIconBuilder,
         menu::{Menu, MenuEvent, MenuItem},
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
-    };
 
     pub struct Handle(Sender<String>);
 
+    #[cfg(windows)]
     pub fn start(orders: Sender<Order>) -> Option<Handle> {
-        let (tx, rx) = mpsc::channel::<String>();
-        thread::spawn(move || -> Option<()> {
-            let image = image::load_from_memory(crate::theme::ICON).ok()?.to_rgba8();
-            let (width, height) = image.dimensions();
-            let icon = Icon::from_rgba(image.into_raw(), width, height).ok()?;
-            let check = MenuItem::new("Check now", true, None);
-            let stop = MenuItem::new("Stop watching", true, None);
-            let quit = MenuItem::new("Quit", true, None);
-            let menu = Menu::new();
-            menu.append_items(&[&check, &stop, &quit]).ok()?;
-            let tray = TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
-                .with_tooltip("Bookworm Breakout")
-                .with_icon(icon)
-                .build()
-                .ok()?;
-            loop {
-                // SAFETY: a zeroed MSG is valid, and these calls only touch this thread's queue.
-                unsafe {
-                    let mut msg: MSG = std::mem::zeroed();
-                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-                while let Ok(text) = rx.try_recv() {
-                    let _ = tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}")));
-                }
-                while let Ok(event) = MenuEvent::receiver().try_recv() {
-                    let order = if event.id == *check.id() {
-                        Order::Check
-                    } else if event.id == *stop.id() {
-                        Order::Stop
-                    } else {
-                        Order::Quit
-                    };
-                    if orders.send(order).is_err() {
-                        return None;
-                    }
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-        });
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || serve(&orders, &rx));
         Some(Handle(tx))
+    }
+
+    #[cfg(target_os = "macos")]
+    static WAITING: std::sync::Mutex<Option<(Sender<Order>, Receiver<String>)>> = std::sync::Mutex::new(None);
+
+    #[cfg(target_os = "macos")]
+    pub fn start(orders: Sender<Order>) -> Option<Handle> {
+        let (tx, rx) = mpsc::channel();
+        *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some((orders, rx));
+        Some(Handle(tx))
+    }
+
+    /// Runs the tray on the main thread once the worker asks for one, until the worker is done.
+    #[cfg(target_os = "macos")]
+    pub fn serve_main(worker: &thread::JoinHandle<()>) {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        // An accessory app has a menu bar item but no Dock icon.
+        NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        while !worker.is_finished() {
+            let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some((orders, rx)) = waiting {
+                serve(&orders, &rx);
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn serve(orders: &Sender<Order>, status: &Receiver<String>) -> Option<()> {
+        let image = image::load_from_memory(crate::theme::ICON).ok()?.to_rgba8();
+        let (width, height) = image.dimensions();
+        let icon = Icon::from_rgba(image.into_raw(), width, height).ok()?;
+        let check = MenuItem::new("Check now", true, None);
+        let stop = MenuItem::new("Stop watching", true, None);
+        let quit = MenuItem::new("Quit", true, None);
+        let menu = Menu::new();
+        menu.append_items(&[&check, &stop, &quit]).ok()?;
+        let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("Bookworm Breakout")
+            .with_icon(icon)
+            .build()
+            .ok()?;
+        loop {
+            pump();
+            loop {
+                match status.try_recv() {
+                    Ok(text) => {
+                        let _ = tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}")));
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    // The watcher is done.
+                    Err(TryRecvError::Disconnected) => return Some(()),
+                }
+            }
+            while let Ok(event) = MenuEvent::receiver().try_recv() {
+                let order = if event.id == *check.id() {
+                    Order::Check
+                } else if event.id == *stop.id() {
+                    Order::Stop
+                } else {
+                    Order::Quit
+                };
+                orders.send(order).ok()?;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[cfg(windows)]
+    fn pump() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+        };
+        // SAFETY: a zeroed MSG is valid, and these calls only touch this thread's queue.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pump() {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSEventMask};
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        // SAFETY: NSDefaultRunLoopMode is a constant AppKit string.
+        let mode = unsafe { NSDefaultRunLoopMode };
+        while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&NSDate::distantPast()),
+            mode,
+            true,
+        ) {
+            app.sendEvent(&event);
+        }
     }
 
     /// Windows cuts tooltips at 127 characters.
@@ -473,7 +550,7 @@ mod icon {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod icon {
     pub fn start(_orders: std::sync::mpsc::Sender<super::Order>) -> Option<()> {
         None
