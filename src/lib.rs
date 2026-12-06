@@ -223,7 +223,7 @@ fn real_chapters(input: &Path, asin: &str, seconds: f64) -> Vec<Chapter> {
     if asin.len() != 10 {
         return Vec::new();
     }
-    let reply = audible::Client::stored().and_then(|c| c.chapters(asin));
+    let reply = shelf::client_for(asin).and_then(|c| c.chapters(asin));
     reply
         .map(|r| parse_chapters(&r.to_string(), seconds))
         .unwrap_or_default()
@@ -728,7 +728,7 @@ pub fn convert(
     Ok(format!("done  {}", target.display()))
 }
 
-fn has_extension(path: &Path, wanted: &str) -> bool {
+pub(crate) fn has_extension(path: &Path, wanted: &str) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case(wanted))

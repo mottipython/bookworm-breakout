@@ -5,7 +5,7 @@ pub mod export;
 pub mod marks;
 pub mod settings;
 
-use crate::{CANCELLED, Meta, Options, Result, activation_for, audible, book_dir, convert, is_book, strip_html};
+use crate::{CANCELLED, Meta, Options, Result, audible, book_dir, convert, is_book, strip_html};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -357,17 +357,45 @@ pub fn fetch_list() -> Result<Vec<Book>> {
 
 /// The client of the account that owns `asin`, by the last library listing; the main one otherwise.
 pub fn client_for(asin: &str) -> Result<audible::Client> {
-    let owner = fs::read_to_string(cache_file())
+    match extra_owner(asin) {
+        Some(path) => audible::Client::load(&path),
+        None => audible::Client::stored(),
+    }
+}
+
+/// The sign-in file of the added account that owns `asin`, if not the main one.
+pub fn extra_owner(asin: &str) -> Option<PathBuf> {
+    fs::read_to_string(cache_file())
         .ok()
         .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
         .and_then(|items| {
             let item = items.into_iter().find(|i| i["asin"] == asin)?;
             audible::account_file(item["account"].as_str()?)
-        });
-    match owner {
-        Some(path) if path != audible::auth_file() => audible::Client::load(&path),
-        _ => audible::Client::stored(),
+        })
+        .filter(|path| *path != audible::auth_file())
+}
+
+/// Activation bytes for an `.aax` of `asin`, from the account that owns it; cached per account.
+fn activation_of(asin: &str, cache: &mut HashMap<Option<PathBuf>, String>) -> Result<String> {
+    if std::env::var_os("AUDIBLE_ACTIVATION_BYTES").is_some() {
+        return crate::activation_bytes();
     }
+    let owner = extra_owner(asin);
+    if let Some(bytes) = cache.get(&owner) {
+        return Ok(bytes.clone());
+    }
+    let bytes = match &owner {
+        None => crate::activation_bytes()?,
+        Some(path) => {
+            let client = audible::Client::load(path)?;
+            match client.auth.activation_bytes.clone().filter(|b| b.len() == 8) {
+                Some(bytes) => bytes,
+                None => client.activation_bytes()?,
+            }
+        }
+    };
+    cache.insert(owner, bytes.clone());
+    Ok(bytes)
 }
 
 /// Downloads a book, every part of one Audible sells in parts, and its PDF.
@@ -399,10 +427,7 @@ pub fn convert_all(
     metas: &HashMap<String, Meta>,
     shelf: &abs::Server,
 ) {
-    let key = match activation_for(files) {
-        Ok(key) => key,
-        Err(e) => return send.log(e),
-    };
+    let mut keys = HashMap::new();
     let mut failed = 0;
     for (i, file) in files.iter().enumerate() {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -412,6 +437,17 @@ pub fn convert_all(
         let progress = |p| {
             send.progress(p);
             !send.cancelled()
+        };
+        let key = match crate::has_extension(file, "aax") {
+            true => match activation_of(&asin, &mut keys) {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    failed += 1;
+                    send.log(format!("fail  {name}: {e}"));
+                    continue;
+                }
+            },
+            false => None,
         };
         match convert(file, out, key.as_deref(), options, &known, &progress) {
             Ok(line) => {
