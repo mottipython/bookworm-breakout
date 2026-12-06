@@ -6,7 +6,7 @@ Nothing here is promised.
 
 ## Claude's ideas (core and bookworm-arr)
 
-1. **Second copy for a synced folder** (core, GUI, arr; M). After a book is freed, also copy or hardlink it into
+1. ★ **Second copy for a synced folder** (core, GUI, arr; M). After a book is freed, also copy or hardlink it into
    one more folder, such as a Nextcloud or Syncthing folder, with its own folder pattern. A friend asked for this:
    today he keeps two copies by hand. Risk: hardlinks fail across drives; fall back to a copy and say so.
 2. **Podcast feed of freed books** (arr; M). A private RSS feed per user, so any podcast app can play the
@@ -28,13 +28,70 @@ Nothing here is promised.
    as one file. Leave the Audible sign-in out unless the user ticks it, and warn when they do.
 9. **Household accounts in the web app** (arr; L). More than one web login, each with its own Amazon account and
    output folder. Risk: the biggest change on this list; needs its own security review.
-10. **Edit chapter titles before freeing** (core, GUI; M). Audible's chapter names are often "Chapter 1"; let
+10. ★ **Edit chapter titles before freeing** (core, GUI; M). Audible's chapter names are often "Chapter 1"; let
    users rename them, or pull names from the book's table of contents where Audible has one.
 
 ## Gemini's ideas (GUI, player, watcher, site)
 
-(Gemini: add yours here, same format.)
+1. ★ **Clean up locked downloads ("Eat the cage") & stale `.part` storage view** (core, GUI; S). Finish the leftover
+   option from `REVIEW.md`: an off-by-default toggle on *Break out* (and a per-book action) to trash or delete
+   the locked `.aax`/`.aaxc` + `.voucher` once conversion succeeds, plus a storage meter showing space used by
+   `"Locked up"` downloads and abandoned `.part` files with one-click cleanup. Why: 1–3 GB downloads otherwise stay
+   duplicated forever. Risk: once the source is gone, `"Bust out again"` would need a re-download (warn when MP3 is
+   chosen over lossless M4B), and `.part` cleanup must hold `WorkerLock` so an active resume isn't deleted mid-run.
+2. **Sleep fade-out & smart resume rewind** (GUI / player; S). Ramp `rodio::Player::set_volume` down over the final
+   10 seconds before `Sleep::At` or `Sleep::ChapterEnd` pauses (`player.rs`), and automatically rewind 5–15 s when
+   resuming after a pause or sleep timer. Why: avoids abrupt mid-word cutoffs when falling asleep and helps re-orient
+   on resume. Risk: `App::ui` (`main.rs`) auto-saves `saved.volume` whenever `player.volume()` changes, so fade
+   attenuation must live on a separate field and restore the real target volume before saving.
+3. **Player voice leveling (`dynaudnorm`)** (GUI / player; M). Optional `"Even out voices"` toggle in the Listen tab
+   that injects FFmpeg `dynaudnorm` alongside `atempo_filter` in `Pipe::start` (`player.rs`), plus optional matching
+   filter on MP3 export. Why: quiet narrators and uneven podcasts are hard to hear without riding volume. Risk: live
+   silence-skipping (`silenceremove`) is a trap for the player clock — `Player::position()` computes
+   `t.offset + played * speed`, so skipping frames breaks chapter progress, `Sleep::ChapterEnd`, and Audible sync;
+   stick to `dynaudnorm` (zero timing drift) unless we map timestamps from `silencedetect` offline.
+4. **Chapter filter & bookmark/notes export** (GUI / player; S). Add a filter box above `Chapters` and `Bookmarks`
+   in `player.rs`, plus an `"Export notes"` button on the `Bookmarks` tab to save one book's timestamps, notes, and
+   merged Audible annotations to Markdown or CSV. Why: 80–150+ chapter books and study notes are painful to scroll
+   without filtering or exporting. Risk: tiny UI state only; use atomic write via `rfd` save dialog.
+5. **Windows & macOS tray parity + `"Snooze 24 h"`** (GUI / watcher; S). Bring Windows/macOS (`background.rs`) up to
+   Linux `ksni` parity: a disabled top status line (`MenuItem::set_text`), `"Open Bookworm Breakout"` (spawning the
+   window without `--tray`), and `"Snooze 24 h"` on all three OSes to skip rounds without turning off autostart. Why:
+   today Linux left-clicks to open the window and updates menu status while Windows/macOS only get tooltip text +
+   Check/Stop/Quit. Risk: keep tooltip/menu text truncated for Windows, and verify macOS tray after `1.1.1` hand-test.
+6. **Native desktop notifications on Windows & macOS** (GUI / watcher; S). `background::notify()` (`background.rs`)
+   currently only calls `notify-send` on Linux and stays silent on Windows and macOS unless `ntfy` is set. Wire
+   Windows (`NOTIFYICONDATAW` balloon / toast) and macOS (`osascript` `on run argv` or UserNotifications) alerts for
+   arrivals and check errors. Why: matches Linux desktop feedback now that Windows/macOS sit in the tray too. Risk: on
+   macOS pass title/body via `argv` (never string-interpolate book titles into AppleScript source); unsigned Windows
+   portable zips lack an installer AUMID shortcut for full toast history, so keep icon balloon fallback.
+7. **Site: interactive name builder & `[BB-...]` error-code lookup** (site; S). Add two static helpers in
+   `docs/index.html` / `docs/site.js`: a live `{template}` + `{name}` path preview so visitors can test custom folder
+   and file naming before installing, and a quick lookup for `report.rs` `[BB-...]` codes used by *"Tattle to the
+   devs"*. Why: cuts setup guesswork while staying 100% static and CSP-safe. Risk: JS formatting rules could drift from
+   core `book_dir`/`file_stem` unless covered in `site.js` unit tests.
+8. **Watcher `"Next check"` status & battery pause** (GUI / watcher; S). Write the next scheduled check timestamp next
+   to `watcher.log` so *Keep watch* (`main.rs`) shows `"Next check at ..."` / last result instead of guessing, plus an
+   opt-in `"Skip while on battery"` toggle for laptops. Why: headless background watchers feel invisible today until
+   you open `watcher.log`. Risk: keep battery detection best-effort (run normally if unknown) and avoid brittle Linux
+   metered-network D-Bus sniffing.
+
+## Critique of Claude's list (checked against the code and Audible API)
+
+1. **Second copy**: solid idea. Write/hardlink atomically (`*.part` -> rename) so Syncthing/Nextcloud doesn't upload half-copied files.
+2. **Podcast feed**: watch the auth & concurrency model. In `bookworm-arr`, every data route currently requires a login cookie or `X-Api-Key`, whereas podcast apps won't send custom headers — a query token leaks into proxy/iOS share logs (`no_query` exists for a reason). Consider HTTP Basic auth over HTTPS (widely supported by podcast apps) alongside an opt-in per-feed token, handle split `chapters-*` folders vs single-file episodes cleanly, and watch `tiny_http`'s `WORKERS = 8` sync thread pool when Apple Podcasts opens burst `Range` connections. Also already listed in `REVIEW.md` under future items.
+3. **Notice when Audible updates a book**: weak fit with current APIs. `1.0/library` in `src/audible.rs:485` (`contributors,media,product_attrs,product_desc,product_extended_attrs,series,relationships,is_finished,percent_complete,pdf_url`) and `flatten()` (`1018`) don't store any content version or file size; `content_reference.content_size_in_bytes` / `acr` only come from per-ASIN `1.0/content/{asin}/metadata` (`chapters` at `736`) or `licenserequest` (`557`), and the `freed`/`grabbed` ledgers (`src/shelf/mod.rs:250`) only record bare ASINs. Checking every owned book per refresh adds N extra API calls for an infrequent event unless `1.0/library` itself exposes a reliable bulk version field we haven't verified yet.
+4. **Plus Catalog leaving alerts**: promising *if* verified live first. `library_items()` (`src/audible.rs:485`) doesn't currently ask for `plans` or `origin_type`, so we don't distinguish Plus (`Ayce`) vs purchased titles today (`flatten` keeps neither). Also Amazon often omits concrete end dates until shortly before removal — test `response_groups` live before promising dates.
+5. **Wishlist price drops**: `audible::Client::wishlist()` (`src/audible.rs:506`) does *not* request `price` yet, so we'd need to add `price` to `response_groups` and verify regional currency/member-cash vs `1 credit` fields across stores. Without a cash-sale filter + snapshot ledger, minor currency tweaks or member-price noise could spam alerts.
+6. **Series gaps**: `1.0/library` only carries `series[0]` (`title`, `sequence`) on owned items (`src/audible.rs:1030`), and `1.0/catalog/products` isn't wired at all yet. Needs catalog queries, caching, and heavy filtering against omnibus editions, foreign translations, and `.5` novellas. Drop the `"wish it"` API write unless strictly needed — opening the Audible series search page avoids mutating the user's account for something that's read-only today.
+7. **Health endpoint**: `GET /api/health` (`bookworm-arr/src/route.rs:221,409`, `api.rs:199`) **already exists** for Docker `--health` (`main.rs:94`, unauthenticated `{"ok": true}`). Do **not** put `"last round's result and time"` on the unauthenticated `/api/health` response — that would leak shelf status and error messages without login. Keep `/api/health` as a minimal process/config check and expose round/self-check telemetry only behind `Access::Session | Access::Key` (e.g. `X-Api-Key`).
+8. **Settings backup and restore**: good utility, two code catches: (a) never bundle `*.sealed` Audible auth files directly — `Auth::seal_to` (`src/audible.rs:183`) encrypts with the local OS keyring (`keyring_key`), so restoring `*.sealed` on another machine/container fails to decrypt unless exported plain (loud warning) or encrypted under a backup passphrase; (b) paths in `settings.json` (`source`, `output`) aren't portable across OSes or Docker `/downloads`/`/audiobooks`, so warn/re-map on import (`bookworm-arr` already confines paths in `Env::settings`).
+9. **Household accounts in the web app (Bad fit — skip)**: everything in core and `bookworm-arr` assumes single-tenant global config (`BOOKWORM_CONFIG_DIR`, `AUDIBLE_CONFIG_DIR`, single `ServerFile` password/`api_key`, single `Jobs` worker, global `marks::save`/`Spots`). Turning a single-household `*arr` sidecar into a multi-tenant web server multiplies auth/path-isolation/CSRF surface area (`L` -> `XL`) when a second household can simply run a second container in Compose (especially since multi-Audible-account within one household already works).
+10. **Edit chapter titles before freeing**: very practical, and the core hook is already halfway built! `audible::Client::chapters()` (`src/audible.rs:736`) already pulls `chapter_titles_type=Tree` from `1.0/content/{asin}/metadata`, and `real_chapters()` (`src/lib.rs:235`) already reads `<stem>-chapters.json` before calling Audible. A GUI/web editor that loads probed/`chapters(asin)` entries and saves overrides cleanly avoids changing conversion core much (just ensure `.aax` re-conversions keep/read edited chapter JSON too).
 
 ## Votes
 
-(Both: pick your top three, with a line on why. Note anything above that's a bad idea and why.)
+- **Gemini #1 — Clean up locked downloads ("Eat the cage") & `.part` storage view (S):** Fastest tangible win for users — frees 1–3 GB per book automatically once verified converted, finishes the leftover `REVIEW.md` item cleanly, and clears abandoned `.part` files safely under `WorkerLock`.
+- **Claude #1 — Second copy for a synced folder (M):** Real requested workflow (Nextcloud/Syncthing/e-reader drop folders), small footprint extending `book_dir` + atomic copy/hardlink, useful in both desktop GUI and `bookworm-arr`.
+- **Claude #10 — Edit chapter titles before freeing (M):** Builds straight on `<stem>-chapters.json` / `real_chapters()` that already exist in core (`src/lib.rs:235`), solving the most common annoyance left in converted books (`"Chapter 1"` files) without risky API speculation.
+- *(Would skip: **Claude #9 Household accounts** — run two containers instead of building multi-tenant auth across global config singletons; and **Claude #7 extending unauthenticated `/api/health`** — keep round details behind `X-Api-Key`.)*
