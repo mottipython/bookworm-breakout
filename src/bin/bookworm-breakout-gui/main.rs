@@ -162,11 +162,7 @@ impl App {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         let saved = settings::load();
-        let options = Options {
-            mp3: saved.mp3,
-            split: saved.split,
-            template: saved.template.clone(),
-        };
+        let options = saved.options();
         let mut player = player::Player::new();
         player.set_audio(saved.speed, saved.volume);
         player.sync = saved.sync_positions;
@@ -210,10 +206,9 @@ impl App {
     }
 
     fn sync_saved_fields(&mut self) {
-        let Options { mp3, split, template } = &self.options;
         let s = &mut self.saved;
-        (s.source, s.output, s.template) = (self.source.clone(), self.output.clone(), template.clone());
-        (s.mp3, s.split, s.autosync) = (*mp3, *split, self.autosync);
+        s.set_options(&self.options);
+        (s.source, s.output, s.autosync) = (self.source.clone(), self.output.clone(), self.autosync);
         (s.speed, s.volume, s.sync_positions) = (self.player.speed(), self.player.volume(), self.player.sync);
     }
 

@@ -30,6 +30,12 @@ pub struct Options {
     pub split: bool,
     /// Folder layout below the output folder, such as `{author}/{series}/{title}`.
     pub template: String,
+    /// The book file's name, without extension, from the same tokens; `{title}` by default.
+    pub name: String,
+    /// MP3 bitrate in kbps for a steady size; 0 for variable bitrate.
+    pub mp3_kbps: u32,
+    /// Mix MP3s down to one channel, which halves the size of a spoken book.
+    pub mono: bool,
 }
 
 impl Default for Options {
@@ -38,6 +44,9 @@ impl Default for Options {
             mp3: false,
             split: false,
             template: DEFAULT_TEMPLATE.into(),
+            name: "{title}".into(),
+            mp3_kbps: 0,
+            mono: false,
         }
     }
 }
@@ -81,27 +90,38 @@ impl Meta {
 pub fn book_dir(out: &Path, template: &str, meta: &Meta) -> PathBuf {
     let mut dir = out.to_path_buf();
     for part in template.split(['/', '\\']) {
-        let mut text = part.to_owned();
-        for (token, value) in [
-            ("{author}", &meta.author),
-            ("{title}", &meta.title),
-            ("{narrator}", &meta.narrator),
-            ("{series}", &meta.series),
-            ("{sequence}", &meta.sequence),
-            ("{year}", &meta.year),
-        ] {
-            text = text.replace(token, value);
-        }
-        // Separators left dangling by an empty token, as in "{sequence} - {title}".
-        let text = text.trim_matches(|c: char| c.is_whitespace() || "-–_#,.:;".contains(c));
-        if text.chars().any(char::is_alphanumeric) {
-            dir.push(clean(text));
+        if let Some(text) = fill(part, meta) {
+            dir.push(text);
         }
     }
     if dir == out {
         dir.push(clean(&meta.title));
     }
     dir
+}
+
+/// A book file's name without extension, from [`Options::name`]; the title if that comes out empty.
+pub fn file_stem(options: &Options, meta: &Meta) -> String {
+    let flat = options.name.replace(['/', '\\'], " ");
+    fill(&flat, meta).unwrap_or_else(|| clean(&meta.title))
+}
+
+/// One path part with its tokens filled in and cleaned, or `None` if nothing is left.
+fn fill(pattern: &str, meta: &Meta) -> Option<String> {
+    let mut text = pattern.to_owned();
+    for (token, value) in [
+        ("{author}", &meta.author),
+        ("{title}", &meta.title),
+        ("{narrator}", &meta.narrator),
+        ("{series}", &meta.series),
+        ("{sequence}", &meta.sequence),
+        ("{year}", &meta.year),
+    ] {
+        text = text.replace(token, value);
+    }
+    // Separators left dangling by an empty token, as in "{sequence} - {title}".
+    let text = text.trim_matches(|c: char| c.is_whitespace() || "-–_#,.:;".contains(c));
+    text.chars().any(char::is_alphanumeric).then(|| clean(text))
 }
 
 pub struct Chapter {
@@ -388,8 +408,8 @@ fn ffmpeg(args: &[String], progress: &dyn Fn(f64) -> bool) -> Result<()> {
 
 /// Codec options for the chosen format. M4B is a straight copy.
 /// `cover` is the ffmpeg stream holding the cover art.
-fn encode(mp3: bool, cover: &'static str) -> Vec<&'static str> {
-    let mut args = vec![
+fn encode(options: &Options, cover: &str) -> Vec<String> {
+    let mut args: Vec<String> = owned(&[
         "-map",
         "0:a",
         "-map",
@@ -398,13 +418,23 @@ fn encode(mp3: bool, cover: &'static str) -> Vec<&'static str> {
         "copy",
         "-disposition:v",
         "attached_pic",
-    ];
-    if mp3 {
-        args.extend(["-c:a", "libmp3lame", "-q:a", "4", "-id3v2_version", "3", "-f", "mp3"]);
+    ])
+    .collect();
+    if options.mp3 {
+        args.extend(owned(&["-c:a", "libmp3lame"]));
+        if options.mp3_kbps > 0 {
+            args.extend(["-b:a".into(), format!("{}k", options.mp3_kbps.clamp(32, 320))]);
+        } else {
+            args.extend(owned(&["-q:a", "4"]));
+        }
+        if options.mono {
+            args.extend(owned(&["-ac", "1"]));
+        }
+        args.extend(owned(&["-id3v2_version", "3", "-f", "mp3"]));
     } else {
         // Series goes in metadata.opf: MP4 has no standard tag for it, and
         // ffmpeg's custom-tag mode drops the cover.
-        args.extend(["-c:a", "copy", "-f", "mp4"]);
+        args.extend(owned(&["-c:a", "copy", "-f", "mp4"]));
     }
     args
 }
@@ -633,7 +663,7 @@ pub fn convert(
     let real = real_chapters(input, &meta.asin, info.seconds);
     let custom = real.len() > 1;
     let chapters = if custom { real } else { info.chapters };
-    let title = clean(&meta.title);
+    let title = file_stem(options, &meta);
     let dir = book_dir(out, &options.template, &meta);
     let ext = if options.mp3 { "mp3" } else { "m4b" };
     let split = options.split && chapters.len() > 1;
@@ -683,7 +713,7 @@ pub fn convert(
                     }
                     None => "0:v?",
                 };
-                args.extend(owned(&encode(options.mp3, art)));
+                args.extend(encode(options, art));
                 args.extend(owned(&["-map_chapters", "-1"]));
                 args.extend(tags(&meta));
                 args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
@@ -703,7 +733,7 @@ pub fn convert(
                 }
                 args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
             }
-            args.extend(owned(&encode(options.mp3, "0:v?")));
+            args.extend(encode(options, "0:v?"));
             if custom {
                 args.extend(owned(&["-map_chapters", "1"]));
             }
@@ -743,7 +773,7 @@ pub fn rebust(
     let ext = if options.mp3 { "mp3" } else { "m4b" };
     let mut moved = Vec::new();
     for old in [
-        dir.join(format!("{}.{ext}", clean(&meta.title))),
+        dir.join(format!("{}.{ext}", file_stem(options, &meta))),
         dir.join(format!("chapters-{ext}")),
     ] {
         if old.exists() {
@@ -829,6 +859,43 @@ pub fn activation_for(files: &[PathBuf]) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_names_follow_the_pattern() {
+        let meta = Meta {
+            title: "Anathem".into(),
+            author: "Neal Stephenson".into(),
+            sequence: String::new(),
+            ..Meta::default()
+        };
+        let named = |name: &str| {
+            file_stem(
+                &Options {
+                    name: name.into(),
+                    ..Options::default()
+                },
+                &meta,
+            )
+        };
+        assert_eq!(named("{title}"), "Anathem");
+        assert_eq!(named("{sequence} - {title} ({author})"), "Anathem (Neal Stephenson)");
+        assert_eq!(named("{author}/../{title}"), "Neal Stephenson .. Anathem");
+        assert_eq!(named("{series}"), "Anathem");
+    }
+
+    #[test]
+    fn mp3_size_choices_reach_ffmpeg() {
+        let mp3 = Options {
+            mp3: true,
+            mp3_kbps: 64,
+            mono: true,
+            ..Options::default()
+        };
+        let args = encode(&mp3, "0:v?").join(" ");
+        assert!(args.contains("-b:a 64k") && args.contains("-ac 1") && !args.contains("-q:a"));
+        let m4b = encode(&Options::default(), "0:v?").join(" ");
+        assert!(m4b.contains("-c:a copy") && !m4b.contains("-ac"));
+    }
 
     #[test]
     fn clean_blocks_path_escapes() {

@@ -23,6 +23,9 @@ The shelf commands use the folders and format saved by the window.
   --mp3              re-encode to MP3 (default: M4B, no re-encoding)
   --split            one file per chapter
   --folders PATTERN  folder layout, default {author}/{title}; also {series} {sequence} {narrator} {year}
+  --name PATTERN     file name, default {title}; same tokens as --folders
+  --kbps N           MP3 at a steady N kbps (32-320) instead of variable bitrate
+  --mono             MP3 in one channel, about half the size
   --again            convert books that are already free again, replacing the old copy once the new one is done
 Reads .aax, and .aaxc with its .voucher file beside it.
 Activation bytes come from $AUDIBLE_ACTIVATION_BYTES, else the Audible sign-in.";
@@ -42,14 +45,6 @@ impl Report for Console {
     }
 }
 
-fn saved_options(s: &settings::Settings) -> Options {
-    Options {
-        mp3: s.mp3,
-        split: s.split,
-        template: s.template.clone(),
-    }
-}
-
 /// The shelf as the window sees it: Audible's list with what's on disk marked.
 fn shelf_now(s: &settings::Settings) -> Result<Vec<Book>> {
     let mut books = shelf::fetch_list()?;
@@ -64,7 +59,7 @@ fn grab(s: &settings::Settings, books: &[Book]) -> bool {
         .filter(|b| b.picked)
         .map(|b| (b.asin.clone(), b.meta.title.clone()))
         .collect();
-    let (options, metas, abs) = (saved_options(s), shelf::metas(books), s.shelf());
+    let (options, metas, abs) = (s.options(), shelf::metas(books), s.shelf());
     let convert = Some((Path::new(&s.output), &options, &metas, &abs));
     let tally = shelf::grab_books(&Console, &picked, Path::new(&s.source), s.small_downloads, convert);
     println!("{}", tally.summary(picked.len()));
@@ -184,6 +179,15 @@ fn main_inner() -> Result<bool> {
             Some("--mp3") => options.mp3 = true,
             Some("--split") => options.split = true,
             Some("--again") => again = true,
+            Some("--mono") => options.mono = true,
+            Some("--name") => {
+                let pattern = args.next().and_then(|p| p.into_string().ok());
+                options.name = pattern.ok_or(USAGE)?;
+            }
+            Some("--kbps") => {
+                let kbps = args.next().and_then(|k| k.into_string().ok()?.parse().ok());
+                options.mp3_kbps = kbps.filter(|k| (32..=320).contains(k)).ok_or(USAGE)?;
+            }
             Some("--folders") => {
                 let pattern = args.next().and_then(|p| p.into_string().ok());
                 options.template = pattern.ok_or(USAGE)?;

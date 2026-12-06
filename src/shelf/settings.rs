@@ -1,5 +1,5 @@
 //! Everything the app remembers between runs, kept in one JSON file.
-use crate::{DEFAULT_TEMPLATE, platform};
+use crate::{DEFAULT_TEMPLATE, Options, platform};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -11,6 +11,10 @@ pub struct Settings {
     pub mp3: bool,
     pub split: bool,
     pub template: String,
+    /// File name pattern, `{title}` by default; see [`Options::name`].
+    pub name: String,
+    pub mp3_kbps: u32,
+    pub mono: bool,
     pub autosync: bool,
     /// Audiobookshelf server, such as http://localhost:13378.
     pub abs_url: String,
@@ -41,6 +45,9 @@ impl Default for Settings {
             mp3: false,
             split: false,
             template: DEFAULT_TEMPLATE.into(),
+            name: "{title}".into(),
+            mp3_kbps: 0,
+            mono: false,
             autosync: false,
             abs_url: String::new(),
             abs_token: String::new(),
@@ -54,6 +61,34 @@ impl Default for Settings {
             volume: 1.0,
             ntfy: String::new(),
         }
+    }
+}
+
+impl Settings {
+    /// The conversion choices these settings hold.
+    pub fn options(&self) -> Options {
+        Options {
+            mp3: self.mp3,
+            split: self.split,
+            template: self.template.clone(),
+            name: self.name.clone(),
+            mp3_kbps: self.mp3_kbps,
+            mono: self.mono,
+        }
+    }
+
+    /// Keeps `options` for next time (call [`Settings::save`] after).
+    pub fn set_options(&mut self, options: &Options) {
+        let Options {
+            mp3,
+            split,
+            template,
+            name,
+            mp3_kbps,
+            mono,
+        } = options.clone();
+        (self.mp3, self.split, self.template, self.name, self.mp3_kbps, self.mono) =
+            (mp3, split, template, name, mp3_kbps, mono);
     }
 }
 
