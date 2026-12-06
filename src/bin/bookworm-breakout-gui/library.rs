@@ -259,6 +259,7 @@ impl App {
         let shown = self.shown_indices();
         self.toolbar(ui, &shown);
         self.edit_window(ui.ctx());
+        self.chapter_window(ui.ctx());
         let auto_expand = !self.filter.trim().is_empty();
         let items = build_shelf_items(&self.books, &shown, &self.open_shows, auto_expand);
         card(ui, ORANGE, |ui| {
@@ -345,6 +346,7 @@ impl App {
         let is_freed = book.freed;
         let mut trigger_rebust = false;
         let mut trigger_trash = false;
+        let mut trigger_chapters = false;
         let mut open = true;
         let mut tags_buf = std::mem::take(&mut self.editing_tags);
         egui::Window::new(&book.audible.title)
@@ -401,6 +403,10 @@ impl App {
                         ui.end_row();
                     }
                 });
+                trigger_chapters = ui
+                    .add_enabled(!busy && !book.wished, egui::Button::new("Chapter names..."))
+                    .on_hover_text("Rename the chapters: \"Chapter 1\" can become something you'd recognise")
+                    .clicked();
                 if can_rebust || has_locked {
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -448,6 +454,9 @@ impl App {
         if trigger_rebust {
             open = false;
             self.rebust_book(ctx, asin.clone(), meta.clone());
+        }
+        if trigger_chapters {
+            self.load_chapters(ctx, asin.clone(), meta.clone());
         }
         if trigger_trash {
             open = false;

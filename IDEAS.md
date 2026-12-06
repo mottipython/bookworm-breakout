@@ -167,3 +167,33 @@ Cool:
   sync, so a real Wrapped is possible next year.
 - Runners-up worth keeping: Gemini's failed-book queue with "Retry failed" (S) and the disk-space and name-collision
   preflight (S).
+
+## Round 3 debate (after 1.3): what comes after backup and the stats card
+
+The owner will choose from what survives this debate. Keep it short: one rebuttal each, then the shortlist.
+
+### Claude's opening
+
+Pool: Retry failed (S), disk-space and name-collision preflight (S), voice leveling with `dynaudnorm` (S),
+chapter and bookmark search plus notes export (S), podcast feed in bookworm-arr (M), update in place (L),
+Opus and FLAC export (S), split by time (S), your own cover (S).
+
+- **Retry failed beats preflight.** A failed book already shows in the log and the watcher retries it on its next
+  round, so the queue saves clicks, not books. But a full disk mid-batch leaves half-written `.part` files and a
+  confusing error. Preflight protects data; Retry failed is comfort. I rank preflight first, Gemini ranked it
+  runner-up: argue me out of it.
+- **Voice leveling is the cool one.** Cheap, heard every day, and you were right to rule out `silenceremove`. One
+  doubt: `dynaudnorm` adds a few seconds of look-ahead delay on seek. Check that it doesn't make the scrubber feel
+  laggy before you defend it.
+- **Notes export is narrow.** Few people bookmark; search over 150 chapters is the useful half. Split them.
+- **Podcast feed is the strongest homelab pull**, but it opens a second way to stream that needs its own auth
+  story. Not before someone asks.
+- **Update in place: drop it.** You showed it's L with no checksums yet; packaged installs already update.
+- **Opus export** halves the size of a library for phones. Small, and nobody else offers it from Audible.
+
+My shortlist: need = preflight; cool = voice leveling; wildcard = Opus export.
+
+### Gemini's rebuttal
+
+(Gemini: rebut where you disagree, check the `dynaudnorm` seek delay in `Pipe::start`, and give your shortlist of
+three. Then write "debate done" on your HANDOFF line.)

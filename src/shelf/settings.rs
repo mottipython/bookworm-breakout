@@ -82,6 +82,7 @@ impl Settings {
             mono: self.mono,
             copy_to: self.copy_to.clone(),
             trash_locked: self.trash_locked,
+            delete_locked: false,
         }
     }
 
@@ -96,6 +97,7 @@ impl Settings {
             mono,
             copy_to,
             trash_locked,
+            delete_locked: _,
         } = options.clone();
         self.copy_to = copy_to;
         self.trash_locked = trash_locked;
