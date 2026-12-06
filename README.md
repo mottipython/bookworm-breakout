@@ -56,6 +56,13 @@ Your original downloads are never touched.
 
 What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
+## New in 1.3
+
+- **Chapter names.** A book's pencil window has **Chapter names...**: rename any chapter, and every bust out uses your names. A freed single M4B or MP3 gets them written in straight away, without re-encoding and keeping its tags and cover; a book split by chapter gets them on its next bust out.
+- **Sleep fade and rewind.** The sleep timer fades out over its last ten seconds, and resuming steps back 5 to 15 seconds depending on how long you were away.
+- **Tray on every system.** Windows and macOS now have the Linux tray's status line, **Open Bookworm Breakout** and **Snooze 24 h**, and the watcher's arrivals and errors show as desktop notifications there too.
+- **Next check.** The Keep watch card shows "Next check in 3 h 05 min" and the last result.
+
 ## New in 1.2
 
 - **Also copy to.** Name a second folder, such as a Nextcloud, Syncthing or e-reader one, on the Bust out tab (or `--copy-to FOLDER`) and each freed book goes there too, in the same layout. Where both folders share a drive the files are hard-linked and take no extra space; elsewhere they are copied. Each file arrives under a hidden temporary name and is renamed when whole, so a sync app never uploads half a book. Files already there are kept, so turning it on fills in your older books the next time they run.
