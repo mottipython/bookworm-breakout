@@ -4,7 +4,7 @@ pub use bookworm_breakout::shelf::*;
 use bookworm_breakout::{Meta, asin_of, audible, book_dir, clean, is_book, platform, rebust};
 use eframe::egui;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     thread,
@@ -189,32 +189,54 @@ impl App {
         let shown = self.shown_indices();
         self.toolbar(ui, &shown);
         self.edit_window(ui.ctx());
+        let auto_expand = !self.filter.trim().is_empty();
+        let items = build_shelf_items(&self.books, &shown, &self.open_shows, auto_expand);
         card(ui, ORANGE, |ui| {
             ui.set_min_height(ui.available_height() - 44.0);
-            if shown.is_empty() {
+            if items.is_empty() {
                 ui.colored_label(MUTED, "Nothing matches. Loosen up the filters a little.");
             }
             let mut listen = None;
             let mut open_folder_idx = None;
+            let mut toggle_show = None;
             egui::ScrollArea::vertical()
                 .id_salt("books")
                 .auto_shrink(false)
-                .show_rows(ui, 56.0, shown.len(), |ui, rows| {
-                    for i in rows {
-                        let book = &mut self.books[shown[i]];
-                        let cover = self.covers.get(&book.asin);
-                        let account = self.book_accounts.get(&book.asin).map(String::as_str);
-                        match row(ui, book, cover, account) {
-                            RowAction::None => {}
-                            RowAction::Edit => {
-                                self.editing = Some(book.asin.clone());
-                                self.editing_tags = book.mark.tags.join(", ");
+                .show_rows(ui, 56.0, items.len(), |ui, rows| {
+                    for row_idx in rows {
+                        match &items[row_idx] {
+                            ShelfItem::Show {
+                                name,
+                                episodes,
+                                expanded,
+                            } => {
+                                let cover = episodes.first().and_then(|&i| self.covers.get(&self.books[i].asin));
+                                if show_row(ui, &mut self.books, name, episodes, *expanded, cover) {
+                                    toggle_show = Some(name.clone());
+                                }
                             }
-                            RowAction::Listen => listen = Some(shown[i]),
-                            RowAction::OpenFolder => open_folder_idx = Some(shown[i]),
+                            ShelfItem::Book(i) => {
+                                let book = &mut self.books[*i];
+                                let cover = self.covers.get(&book.asin);
+                                let account = self.book_accounts.get(&book.asin).map(String::as_str);
+                                match row(ui, book, cover, account) {
+                                    RowAction::None => {}
+                                    RowAction::Edit => {
+                                        self.editing = Some(book.asin.clone());
+                                        self.editing_tags = book.mark.tags.join(", ");
+                                    }
+                                    RowAction::Listen => listen = Some(*i),
+                                    RowAction::OpenFolder => open_folder_idx = Some(*i),
+                                }
+                            }
                         }
                     }
                 });
+            if let Some(name) = toggle_show
+                && !self.open_shows.remove(&name)
+            {
+                self.open_shows.insert(name);
+            }
             if let Some(i) = listen {
                 let (asin, title) = (self.books[i].asin.clone(), self.books[i].meta.title.clone());
                 self.tab = crate::Tab::Listen;
@@ -486,6 +508,113 @@ impl App {
     }
 }
 
+enum ShelfItem {
+    Book(usize),
+    Show {
+        name: String,
+        episodes: Vec<usize>,
+        expanded: bool,
+    },
+}
+
+fn build_shelf_items(
+    books: &[Book],
+    shown: &[usize],
+    open_shows: &HashSet<String>,
+    auto_expand: bool,
+) -> Vec<ShelfItem> {
+    let mut items = Vec::new();
+    let shown_set: HashSet<usize> = shown.iter().copied().collect();
+    for &i in shown {
+        if books[i].show.is_empty() {
+            items.push(ShelfItem::Book(i));
+        }
+    }
+    for (name, episodes) in by_show(books) {
+        let filtered: Vec<usize> = episodes.into_iter().filter(|i| shown_set.contains(i)).collect();
+        if filtered.is_empty() {
+            continue;
+        }
+        let expanded = auto_expand || open_shows.contains(&name);
+        let expand_list = expanded.then(|| filtered.clone());
+        items.push(ShelfItem::Show {
+            name,
+            episodes: filtered,
+            expanded,
+        });
+        if let Some(ep_list) = expand_list {
+            items.extend(ep_list.into_iter().map(ShelfItem::Book));
+        }
+    }
+    items
+}
+
+fn show_row(
+    ui: &mut egui::Ui,
+    books: &mut [Book],
+    name: &str,
+    episodes: &[usize],
+    expanded: bool,
+    cover: Option<&egui::TextureHandle>,
+) -> bool {
+    let mut toggle = false;
+    let owned: Vec<usize> = episodes.iter().copied().filter(|&i| !books[i].wished).collect();
+    let mut all_picked = !owned.is_empty() && owned.iter().all(|&i| books[i].picked);
+    let freed = episodes.iter().filter(|&&i| books[i].freed).count();
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 56.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            if !owned.is_empty() && ui.checkbox(&mut all_picked, "").changed() {
+                for &i in &owned {
+                    books[i].picked = all_picked;
+                }
+            }
+            if ui
+                .small_button(if expanded { "▾" } else { "▸" })
+                .on_hover_text(if expanded {
+                    "Collapse episodes"
+                } else {
+                    "Expand episodes"
+                })
+                .clicked()
+            {
+                toggle = true;
+            }
+            let size = egui::vec2(52.0, 52.0);
+            match cover {
+                Some(cover) => {
+                    ui.add(egui::Image::new((cover.id(), size)).corner_radius(8));
+                }
+                None => {
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 8, RAISED);
+                }
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("PODCAST").small().color(PINK));
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new(name).strong()).frame(false))
+                        .clicked()
+                    {
+                        toggle = true;
+                    }
+                });
+                let summary = if freed > 0 {
+                    format!("{} episode(s)  ·  {freed} freed", episodes.len())
+                } else {
+                    format!("{} episode(s)", episodes.len())
+                };
+                ui.label(egui::RichText::new(summary).small().color(MUTED));
+            });
+        },
+    );
+    toggle
+}
+
 enum RowAction {
     None,
     Edit,
@@ -586,7 +715,7 @@ fn book_matches(book: &Book, filter_lower: &str, show: Show) -> bool {
         return true;
     }
     let m = &book.meta;
-    [&m.title, &m.author, &m.narrator, &m.series]
+    [&m.title, &m.author, &m.narrator, &m.series, &book.show]
         .iter()
         .any(|t| t.to_lowercase().contains(filter_lower))
         || book.mark.tags.iter().any(|t| t.to_lowercase().contains(filter_lower))
@@ -922,5 +1051,34 @@ mod tests {
         assert_eq!(grabbed_files(&dir, "B001234567"), vec![book]);
         assert!(grabbed_files(&dir, "").is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn podcast_items_collapse_and_expand_by_show() {
+        let mut book = sample("B1", "Standalone", false, false);
+        book.added = "2024".into();
+        let mut ep1 = sample("E1", "Ep Old", false, false);
+        ep1.show = "The Show".into();
+        ep1.added = "2023".into();
+        let mut ep2 = sample("E2", "Ep New", false, false);
+        ep2.show = "The Show".into();
+        ep2.added = "2025".into();
+        let books = [book, ep1, ep2];
+        let shown = [0, 1, 2];
+
+        let collapsed = build_shelf_items(&books, &shown, &HashSet::new(), false);
+        assert_eq!(collapsed.len(), 2);
+        assert!(matches!(collapsed[0], ShelfItem::Book(0)));
+        assert!(matches!(
+            &collapsed[1],
+            ShelfItem::Show { name, episodes, expanded } if name == "The Show" && episodes == &[2, 1] && !expanded
+        ));
+
+        let mut open = HashSet::new();
+        open.insert("The Show".into());
+        let expanded = build_shelf_items(&books, &shown, &open, false);
+        assert_eq!(expanded.len(), 4);
+        assert!(matches!(expanded[2], ShelfItem::Book(2)));
+        assert!(matches!(expanded[3], ShelfItem::Book(1)));
     }
 }
