@@ -49,8 +49,26 @@ impl WorkerLock {
 pub enum Order {
     Check,
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    Snooze,
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     Stop,
     Quit,
+}
+
+const INITIAL_STATUS: &str = "Keeping an eye on your shelf.";
+const SNOOZE_HOURS: u64 = 24;
+
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
+fn open_window() {
+    let Ok(exe) = platform::current_exe() else { return };
+    if let Ok(mut child) = platform::command(exe).spawn() {
+        thread::spawn(move || child.wait());
+    }
+}
+
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
+fn truncate_status(text: &str) -> String {
+    text.chars().take(100).collect()
 }
 
 /// Passes an order ("check" or "quit") to a running watcher. False if none is running.
@@ -304,6 +322,8 @@ fn watch() {
             let _ = BufReader::new(stream.take(32)).read_line(&mut line);
             let order = match line.trim() {
                 "check" => Order::Check,
+                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+                "snooze" => Order::Snooze,
                 "quit" => Order::Quit,
                 _ => continue,
             };
@@ -319,6 +339,13 @@ fn watch() {
     loop {
         match rx.recv_timeout(wait) {
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            Ok(Order::Snooze) => {
+                wait = Duration::from_secs(SNOOZE_HOURS * 3600);
+                let msg = "Snoozed for 24 h.";
+                write_log(&[msg.into()]);
+                icon::status(tray.as_ref(), msg);
+            }
             #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             Ok(Order::Stop) => {
                 let mut saved = settings::load();
@@ -442,7 +469,7 @@ mod icon {
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
-            open_window();
+            super::open_window();
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -461,9 +488,12 @@ mod icon {
                     ..Default::default()
                 }),
                 ksni::MenuItem::Separator,
-                item("Open Bookworm Breakout", |_| open_window()),
+                item("Open Bookworm Breakout", |_| super::open_window()),
                 item("Check for new books now", |t| {
                     let _ = t.orders.send(Order::Check);
+                }),
+                item("Snooze 24 h", |t| {
+                    let _ = t.orders.send(Order::Snooze);
                 }),
                 item("Stop watching", |t| {
                     let _ = t.orders.send(Order::Stop);
@@ -472,25 +502,17 @@ mod icon {
         }
     }
 
-    fn open_window() {
-        let Ok(exe) = bookworm_breakout::platform::current_exe() else {
-            return;
-        };
-        if let Ok(mut child) = bookworm_breakout::platform::command(exe).spawn() {
-            std::thread::spawn(move || child.wait());
-        }
-    }
-
     pub type Handle = ksni::blocking::Handle<Tray>;
 
     pub fn start(orders: Sender<Order>) -> Option<Handle> {
-        let status = "Keeping an eye on your shelf.".into();
+        let status = super::INITIAL_STATUS.into();
         Tray { orders, status }.spawn().ok()
     }
 
     pub fn status(tray: Option<&Handle>, text: &str) {
         if let Some(tray) = tray {
-            tray.update(|t| text.clone_into(&mut t.status));
+            let trimmed = super::truncate_status(text);
+            tray.update(|t| t.status = trimmed);
         }
     }
 }
@@ -509,7 +531,7 @@ mod icon {
     };
     use tray_icon::{
         Icon, TrayIconBuilder,
-        menu::{Menu, MenuEvent, MenuItem},
+        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
 
     pub struct Handle(Sender<String>);
@@ -558,14 +580,19 @@ mod icon {
         let image = image::load_from_memory(crate::theme::ICON).ok()?.to_rgba8();
         let (width, height) = image.dimensions();
         let icon = Icon::from_rgba(image.into_raw(), width, height).ok()?;
-        let check = MenuItem::new("Check now", true, None);
+        let status_item = MenuItem::new(super::INITIAL_STATUS, false, None);
+        let sep = PredefinedMenuItem::separator();
+        let open = MenuItem::new("Open Bookworm Breakout", true, None);
+        let check = MenuItem::new("Check for new books now", true, None);
+        let snooze = MenuItem::new("Snooze 24 h", true, None);
         let stop = MenuItem::new("Stop watching", true, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
-        menu.append_items(&[&check, &stop, &quit]).ok()?;
+        menu.append_items(&[&status_item, &sep, &open, &check, &snooze, &stop, &quit])
+            .ok()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Bookworm Breakout")
+            .with_tooltip(format!("Bookworm Breakout\n{}", super::INITIAL_STATUS))
             .with_icon(icon)
             .build()
             .ok()?;
@@ -574,7 +601,10 @@ mod icon {
             loop {
                 match status.try_recv() {
                     Ok(text) => {
-                        pooled(|| tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}"))).ok());
+                        pooled(|| {
+                            status_item.set_text(&text);
+                            tray.set_tooltip(Some(format!("Bookworm Breakout\n{text}"))).ok()
+                        });
                     }
                     Err(TryRecvError::Empty) => break,
                     // The watcher is done.
@@ -582,12 +612,20 @@ mod icon {
                 }
             }
             while let Ok(event) = MenuEvent::receiver().try_recv() {
+                if event.id == *open.id() {
+                    super::open_window();
+                    continue;
+                }
                 let order = if event.id == *check.id() {
                     Order::Check
+                } else if event.id == *snooze.id() {
+                    Order::Snooze
                 } else if event.id == *stop.id() {
                     Order::Stop
-                } else {
+                } else if event.id == *quit.id() {
                     Order::Quit
+                } else {
+                    continue;
                 };
                 orders.send(order).ok()?;
             }
@@ -650,7 +688,7 @@ mod icon {
     /// Windows cuts tooltips at 127 characters.
     pub fn status(tray: Option<&Handle>, text: &str) {
         if let Some(Handle(tx)) = tray {
-            let _ = tx.send(text.chars().take(100).collect());
+            let _ = tx.send(super::truncate_status(text));
         }
     }
 }
@@ -743,5 +781,13 @@ mod tests {
         assert!(envs.contains(&("BOOKWORM_NOTIFY_TITLE".into(), Some("Bookworm Breakout".into()))));
         assert!(envs.contains(&("BOOKWORM_NOTIFY_BODY".into(), Some(tricky.into()))));
         assert!(envs.iter().any(|(k, v)| k == "BOOKWORM_NOTIFY_EXE" && v.is_some()));
+    }
+
+    #[test]
+    fn truncate_status_caps_multibyte_text_within_windows_tooltip_limit() {
+        let long = "😀".repeat(120);
+        let trimmed = truncate_status(&long);
+        assert_eq!(trimmed.chars().count(), 100);
+        assert!("Bookworm Breakout\n".len() + trimmed.chars().count() < 127);
     }
 }
