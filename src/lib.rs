@@ -42,6 +42,8 @@ pub struct Options {
     /// Move the locked `.aax`/`.aaxc` (+ `.voucher` and unused `-chapters.json`) to the OS trash
     /// after a conversion verifies OK.
     pub trash_locked: bool,
+    /// With `trash_locked`, delete instead: a server in a container has no trash to empty.
+    pub delete_locked: bool,
 }
 
 impl Default for Options {
@@ -55,6 +57,7 @@ impl Default for Options {
             mono: false,
             copy_to: String::new(),
             trash_locked: false,
+            delete_locked: false,
         }
     }
 }
@@ -828,14 +831,19 @@ pub fn convert(
     done?;
     let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
     if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
-        return Ok(with_trash(line, input));
+        return Ok(with_trash(line, input, options.delete_locked));
     }
     Ok(line)
 }
 
-fn with_trash(line: String, input: &Path) -> String {
-    match trash_locked(input) {
-        Ok(names) if !names.is_empty() => format!("{line}; trashed {}", names.join(", ")),
+fn with_trash(line: String, input: &Path, delete: bool) -> String {
+    let (gone, done) = if delete {
+        (delete_locked(input), "deleted")
+    } else {
+        (trash_locked(input), "trashed")
+    };
+    match gone {
+        Ok(names) if !names.is_empty() => format!("{line}; {done} {}", names.join(", ")),
         Ok(_) => line,
         Err(e) => format!("{line}; kept locked copy: {e}"),
     }
@@ -1035,6 +1043,11 @@ pub fn locked_sidecars(input: &Path) -> Vec<PathBuf> {
 /// Returns the trashed file names; stops before touching sidecars if moving `input` itself fails.
 pub fn trash_locked(input: &Path) -> Result<Vec<String>> {
     trash_locked_with(input, |p| trash::delete(p).map_err(|e| e.to_string()))
+}
+
+/// Like [`trash_locked`], but deletes the files for good.
+pub fn delete_locked(input: &Path) -> Result<Vec<String>> {
+    trash_locked_with(input, |p| fs::remove_file(p).map_err(|e| e.to_string()))
 }
 
 fn trash_locked_with(input: &Path, mut move_to_trash: impl FnMut(&Path) -> Result<()>) -> Result<Vec<String>> {
