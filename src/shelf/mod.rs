@@ -150,6 +150,7 @@ impl Book {
             year: text("release_date").chars().take(4).collect(),
             description: strip_html(&text("extended_product_description")),
             asin: text("asin"),
+            chapters: Vec::new(),
         };
         Self {
             asin: text("asin"),

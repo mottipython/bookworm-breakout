@@ -326,7 +326,7 @@ fn scan_under(root: &Path, dir: &Path, depth: u8, entries: &mut Vec<Entry>) {
     }
 }
 
-fn clock(seconds: f64) -> String {
+pub(crate) fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }

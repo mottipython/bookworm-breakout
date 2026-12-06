@@ -143,3 +143,9 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] Second copy (Claude): `copy_to` setting, "Also copy to" on the Bust out tab, `--copy-to` on the CLI, hard link or copy with a hidden temp name; bookworm-arr branch `feat/second-copy` confines it to `/copies` (merge after the core release that has `copy_to`).
 - [x] Clean up locked downloads (Gemini, merged ec019ba): trash the locked copy after a verified convert, per-book action, storage line with cleanup. Counts a download as freed only when its book is in the output folder.
 - [x] 1.2.0 cut 2026-12-06: box art and sticker say 1.2, fresh screenshots, README and site notes.
+
+## 13. 1.3 (in progress)
+
+- [x] Chapter names (Claude): "Chapter names..." in a book's pencil window lists its chapters from the freed copy or the download. Names are kept in marks with the book's other fixes, used whenever it breaks out, and written straight into a freed single M4B or MP3 by a lossless remux (audio and cover only, so the old chapter track isn't doubled). Split books get them on their next bust out.
+- [ ] Locked-download cleanup and the trash option in bookworm-arr (Claude).
+- [ ] Gemini's batch: sleep fade and rewind, native notifications on Windows and macOS, tray parity with Snooze, "Next check at".

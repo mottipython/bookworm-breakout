@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod background;
+mod chapters;
 mod shots;
 pub(crate) use bookworm_breakout::shelf::{abs, export, marks, settings};
 mod library;
@@ -42,6 +43,8 @@ pub enum Msg {
     SelfCheck(Vec<(&'static str, Option<String>)>),
     /// A newer release's tag.
     Update(String),
+    /// A book's chapters, read for the name editor.
+    Chapters(chapters::Edit),
     Idle,
 }
 
@@ -136,6 +139,8 @@ pub struct App {
     source_storage: library::SourceStorage,
     /// Locked `.aax`/`.aaxc` files for the book currently open in the pencil editor.
     editing_locked: Vec<PathBuf>,
+    /// The chapter name editor, while it is open.
+    chapter_edit: Option<chapters::Edit>,
     confirm_trash_locked: bool,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
     accounts: Vec<(PathBuf, String)>,
@@ -210,6 +215,7 @@ impl App {
             self_check: Vec::new(),
             source_storage: library::SourceStorage::default(),
             editing_locked: Vec::new(),
+            chapter_edit: None,
             confirm_trash_locked: false,
             accounts: Vec::new(),
             adding: false,
@@ -296,6 +302,7 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Log(line) => self.log.push(line),
+                Msg::Chapters(edit) => self.chapter_edit = Some(edit),
                 Msg::Books(books) => {
                     self.log.push(format!("{} titles.", books.len()));
                     self.books = books;
