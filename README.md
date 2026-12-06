@@ -14,7 +14,7 @@
 
 Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
 
-[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [Coming in 1.1](#coming-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
+[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [New in 1.1](#new-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
 
 </div>
 
@@ -46,7 +46,7 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - ✏️ **Make it yours**: star books, tag them (`#re-read` shows up in search), hide the ones you never want to see, and fix Audible's title, author, narrator, series or year before it breaks out. All kept on your computer.
 - 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
 - 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
-- 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 2.5× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
+- 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 3× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
 - 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
 - 🆕 **Tells you when a new version is out** (one question to GitHub at start; switch it off under *Gear up*).
 - 🧙 **Walks you through sign-in** in your own browser. No terminal required.
@@ -54,11 +54,9 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 Your original downloads are never touched.
 
-That is 1.0.1. Newer things sit on `master` and are listed under [Coming in 1.1](#coming-in-11).
+What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
-## Coming in 1.1
-
-All of this is on `master`. It is **not in the 1.0.1 downloads yet**; no release is cut. Want it now? [Build from source](#from-source).
+## New in 1.1
 
 **Sturdier**
 - A conversion that fails no longer leaves a book marked *FREE!*. It stays in the queue, so the next grab tries again.
@@ -173,7 +171,7 @@ Already used audible-cli's `audible quickstart`? Bookworm reads the same sign-in
 **Optional extras on the same page:**
 
 - **Ring Audiobookshelf**: paste your server address (like `http://localhost:13378`) and an API token (Audiobookshelf → *Settings → API Keys*, or your user's token), hit **Connect** and pick the library. Every finished batch then tells it to rescan.
-- **Keep watch**: tick it and pick how often (6 h by default). A watcher starts now and again whenever you log in: on Linux it sits in the tray (left-click opens the app, right-click to check now or stop); on Windows it sits in the tray too (right-click to check now, stop or quit; coming in 1.1); on macOS it works quietly in the background. It grabs and frees new books with your current settings and keeps a log in `watcher.log` in the settings folder.
+- **Keep watch**: tick it and pick how often (6 h by default). A watcher starts now and again whenever you log in: on Linux it sits in the tray (left-click opens the app, right-click to check now or stop); on Windows it sits in the tray too (right-click to check now, stop or quit); on macOS it works quietly in the background. It grabs and frees new books with your current settings and keeps a log in `watcher.log` in the settings folder.
 
 ### 2. Raid the shelf
 
@@ -197,7 +195,7 @@ Tokens: `{author}` `{title}` `{series}` `{sequence}` `{narrator}` `{year}`. A to
 Click a book under **All my books** to play it. It picks up where you stopped and jumps to the **Chapters** list, with the playing chapter highlighted; click any chapter to go there. The slider covers the current chapter, and the bar beneath shows the whole book and the time left at your speed.
 
 - ⏮ ⏭ chapter back and forward, ⏪ ⏩ 30 seconds
-- **Speed** 0.75× to 2.5×, pitch stays natural
+- **Speed** 0.5× to 3×, in 0.05× steps, pitch stays natural
 - **Sleep** after 15 to 90 minutes, or at the end of the chapter
 - **Bookmark** saves the spot with the chapter name; find them under **Bookmarks**
 - Bluetooth speaker dropped out? Press play and it reconnects where you were.
@@ -235,7 +233,7 @@ bookworm-breakout --glue book1.m4b book2.m4b book3.m4b 'Whole Trilogy.m4b'
 
 `--name` sets the file name (default `{title}`, same tokens as `--folders`). `--kbps N` makes a steady MP3 from 32 to 320 kbps instead of variable bitrate. `--mono` squashes MP3 to one channel.
 
-*New in 1.1 (on master, not in the 1.0.1 downloads):* the whole shelf works from the terminal too, which is handy for cron and scripts. These commands use the folders and format saved by the window. `--name`, `--kbps`, `--mono` and `--again` are new as well.
+*New in 1.1:* the whole shelf works from the terminal too, which is handy for cron and scripts. These commands use the folders and format saved by the window. `--name`, `--kbps`, `--mono` and `--again` are new as well.
 
 ```bash
 bookworm-breakout --sign-in uk            # prints an address; paste back where Amazon lands you
