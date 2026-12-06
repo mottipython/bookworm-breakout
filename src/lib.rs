@@ -42,6 +42,8 @@ pub struct Options {
     /// Move the locked `.aax`/`.aaxc` (+ `.voucher` and unused `-chapters.json`) to the OS trash
     /// after a conversion verifies OK.
     pub trash_locked: bool,
+    /// With `trash_locked`, delete instead: a server in a container has no trash to empty.
+    pub delete_locked: bool,
 }
 
 impl Default for Options {
@@ -55,6 +57,7 @@ impl Default for Options {
             mono: false,
             copy_to: String::new(),
             trash_locked: false,
+            delete_locked: false,
         }
     }
 }
@@ -70,6 +73,8 @@ pub struct Meta {
     pub year: String,
     pub description: String,
     pub asin: String,
+    /// Chapter names the user chose, by position; an empty one keeps the book's own.
+    pub chapters: Vec<String>,
 }
 
 impl Meta {
@@ -213,6 +218,65 @@ pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
         });
     }
     chapters
+}
+
+/// Gives `chapters` the names in `names`, by position, skipping empty ones. True if any changed.
+fn rename(chapters: &mut [Chapter], names: &[String]) -> bool {
+    let mut changed = false;
+    for (chapter, name) in chapters.iter_mut().zip(names) {
+        let name = name.trim();
+        if !name.is_empty() && name != chapter.title {
+            name.clone_into(&mut chapter.title);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A book's chapters as they will come out: from the saved or fetched Audible list where
+/// there is one, otherwise from the file itself. For showing them before renaming.
+pub fn book_chapters(input: &Path, asin: &str) -> Result<Vec<Chapter>> {
+    let info = probe(input)?;
+    let real = real_chapters(input, asin, info.seconds);
+    Ok(if real.len() > 1 { real } else { info.chapters })
+}
+
+/// Renames the chapters inside a freed single-file book, in place and without re-encoding.
+/// The new file is written beside it and swapped in once whole.
+pub fn rename_chapters(file: &Path, names: &[String]) -> Result<String> {
+    let mut chapters = probe(file)?.chapters;
+    if !rename(&mut chapters, names) {
+        return Ok(format!("same names already in {}", file.display()));
+    }
+    let format = if has_extension(file, "mp3") { "mp3" } else { "mp4" };
+    let part = file.with_extension("part");
+    let marks = file.with_extension("ffmeta");
+    fs::write(&marks, ffmetadata(&chapters)).map_err(|e| e.to_string())?;
+    let mut args: Vec<String> = vec!["-i".into(), file.to_string_lossy().into_owned()];
+    args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
+    // Audio and cover only: the file's old chapter track would otherwise come along beside the new one.
+    args.extend(owned(&[
+        "-map",
+        "0:a",
+        "-map",
+        "0:v?",
+        "-map_metadata",
+        "0",
+        "-map_chapters",
+        "1",
+    ]));
+    args.extend(owned(&["-c", "copy", "-disposition:v", "attached_pic"]));
+    if format == "mp3" {
+        args.extend(owned(&["-id3v2_version", "3"]));
+    }
+    args.extend(["-f".into(), format.into(), part.to_string_lossy().into_owned()]);
+    let done = ffmpeg(&args, &|_| true).and_then(|()| fs::rename(&part, file).map_err(|e| e.to_string()));
+    let _ = fs::remove_file(&marks);
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    done?;
+    Ok(format!("renamed the chapters in {}", file.display()))
 }
 
 /// ffmpeg metadata text that sets the chapters of the output.
@@ -669,8 +733,9 @@ pub fn convert(
         meta.asin = asin_of(input).unwrap_or_default();
     }
     let real = real_chapters(input, &meta.asin, info.seconds);
-    let custom = real.len() > 1;
-    let chapters = if custom { real } else { info.chapters };
+    let from_audible = real.len() > 1;
+    let mut chapters = if from_audible { real } else { info.chapters };
+    let custom = rename(&mut chapters, &meta.chapters) || from_audible;
     let title = file_stem(options, &meta);
     let dir = book_dir(out, &options.template, &meta);
     let ext = if options.mp3 { "mp3" } else { "m4b" };
@@ -766,14 +831,19 @@ pub fn convert(
     done?;
     let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
     if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
-        return Ok(with_trash(line, input));
+        return Ok(with_trash(line, input, options.delete_locked));
     }
     Ok(line)
 }
 
-fn with_trash(line: String, input: &Path) -> String {
-    match trash_locked(input) {
-        Ok(names) if !names.is_empty() => format!("{line}; trashed {}", names.join(", ")),
+fn with_trash(line: String, input: &Path, delete: bool) -> String {
+    let (gone, done) = if delete {
+        (delete_locked(input), "deleted")
+    } else {
+        (trash_locked(input), "trashed")
+    };
+    match gone {
+        Ok(names) if !names.is_empty() => format!("{line}; {done} {}", names.join(", ")),
         Ok(_) => line,
         Err(e) => format!("{line}; kept locked copy: {e}"),
     }
@@ -973,6 +1043,11 @@ pub fn locked_sidecars(input: &Path) -> Vec<PathBuf> {
 /// Returns the trashed file names; stops before touching sidecars if moving `input` itself fails.
 pub fn trash_locked(input: &Path) -> Result<Vec<String>> {
     trash_locked_with(input, |p| trash::delete(p).map_err(|e| e.to_string()))
+}
+
+/// Like [`trash_locked`], but deletes the files for good.
+pub fn delete_locked(input: &Path) -> Result<Vec<String>> {
+    trash_locked_with(input, |p| fs::remove_file(p).map_err(|e| e.to_string()))
 }
 
 fn trash_locked_with(input: &Path, mut move_to_trash: impl FnMut(&Path) -> Result<()>) -> Result<Vec<String>> {
@@ -1684,6 +1759,67 @@ mod merge_tests {
         assert!(!verified_output(&split_dir, true, "mp3"));
         fs::write(split_dir.join("002.mp3"), b"mp3data").unwrap();
         assert!(verified_output(&split_dir, true, "mp3"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn renames_chapters_in_place_and_keeps_the_rest() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let two = [
+            Chapter {
+                start: 0.0,
+                end: 1.0,
+                title: "Chapter 1".into(),
+            },
+            Chapter {
+                start: 1.0,
+                end: 2.0,
+                title: "Chapter 2".into(),
+            },
+        ];
+        fs::write(dir.join("marks.txt"), ffmetadata(&two)).unwrap();
+        for (name, codec) in [("book.m4b", "aac"), ("book.mp3", "libmp3lame")] {
+            let file = dir.join(name);
+            let made = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=2"])
+                .arg("-i")
+                .arg(dir.join("marks.txt"))
+                .args([
+                    "-map",
+                    "0",
+                    "-map_chapters",
+                    "1",
+                    "-c:a",
+                    codec,
+                    "-metadata",
+                    "title=Kept",
+                ])
+                .arg(&file)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let names = ["The Arrival".to_string(), String::new()];
+            assert!(rename_chapters(&file, &names).unwrap().starts_with("renamed"), "{name}");
+            let info = probe(&file).unwrap();
+            let titles: Vec<_> = info.chapters.iter().map(|c| c.title.as_str()).collect();
+            assert_eq!(titles, ["The Arrival", "Chapter 2"], "{name}");
+            assert_eq!(info.meta.title, "Kept", "{name} keeps its tags");
+            let probe_streams = command(tool("ffprobe"))
+                .args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            let streams = String::from_utf8_lossy(&probe_streams.stdout);
+            let tracks = streams.lines().filter(|l| *l == "data").count();
+            assert!(tracks <= 1, "{name}: at most one chapter track, found {tracks}");
+            assert!(rename_chapters(&file, &names).unwrap().starts_with("same"), "{name}");
+            assert!(!file.with_extension("part").exists() && !file.with_extension("ffmeta").exists());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -150,6 +150,7 @@ impl Book {
             year: text("release_date").chars().take(4).collect(),
             description: strip_html(&text("extended_product_description")),
             asin: text("asin"),
+            chapters: Vec::new(),
         };
         Self {
             asin: text("asin"),
@@ -847,6 +848,14 @@ pub fn locked_for_asin(dir: &Path, asin: &str) -> Vec<PathBuf> {
 pub fn clean_locked_storage(storage: &SourceStorage) -> (Vec<String>, Vec<String>) {
     clean_locked_storage_with(storage, trash_locked, |p| {
         trash::delete(p).map_err(|e| e.to_string())?;
+        Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    })
+}
+
+/// Like [`clean_locked_storage`], but deletes for good, for a server with no trash.
+pub fn delete_locked_storage(storage: &SourceStorage) -> (Vec<String>, Vec<String>) {
+    clean_locked_storage_with(storage, crate::delete_locked, |p| {
+        fs::remove_file(p).map_err(|e| e.to_string())?;
         Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
     })
 }

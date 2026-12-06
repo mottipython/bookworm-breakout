@@ -24,6 +24,8 @@ pub struct Fix {
     pub series: String,
     pub sequence: String,
     pub year: String,
+    /// Chapter names by position; empty keeps the book's own.
+    pub chapters: Vec<String>,
 }
 
 impl Fix {
@@ -47,6 +49,7 @@ impl Fix {
             series: pick(&self.series, &audible.series),
             sequence: pick(&self.sequence, &audible.sequence),
             year: pick(&self.year, &audible.year),
+            chapters: self.chapters.clone(),
             ..audible.clone()
         }
     }
