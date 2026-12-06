@@ -27,11 +27,11 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn start(file: &Path, from: f64, speed: f32) -> Result<Self, String> {
+    fn start(file: &Path, from: f64, speed: f32, level_voices: bool) -> Result<Self, String> {
         let mut child = platform::command(platform::tool("ffmpeg"))
             .args(["-nostdin", "-v", "error", "-ss", &format!("{from:.3}"), "-i"])
             .arg(file)
-            .args(["-map", "0:a:0", "-af", &atempo_filter(speed)])
+            .args(["-map", "0:a:0", "-af", &audio_filter(speed, level_voices)])
             .args(["-ac", "2", "-ar", &RATE.to_string(), "-f", "f32le", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -198,11 +198,14 @@ pub struct Player {
     entries: Vec<Entry>,
     scanned_from: Option<PathBuf>,
     filter: String,
+    chapter_filter: String,
+    bookmark_filter: String,
     // The device must outlive the player that feeds it.
     device: Option<(rodio::MixerDeviceSink, rodio::Player)>,
     track: Option<Track>,
     speed: f32,
     volume: f32,
+    level_voices: bool,
     scrub: Option<f64>,
     positions: HashMap<String, f64>,
     saved_at: Instant,
@@ -252,6 +255,18 @@ fn positions_file() -> PathBuf {
 
 fn speeds_file() -> PathBuf {
     crate::config_dir().join("speeds")
+}
+
+fn voices_file() -> PathBuf {
+    crate::config_dir().join("voices")
+}
+
+fn load_level_voices() -> bool {
+    fs::read_to_string(voices_file()).is_ok_and(|s| matches!(s.trim(), "1" | "true" | "on"))
+}
+
+fn save_level_voices(enabled: bool) {
+    write_atomic(&voices_file(), if enabled { "1\n" } else { "0\n" });
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -456,10 +471,13 @@ impl Player {
             entries: Vec::new(),
             scanned_from: None,
             filter: String::new(),
+            chapter_filter: String::new(),
+            bookmark_filter: String::new(),
             device: None,
             track: None,
             speed: 1.0,
             volume: 1.0,
+            level_voices: load_level_voices(),
             scrub: None,
             positions,
             saved_at: Instant::now(),
@@ -801,6 +819,8 @@ impl Player {
             rx
         });
         self.list = List::Chapters;
+        self.chapter_filter.clear();
+        self.bookmark_filter.clear();
         self.find_current = true;
         if let Some(book_speed) = self
             .entries
@@ -911,7 +931,7 @@ impl Player {
         };
         let length = self.track.as_ref().map_or(0.0, |t| t.lengths[t.file]);
         let from = seconds.clamp(0.0, (length - 1.0).max(0.0));
-        let pipe = Pipe::start(&path, from, self.speed)?;
+        let pipe = Pipe::start(&path, from, self.speed, self.level_voices)?;
         if let Some(t) = &mut self.track {
             t.offset = from;
             t.active = true;
@@ -1474,13 +1494,29 @@ impl Player {
                 log.push(format!("Bookmarked {}.", clock(book_spot)));
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Volume");
             if ui
                 .add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false))
                 .changed()
             {
                 self.apply_volume(Instant::now());
+            }
+            let mut level = self.level_voices;
+            if ui
+                .checkbox(&mut level, "Even out voices")
+                .on_hover_text("Smooths quiet and loud voices during playback")
+                .changed()
+            {
+                let spot = self.position();
+                self.level_voices = level;
+                save_level_voices(level);
+                if self.track.is_some()
+                    && self.device.is_some()
+                    && let Err(e) = self.restart(spot)
+                {
+                    log.push(e);
+                }
             }
             let known = self.track.as_ref().is_some_and(|t| t.asin.is_some());
             ui.add_enabled(known, egui::Checkbox::new(&mut self.sync, "Share my spot with Audible"))
@@ -1524,16 +1560,39 @@ impl Player {
         let Some(t) = &self.track else { return };
         let current = t.chapter_at(t.file, self.position());
         let rows: Vec<(String, f64)> = t.chapters.iter().map(|c| (c.title.clone(), c.end - c.start)).collect();
+        let visible = matching_chapters(&t.chapters, &self.chapter_filter);
+        ui.horizontal(|ui| {
+            let clear = !self.chapter_filter.is_empty();
+            let width = if clear {
+                ui.available_width() - 32.0
+            } else {
+                f32::INFINITY
+            };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.chapter_filter)
+                    .hint_text("Filter chapters...")
+                    .margin(6)
+                    .desired_width(width),
+            );
+            if clear && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                self.chapter_filter.clear();
+            }
+        });
+        if visible.is_empty() {
+            ui.colored_label(MUTED, "No matching chapters.");
+            return;
+        }
         let mut clicked = None;
         let mut scroll = egui::ScrollArea::vertical().id_salt("chapters").auto_shrink(false);
         if std::mem::take(&mut self.find_current)
-            && let Some(i) = current
+            && let Some(pos) = current.and_then(|cur| visible.iter().position(|&idx| idx == cur))
         {
             // Rows are about 30 points tall; land the current one near the top.
-            scroll = scroll.vertical_scroll_offset((i.saturating_sub(1) as f32) * 30.0);
+            scroll = scroll.vertical_scroll_offset((pos.saturating_sub(1) as f32) * 30.0);
         }
-        scroll.show_rows(ui, 30.0, rows.len(), |ui, range| {
-            for i in range {
+        scroll.show_rows(ui, 30.0, visible.len(), |ui, range| {
+            for pos in range {
+                let i = visible[pos];
                 let (title, length) = &rows[i];
                 let now = current == Some(i);
                 let size = egui::vec2(ui.available_width(), 26.0);
@@ -1562,7 +1621,8 @@ impl Player {
         let Some(key) = self.file_key() else { return };
         let asin = self.track.as_ref().and_then(|t| t.asin.clone());
         let pulling = self.notes_job.is_some();
-        ui.horizontal(|ui| {
+        let marks = self.bookmarks.get(&key).cloned().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     asin.is_some() && !pulling,
@@ -1585,10 +1645,27 @@ impl Player {
                 });
                 self.notes_job = Some(rx);
             }
+            if !marks.is_empty() {
+                let clear = !self.bookmark_filter.is_empty();
+                let width = (ui.available_width() - if clear { 32.0 } else { 4.0 }).max(140.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.bookmark_filter)
+                        .hint_text("Filter bookmarks or notes...")
+                        .margin(6)
+                        .desired_width(width),
+                );
+                if clear && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                    self.bookmark_filter.clear();
+                }
+            }
         });
-        let marks = self.bookmarks.get(&key).cloned().unwrap_or_default();
         if marks.is_empty() {
             ui.colored_label(MUTED, "No bookmarks yet. Hit Bookmark when something good happens.");
+            return;
+        }
+        let visible = matching_bookmarks(&marks, &self.bookmark_filter);
+        if visible.is_empty() {
+            ui.colored_label(MUTED, "No matching bookmarks.");
             return;
         }
         let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, None, false);
@@ -1596,7 +1673,8 @@ impl Player {
             .id_salt("marks")
             .auto_shrink(false)
             .show(ui, |ui| {
-                for (i, bm) in marks.iter().enumerate() {
+                for i in visible {
+                    let bm = &marks[i];
                     let is_editing = self
                         .editing_mark
                         .as_ref()
@@ -1964,6 +2042,43 @@ fn atempo_filter(speed: f32) -> String {
     }
 }
 
+fn audio_filter(speed: f32, level_voices: bool) -> String {
+    let tempo = atempo_filter(speed);
+    if level_voices {
+        format!("dynaudnorm=f=150:g=7,{tempo}")
+    } else {
+        tempo
+    }
+}
+
+fn matching_chapters(chapters: &[Mark], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..chapters.len()).collect();
+    }
+    chapters
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| c.title.to_lowercase().contains(&q) || (i + 1).to_string() == q)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn matching_bookmarks(marks: &[Bookmark], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..marks.len()).collect();
+    }
+    marks
+        .iter()
+        .enumerate()
+        .filter(|(_, bm)| {
+            bm.label.to_lowercase().contains(&q) || bm.note.to_lowercase().contains(&q) || clock(bm.secs).contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 fn step_speed(speed: f32, delta: f32) -> f32 {
     let base = clamp_speed(speed);
     clamp_speed(((base + delta) * 20.0).round() / 20.0)
@@ -2240,6 +2355,46 @@ mod tests {
         assert_eq!(speed_label(1.5), "1.5x");
         assert_eq!(atempo_filter(1.5), "atempo=1.50");
         assert_eq!(atempo_filter(3.0), "atempo=2.0,atempo=1.50");
+        assert_eq!(audio_filter(1.5, false), "atempo=1.50");
+        assert_eq!(audio_filter(1.5, true), "dynaudnorm=f=150:g=7,atempo=1.50");
+        assert!(!audio_filter(1.5, true).contains("silenceremove"));
+    }
+
+    #[test]
+    fn chapter_and_bookmark_filters_match_titles_numbers_and_notes() {
+        let chapters = vec![
+            Mark {
+                title: "Prologue".into(),
+                file: 0,
+                start: 0.0,
+                end: 100.0,
+            },
+            Mark {
+                title: "The Red Dragon".into(),
+                file: 0,
+                start: 100.0,
+                end: 200.0,
+            },
+        ];
+        assert_eq!(matching_chapters(&chapters, ""), vec![0, 1]);
+        assert_eq!(matching_chapters(&chapters, "dragon"), vec![1]);
+        assert_eq!(matching_chapters(&chapters, "1"), vec![0]);
+
+        let marks = vec![
+            Bookmark {
+                secs: 65.0,
+                label: "Prologue".into(),
+                note: "Important clue".into(),
+            },
+            Bookmark {
+                secs: 185.0,
+                label: "Battle".into(),
+                note: String::new(),
+            },
+        ];
+        assert_eq!(matching_bookmarks(&marks, ""), vec![0, 1]);
+        assert_eq!(matching_bookmarks(&marks, "CLUE"), vec![0]);
+        assert_eq!(matching_bookmarks(&marks, "3:05"), vec![1]);
     }
 
     #[test]
