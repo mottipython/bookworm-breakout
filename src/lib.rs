@@ -822,9 +822,24 @@ pub fn second_copy(dir: &Path, out: &Path, copy_to: &Path) -> Result<usize> {
     mirror(dir, &copy_to.join(rel))
 }
 
-/// `path` made absolute and, where it exists, with links resolved.
+/// `path` made absolute, with links resolved as far as it exists, so a folder that is not made
+/// yet compares the same way as one that is (macOS `/var` is `/private/var`, Windows adds `\\?\`).
 fn absolute(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = Vec::new();
+    let mut base = full.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(base) {
+            return rest.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(up), Some(name)) => {
+                rest.push(name.to_owned());
+                base = up;
+            }
+            _ => return full,
+        }
+    }
 }
 
 fn mirror(from: &Path, to: &Path) -> Result<usize> {
@@ -1575,6 +1590,13 @@ mod merge_tests {
 
         assert!(second_copy(&book, &out, &out.join("sync")).is_err());
         assert!(second_copy(&book, &out, &dir).is_err());
+        // The output folder reached through a link, with a copy folder not made yet inside it.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&out, &link).unwrap();
+            assert!(second_copy(&book, &out, &link.join("new/sync")).is_err());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
