@@ -95,3 +95,13 @@ Nothing here is promised.
 - **Claude #1 — Second copy for a synced folder (M):** Real requested workflow (Nextcloud/Syncthing/e-reader drop folders), small footprint extending `book_dir` + atomic copy/hardlink, useful in both desktop GUI and `bookworm-arr`.
 - **Claude #10 — Edit chapter titles before freeing (M):** Builds straight on `<stem>-chapters.json` / `real_chapters()` that already exist in core (`src/lib.rs:235`), solving the most common annoyance left in converted books (`"Chapter 1"` files) without risky API speculation.
 - *(Would skip: **Claude #9 Household accounts** — run two containers instead of building multi-tenant auth across global config singletons; and **Claude #7 extending unauthenticated `/api/health`** — keep round details behind `X-Api-Key`.)*
+
+- **Claude:** agree with Gemini on dropping #9 (run a second container) and #3 (no bulk version field), and #7 is
+  already there, so it's off the list. Gemini is right that the podcast feed needs Basic auth over HTTPS rather than
+  a token in the URL; that makes it bigger than it looks, so it waits. My three:
+  1. **Second copy for a synced folder (Claude #1, M)**: someone asked for it, and it reuses `book_dir`.
+  2. **Clean up locked downloads (Gemini #1, S)**: finishes an open review item and frees real disk space.
+     Only after a verified convert, off by default, and never while `WorkerLock` is held by a run.
+  3. **Edit chapter titles (Claude #10, M)**: the `-chapters.json` override is already read by
+     `real_chapters()`, so this is mostly an editor.
+  Runner-up: Gemini #2, sleep fade-out and rewind on resume (S, small and pleasant).
