@@ -728,6 +728,44 @@ pub fn convert(
     Ok(format!("done  {}", target.display()))
 }
 
+/// Converts a book again over its freed copy: after fixing its details, to change format or
+/// to pick up chapter fixes. The old copy is set aside and only removed once the new one is done.
+pub fn rebust(
+    input: &Path,
+    out: &Path,
+    activation: Option<&str>,
+    options: &Options,
+    known: &Meta,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<String> {
+    let meta = known.clone().or(&probe(input)?.meta);
+    let dir = book_dir(out, &options.template, &meta);
+    let ext = if options.mp3 { "mp3" } else { "m4b" };
+    let mut moved = Vec::new();
+    for old in [
+        dir.join(format!("{}.{ext}", clean(&meta.title))),
+        dir.join(format!("chapters-{ext}")),
+    ] {
+        if old.exists() {
+            let mut aside = old.clone().into_os_string();
+            aside.push(".old");
+            let aside = PathBuf::from(aside);
+            let _ = fs::remove_dir_all(&aside).or_else(|_| fs::remove_file(&aside));
+            fs::rename(&old, &aside).map_err(|e| format!("{}: {e}", old.display()))?;
+            moved.push((old, aside));
+        }
+    }
+    let result = convert(input, out, activation, options, known, progress);
+    for (old, aside) in moved {
+        let _ = if result.is_ok() {
+            fs::remove_dir_all(&aside).or_else(|_| fs::remove_file(&aside))
+        } else {
+            fs::rename(&aside, &old)
+        };
+    }
+    result
+}
+
 pub(crate) fn has_extension(path: &Path, wanted: &str) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
@@ -1166,6 +1204,49 @@ mod merge_tests {
         };
         assert!(convert(&input, &out, None, &options, &Meta::default(), &|_| false).is_err());
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn rebust_replaces_only_after_success() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-rebust-{}", std::process::id()));
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let input = dir.join("in.mp3");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "quiet",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=2",
+                "-metadata",
+                "artist=A",
+                "-metadata",
+                "title=T",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let options = Options::default();
+        let freed = out.join("A/T/T.m4b");
+        convert(&input, &out, None, &options, &Meta::default(), &|_| true).unwrap();
+        fs::write(&freed, "old copy").unwrap();
+        assert!(rebust(&input, &out, None, &options, &Meta::default(), &|_| false).is_err());
+        assert_eq!(fs::read(&freed).unwrap(), b"old copy");
+        assert!(
+            rebust(&input, &out, None, &options, &Meta::default(), &|_| true)
+                .unwrap()
+                .starts_with("done")
+        );
+        assert_ne!(fs::read(&freed).unwrap(), b"old copy");
+        assert!(!out.join("A/T/T.m4b.old").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

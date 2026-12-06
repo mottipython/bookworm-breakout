@@ -184,6 +184,7 @@ bookworm-breakout [--mp3] [--split] [--folders PATTERN] <file | folder>... <outp
 
 bookworm-breakout ~/Downloads ~/Audiobooks
 bookworm-breakout --mp3 --split dracula.aax ~/Audiobooks
+bookworm-breakout --again dracula.aax ~/Audiobooks   # free it again, replacing the old copy once the new one is done
 bookworm-breakout --folders '{author}/{series}/{sequence} - {title}' ~/Downloads ~/Audiobooks
 bookworm-breakout --glue book1.m4b book2.m4b book3.m4b 'Whole Trilogy.m4b'
 ```
