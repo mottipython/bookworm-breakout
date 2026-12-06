@@ -36,6 +36,8 @@ pub struct Settings {
     pub ntfy: String,
     /// A second folder that gets every freed book too; empty for none.
     pub copy_to: String,
+    /// Move locked downloads to the OS trash once conversion verifies OK.
+    pub trash_locked: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
             volume: 1.0,
             ntfy: String::new(),
             copy_to: String::new(),
+            trash_locked: false,
         }
     }
 }
@@ -78,6 +81,7 @@ impl Settings {
             mp3_kbps: self.mp3_kbps,
             mono: self.mono,
             copy_to: self.copy_to.clone(),
+            trash_locked: self.trash_locked,
         }
     }
 
@@ -91,8 +95,10 @@ impl Settings {
             mp3_kbps,
             mono,
             copy_to,
+            trash_locked,
         } = options.clone();
         self.copy_to = copy_to;
+        self.trash_locked = trash_locked;
         (self.mp3, self.split, self.template, self.name, self.mp3_kbps, self.mono) =
             (mp3, split, template, name, mp3_kbps, mono);
     }
@@ -159,6 +165,8 @@ mod tests {
         assert_eq!(parsed.speed, 1.0);
         assert_eq!(parsed.volume, 1.0);
         assert_eq!(parsed.ntfy, "");
+        assert!(!parsed.trash_locked);
+        assert!(!parsed.options().trash_locked);
     }
 
     #[test]
@@ -167,6 +175,7 @@ mod tests {
             speed: 1.75,
             volume: 0.65,
             ntfy: "https://ntfy.sh/bookworm-test".into(),
+            trash_locked: true,
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
@@ -174,5 +183,7 @@ mod tests {
         assert_eq!(back.speed, 1.75);
         assert_eq!(back.volume, 0.65);
         assert_eq!(back.ntfy, "https://ntfy.sh/bookworm-test");
+        assert!(back.trash_locked);
+        assert!(back.options().trash_locked);
     }
 }

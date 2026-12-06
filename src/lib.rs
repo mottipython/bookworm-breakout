@@ -39,6 +39,9 @@ pub struct Options {
     /// A second folder, such as a Nextcloud or Syncthing one, that gets the same books in the
     /// same layout; empty for none. See [`second_copy`].
     pub copy_to: String,
+    /// Move the locked `.aax`/`.aaxc` (+ `.voucher` and unused `-chapters.json`) to the OS trash
+    /// after a conversion verifies OK.
+    pub trash_locked: bool,
 }
 
 impl Default for Options {
@@ -51,6 +54,7 @@ impl Default for Options {
             mp3_kbps: 0,
             mono: false,
             copy_to: String::new(),
+            trash_locked: false,
         }
     }
 }
@@ -760,7 +764,34 @@ pub fn convert(
         forget();
     }
     done?;
-    Ok(with_copy(format!("done  {}", target.display()), &dir, out, options))
+    let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
+    if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
+        return Ok(with_trash(line, input));
+    }
+    Ok(line)
+}
+
+fn with_trash(line: String, input: &Path) -> String {
+    match trash_locked(input) {
+        Ok(names) if !names.is_empty() => format!("{line}; trashed {}", names.join(", ")),
+        Ok(_) => line,
+        Err(e) => format!("{line}; kept locked copy: {e}"),
+    }
+}
+
+/// Checks that a conversion left non-empty audio on disk before its locked source is trashed.
+fn verified_output(target: &Path, split: bool, ext: &str) -> bool {
+    if split {
+        target.is_dir()
+            && fs::read_dir(target)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .any(|p| p.is_file() && has_extension(&p, ext) && fs::metadata(&p).is_ok_and(|m| m.len() > 0))
+    } else {
+        target.is_file() && fs::metadata(target).is_ok_and(|m| m.len() > 0)
+    }
 }
 
 /// `line` with the outcome of the second copy, if one is set up.
@@ -887,6 +918,60 @@ pub fn asin_of(path: &Path) -> Option<String> {
 /// Audible downloads: protected books, and plain audio that audible-cli named after its ASIN.
 pub fn is_book(path: &Path) -> bool {
     has_extension(path, "aax") || has_extension(path, "aaxc") || (is_plain_audio(path) && asin_of(path).is_some())
+}
+
+/// DRM-locked Audible download (`.aax` or `.aaxc`), never a plain podcast/M4B/MP3.
+pub fn is_locked(path: &Path) -> bool {
+    has_extension(path, "aax") || has_extension(path, "aaxc")
+}
+
+/// A locked download plus its `.voucher` and `-chapters.json` sidecars when no sibling book
+/// in the same folder shares the stem.
+pub fn locked_sidecars(input: &Path) -> Vec<PathBuf> {
+    if !is_locked(input) || !input.is_file() {
+        return Vec::new();
+    }
+    let mut files = vec![input.to_path_buf()];
+    let Some(dir) = input.parent() else { return files };
+    let stem = input.file_stem();
+    let siblings: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != input && p.is_file() && p.file_stem() == stem)
+        .collect();
+    if has_extension(input, "aaxc") {
+        let voucher = input.with_extension("voucher");
+        if voucher.is_file() && !siblings.iter().any(|p| is_locked(p)) {
+            files.push(voucher);
+        }
+    }
+    let chapters = chapters_file(input);
+    if chapters.is_file() && !siblings.iter().any(|p| is_book(p)) {
+        files.push(chapters);
+    }
+    files
+}
+
+/// Moves a locked `.aax`/`.aaxc` (first) and its safe-to-remove sidecars to the OS trash.
+/// Returns the trashed file names; stops before touching sidecars if moving `input` itself fails.
+pub fn trash_locked(input: &Path) -> Result<Vec<String>> {
+    trash_locked_with(input, |p| trash::delete(p).map_err(|e| e.to_string()))
+}
+
+fn trash_locked_with(input: &Path, mut move_to_trash: impl FnMut(&Path) -> Result<()>) -> Result<Vec<String>> {
+    let files = locked_sidecars(input);
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let label = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut trashed = Vec::new();
+    for path in files {
+        move_to_trash(&path).map_err(|e| format!("{}: {e}", label(&path)))?;
+        trashed.push(label(&path));
+    }
+    Ok(trashed)
 }
 
 /// The ASIN saved in a freed book's metadata.opf.
@@ -1490,6 +1575,93 @@ mod merge_tests {
 
         assert!(second_copy(&book, &out, &out.join("sync")).is_err());
         assert!(second_copy(&book, &out, &dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn locked_sidecars_keeps_chapters_when_sibling_reads_it() {
+        let dir = std::env::temp_dir().join(format!("bookworm-sidecars-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let aaxc = dir.join("B001234567_Book.aaxc");
+        let aax = dir.join("B001234567_Book.aax");
+        let voucher = dir.join("B001234567_Book.voucher");
+        let chapters = dir.join("B001234567_Book-chapters.json");
+        let pdf = dir.join("B001234567_Book.pdf");
+        for p in [&aaxc, &aax, &voucher, &chapters, &pdf] {
+            fs::write(p, b"x").unwrap();
+        }
+        // Sibling .aax shares the stem, so neither .voucher nor -chapters.json is trashed yet.
+        assert_eq!(locked_sidecars(&aaxc), vec![aaxc.clone()]);
+
+        fs::remove_file(&aax).unwrap();
+        // Now only .aaxc remains: voucher and chapters come along, while PDF stays.
+        assert_eq!(
+            locked_sidecars(&aaxc),
+            vec![aaxc.clone(), voucher.clone(), chapters.clone()]
+        );
+
+        let plain = dir.join("B001234567_Podcast.mp3");
+        fs::write(&plain, b"x").unwrap();
+        assert!(!is_locked(&plain));
+        assert!(locked_sidecars(&plain).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trash_locked_with_stops_before_sidecars_when_input_fails() {
+        let dir = std::env::temp_dir().join(format!("bookworm-trash-stop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let aaxc = dir.join("B001234567_Book.aaxc");
+        let voucher = dir.join("B001234567_Book.voucher");
+        let chapters = dir.join("B001234567_Book-chapters.json");
+        for p in [&aaxc, &voucher, &chapters] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        let err = trash_locked_with(&aaxc, |p| {
+            if p == aaxc {
+                Err("locked by process".into())
+            } else {
+                fs::remove_file(p).map_err(|e| e.to_string())
+            }
+        });
+        assert!(err.is_err());
+        assert!(aaxc.exists() && voucher.exists() && chapters.exists());
+
+        let trashed = trash_locked_with(&aaxc, |p| fs::remove_file(p).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(
+            trashed,
+            vec![
+                "B001234567_Book.aaxc",
+                "B001234567_Book.voucher",
+                "B001234567_Book-chapters.json",
+            ]
+        );
+        assert!(!aaxc.exists() && !voucher.exists() && !chapters.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn verified_output_checks_nonempty_single_or_split_audio() {
+        let dir = std::env::temp_dir().join(format!("bookworm-verify-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("split")).unwrap();
+
+        let single = dir.join("book.m4b");
+        assert!(!verified_output(&single, false, "m4b"));
+        fs::write(&single, b"").unwrap();
+        assert!(!verified_output(&single, false, "m4b"));
+        fs::write(&single, b"audio").unwrap();
+        assert!(verified_output(&single, false, "m4b"));
+
+        let split_dir = dir.join("split");
+        assert!(!verified_output(&split_dir, true, "mp3"));
+        fs::write(split_dir.join("001.mp3"), b"").unwrap();
+        assert!(!verified_output(&split_dir, true, "mp3"));
+        fs::write(split_dir.join("002.mp3"), b"mp3data").unwrap();
+        assert!(verified_output(&split_dir, true, "mp3"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
