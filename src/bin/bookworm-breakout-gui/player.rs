@@ -177,6 +177,14 @@ enum Sleep {
     },
 }
 
+const SLEEP_FADE_SECS: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseReason {
+    Manual(Instant),
+    Sleep,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum List {
     Chapters,
@@ -199,6 +207,8 @@ pub struct Player {
     positions: HashMap<String, f64>,
     saved_at: Instant,
     sleep: Sleep,
+    /// Why playback was last paused, so resuming can step back 5–15 s.
+    paused: Option<PauseReason>,
     /// Per file: where, and optional note.
     bookmarks: HashMap<String, Vec<Bookmark>>,
     /// Draft note entered beside the Bookmark button.
@@ -454,6 +464,7 @@ impl Player {
             positions,
             saved_at: Instant::now(),
             sleep: Sleep::Off,
+            paused: None,
             bookmarks: load_bookmarks(),
             bookmark_note: String::new(),
             editing_mark: None,
@@ -485,11 +496,25 @@ impl Player {
     pub fn set_audio(&mut self, speed: f32, volume: f32) {
         self.speed = clamp_speed(speed);
         self.volume = clamp_volume(volume);
-        if let Some((_, p)) = &self.device {
-            p.set_volume(self.volume);
-        }
+        self.apply_volume(Instant::now());
         if let Some(m) = &mut self.media {
             m.mark_dirty();
+        }
+    }
+
+    fn fade_gain(&self, now: Instant) -> f32 {
+        let (file, pos) = (self.track.as_ref().map_or(0, |t| t.file), self.position());
+        sleep_fade_gain(self.sleep, self.playing(), file, pos, self.speed, now)
+    }
+
+    fn effective_volume(&self, now: Instant) -> f32 {
+        self.volume * self.fade_gain(now)
+    }
+
+    fn apply_volume(&self, now: Instant) {
+        let level = self.effective_volume(now);
+        if let Some((_, p)) = &self.device {
+            p.set_volume(level);
         }
     }
 
@@ -717,6 +742,7 @@ impl Player {
     /// Opens a book. If it is already loaded, jumps immediately; otherwise probes off the UI thread.
     fn open(&mut self, ctx: &egui::Context, entry: usize, file: usize, start: Option<f64>) -> Result<(), String> {
         self.save();
+        self.paused = None;
         let same_book = self.track.as_ref().is_some_and(|t| t.entry == entry);
         if same_book {
             self.connect()?;
@@ -795,6 +821,7 @@ impl Player {
     }
 
     fn open_file(&mut self, file: usize, start: Option<f64>) -> Result<(), String> {
+        self.paused = None;
         if let Some(t) = &mut self.track {
             t.file = file;
         }
@@ -834,22 +861,40 @@ impl Player {
         }
     }
 
-    /// Play or pause; reconnects the sound output if it went away.
+    /// Play or pause; reconnects the sound output if it went away, rewinding 5–15 s after a pause.
     fn toggle(&mut self, log: &mut Vec<String>) {
+        let now = Instant::now();
+        let rewind = self.paused.map_or(0.0, |why| resume_rewind_secs(why, now));
         let idle = self.device.as_ref().is_none_or(|(_, p)| p.empty());
         if idle {
-            let spot = self.position();
+            let spot = (self.position() - rewind).max(0.0);
             let result = self.connect().and_then(|()| self.restart(spot));
             match (result, &self.device) {
                 (Err(e), _) => log.push(e),
-                (Ok(()), Some((_, p))) => p.play(),
+                (Ok(()), Some((_, p))) => {
+                    self.paused = None;
+                    p.set_volume(self.effective_volume(now));
+                    p.play();
+                }
                 _ => {}
             }
         } else if let Some((_, p)) = &self.device {
             if p.is_paused() {
-                p.play();
+                if rewind > 0.0 {
+                    let target = (self.position() - rewind).max(0.0);
+                    if let Err(e) = self.restart(target) {
+                        log.push(e);
+                        return;
+                    }
+                }
+                if let Some((_, p)) = &self.device {
+                    p.play();
+                    p.set_volume(self.effective_volume(now));
+                }
+                self.paused = None;
             } else {
                 p.pause();
+                self.paused = Some(PauseReason::Manual(now));
                 self.push(true);
             }
         }
@@ -871,6 +916,7 @@ impl Player {
             t.offset = from;
             t.active = true;
         }
+        let volume = self.effective_volume(Instant::now());
         let Some((sink, player)) = &mut self.device else {
             return Ok(());
         };
@@ -881,7 +927,7 @@ impl Player {
             player.pause();
         }
         player.append(pipe);
-        player.set_volume(self.volume);
+        player.set_volume(volume);
         if !paused {
             player.play();
         }
@@ -904,6 +950,7 @@ impl Player {
 
     /// Jumps to a spot in the whole book, crossing into another file if needed.
     fn go(&mut self, ctx: &egui::Context, file: usize, seconds: f64, log: &mut Vec<String>) {
+        self.paused = None;
         let Some(t) = &self.track else { return };
         let result = if t.file == file {
             self.restart(seconds)
@@ -997,17 +1044,24 @@ impl Player {
         }
     }
 
-    /// Pauses when the sleep timer runs out.
+    /// Fades out over the last 10 s and pauses when the sleep timer runs out.
     fn check_sleep(&mut self, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
-        let due = chapter_sleep_due(self.sleep, t.file, self.position(), Instant::now());
-        if due && self.playing() {
+        if !self.playing() {
+            return;
+        }
+        let now = Instant::now();
+        if chapter_sleep_due(self.sleep, t.file, self.position(), now) {
+            self.sleep = Sleep::Off;
             if let Some((_, p)) = &self.device {
                 p.pause();
+                p.set_volume(self.volume);
             }
-            self.sleep = Sleep::Off;
+            self.paused = Some(PauseReason::Sleep);
             self.save();
             log.push("Sleep timer: nighty night. Paused right there.".into());
+        } else if self.sleep != Sleep::Off {
+            self.apply_volume(now);
         }
     }
 
@@ -1032,6 +1086,7 @@ impl Player {
             if let Some(t) = &mut self.track {
                 t.offset = spot;
             }
+            self.paused = Some(PauseReason::Manual(Instant::now()));
             if let Some(m) = &mut self.media {
                 m.mark_dirty();
             }
@@ -1065,7 +1120,8 @@ impl Player {
             }
         }
         if self.playing() || matches!(self.sleep, Sleep::At(_)) {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let wait = if self.fade_gain(Instant::now()) < 1.0 { 100 } else { 250 };
+            ctx.request_repaint_after(Duration::from_millis(wait));
             if self.saved_at.elapsed() > Duration::from_secs(10) {
                 self.save();
                 self.push(false);
@@ -1083,9 +1139,7 @@ impl Player {
                 }
                 souvlaki::MediaControlEvent::SetVolume(vol) => {
                     self.volume = clamp_volume(vol as f32);
-                    if let Some((_, p)) = &self.device {
-                        p.set_volume(self.volume);
-                    }
+                    self.apply_volume(Instant::now());
                 }
                 _ if self.track.is_none() => {}
                 souvlaki::MediaControlEvent::Play => {
@@ -1305,6 +1359,7 @@ impl Player {
                     }
                     if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                         self.scrub = None;
+                        self.paused = None;
                         if let Err(e) = self.restart(spot) {
                             log.push(e);
                         } else {
@@ -1421,9 +1476,11 @@ impl Player {
         });
         ui.horizontal(|ui| {
             ui.label("Volume");
-            ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false));
-            if let Some((_, p)) = &self.device {
-                p.set_volume(self.volume);
+            if ui
+                .add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false))
+                .changed()
+            {
+                self.apply_volume(Instant::now());
             }
             let known = self.track.as_ref().is_some_and(|t| t.asin.is_some());
             ui.add_enabled(known, egui::Checkbox::new(&mut self.sync, "Share my spot with Audible"))
@@ -1448,14 +1505,17 @@ impl Player {
             .show_ui(ui, |ui| {
                 if ui.selectable_label(self.sleep == Sleep::Off, "Off").clicked() {
                     self.sleep = Sleep::Off;
+                    self.apply_volume(Instant::now());
                 }
                 for minutes in [15, 30, 45, 60, 90] {
                     if ui.selectable_label(false, format!("{minutes} minutes")).clicked() {
                         self.sleep = Sleep::At(Instant::now() + Duration::from_secs(minutes * 60));
+                        self.apply_volume(Instant::now());
                     }
                 }
                 if ui.selectable_label(false, "End of chapter").clicked() {
                     self.sleep = Sleep::ChapterEnd { file, end: chapter_end };
+                    self.apply_volume(Instant::now());
                 }
             });
     }
@@ -1814,6 +1874,42 @@ fn chapter_sleep_due(sleep: Sleep, file: usize, pos: f64, now: Instant) -> bool 
     }
 }
 
+fn sleep_fade_gain(sleep: Sleep, playing: bool, file: usize, pos: f64, speed: f32, now: Instant) -> f32 {
+    if !playing {
+        return 1.0;
+    }
+    let left = match sleep {
+        Sleep::Off => return 1.0,
+        Sleep::At(when) => when.saturating_duration_since(now).as_secs_f32(),
+        Sleep::ChapterEnd { file: target, end } => {
+            if file > target {
+                0.0
+            } else if file < target {
+                return 1.0;
+            } else {
+                ((end - 0.3 - pos).max(0.0) as f32) / speed.max(0.5)
+            }
+        }
+    };
+    (left / SLEEP_FADE_SECS).clamp(0.0, 1.0)
+}
+
+fn resume_rewind_secs(reason: PauseReason, now: Instant) -> f64 {
+    match reason {
+        PauseReason::Sleep => 15.0,
+        PauseReason::Manual(since) => {
+            let secs = now.saturating_duration_since(since).as_secs_f64();
+            if secs < 60.0 {
+                5.0
+            } else if secs < 300.0 {
+                10.0
+            } else {
+                15.0
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shortcut {
     Toggle,
@@ -2005,6 +2101,43 @@ mod tests {
         assert!(!chapter_sleep_due(sleep, 1, 290.0, now));
         assert!(chapter_sleep_due(sleep, 1, 299.8, now));
         assert!(chapter_sleep_due(sleep, 2, 0.0, now));
+    }
+
+    #[test]
+    fn sleep_fade_ramps_last_ten_seconds_without_touching_paused() {
+        let now = Instant::now();
+        let at_five = Sleep::At(now + Duration::from_secs(5));
+        assert!((sleep_fade_gain(at_five, true, 0, 0.0, 1.0, now) - 0.5).abs() < 0.01);
+        assert_eq!(sleep_fade_gain(at_five, false, 0, 0.0, 1.0, now), 1.0);
+        assert_eq!(
+            sleep_fade_gain(Sleep::At(now + Duration::from_secs(20)), true, 0, 0.0, 1.0, now),
+            1.0
+        );
+        assert_eq!(sleep_fade_gain(Sleep::Off, true, 0, 0.0, 1.0, now), 1.0);
+
+        let chapter = Sleep::ChapterEnd { file: 0, end: 100.0 };
+        assert_eq!(sleep_fade_gain(chapter, true, 0, 80.0, 1.0, now), 1.0);
+        assert!((sleep_fade_gain(chapter, true, 0, 94.7, 1.0, now) - 0.5).abs() < 0.01);
+        // At 2x speed, 10 audio seconds left equals 5 wall-clock seconds left.
+        assert!((sleep_fade_gain(chapter, true, 0, 89.7, 2.0, now) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn resume_rewind_scales_by_pause_duration_and_sleep() {
+        let now = Instant::now();
+        assert_eq!(
+            resume_rewind_secs(PauseReason::Manual(now - Duration::from_secs(10)), now),
+            5.0
+        );
+        assert_eq!(
+            resume_rewind_secs(PauseReason::Manual(now - Duration::from_secs(120)), now),
+            10.0
+        );
+        assert_eq!(
+            resume_rewind_secs(PauseReason::Manual(now - Duration::from_secs(600)), now),
+            15.0
+        );
+        assert_eq!(resume_rewind_secs(PauseReason::Sleep, now), 15.0);
     }
 
     #[test]
