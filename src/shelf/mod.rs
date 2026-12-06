@@ -10,6 +10,11 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
 };
 
 /// Where a long job sends its log lines and progress, and how it learns it should stop.
@@ -271,40 +276,88 @@ pub fn grab_books(
     small: bool,
     convert: Option<(&Path, &crate::Options, &HashMap<String, Meta>, &abs::Server)>,
 ) -> Tally {
-    let mut files = Vec::new();
-    let mut failed = 0;
-    for (i, (asin, title)) in picked.iter().enumerate() {
-        send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
-        match download(send, asin, dir, small) {
-            Ok(new) => {
-                note("grabbed", asin);
-                files.extend(new);
+    let downloading = AtomicBool::new(true);
+    let behind = Behind {
+        send,
+        downloading: &downloading,
+    };
+    thread::scope(|scope| {
+        // Each book is freed while the next one downloads.
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let freer = convert.map(|(out, options, metas, shelf)| {
+            let behind = &behind;
+            scope.spawn(move || {
+                let mut freer = Freer::new(behind, out, options, metas);
+                for file in rx {
+                    behind.log(format!("Busting out {}", file_name(&file)));
+                    if !freer.free(&file) {
+                        break;
+                    }
+                }
+                freer.finish(shelf)
+            })
+        });
+        let (mut grabbed, mut failed, mut cancelled) = (0, 0, false);
+        for (i, (asin, title)) in picked.iter().enumerate() {
+            send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
+            match download(send, asin, dir, small) {
+                Ok(new) => {
+                    note("grabbed", asin);
+                    grabbed += new.len();
+                    new.into_iter().for_each(|file| drop(tx.send(file)));
+                }
+                Err(e) if e == crate::CANCELLED => {
+                    send.log("Chickened out.".into());
+                    cancelled = true;
+                    break;
+                }
+                Err(e) => {
+                    failed += 1;
+                    send.log(format!("fail  {title}: {e}"));
+                }
             }
-            Err(e) if e == crate::CANCELLED => {
-                send.log("Chickened out.".into());
-                return Tally {
-                    cancelled: true,
+        }
+        drop(tx);
+        downloading.store(false, Ordering::Relaxed);
+        let mut tally = match freer {
+            Some(job) => job.join().unwrap_or_default(),
+            None => {
+                if !cancelled {
+                    send.log("Grabbing finished.".into());
+                }
+                Tally {
+                    freed: grabbed,
                     ..Tally::default()
-                };
+                }
             }
-            Err(e) => {
-                failed += 1;
-                send.log(format!("fail  {title}: {e}"));
-            }
+        };
+        tally.failed += failed;
+        tally.cancelled |= cancelled;
+        tally
+    })
+}
+
+/// Passes a converter's lines on, and its progress only once downloads are done, so the
+/// bar doesn't jump between the two.
+struct Behind<'a> {
+    send: &'a dyn Report,
+    downloading: &'a AtomicBool,
+}
+
+impl Report for Behind<'_> {
+    fn log(&self, line: String) {
+        self.send.log(line);
+    }
+
+    fn progress(&self, done: f32) {
+        if !self.downloading.load(Ordering::Relaxed) {
+            self.send.progress(done);
         }
     }
-    let mut tally = match convert {
-        Some((out, options, metas, shelf)) => convert_all(send, &files, out, options, metas, shelf),
-        None => {
-            send.log("Grabbing finished.".into());
-            Tally {
-                freed: files.len(),
-                ..Tally::default()
-            }
-        }
-    };
-    tally.failed += failed;
-    tally
+
+    fn cancelled(&self) -> bool {
+        self.send.cancelled()
+    }
 }
 
 /// How a batch went: books that came out (or were grabbed, without converting), books that failed.
@@ -494,60 +547,101 @@ pub fn convert_all(
     metas: &HashMap<String, Meta>,
     shelf: &abs::Server,
 ) -> Tally {
-    let mut keys = HashMap::new();
-    let mut failed = 0;
+    let mut freer = Freer::new(send, out, options, metas);
     for (i, file) in files.iter().enumerate() {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        send.log(format!("Busting out {} of {}: {name}", i + 1, files.len()));
+        send.log(format!("Busting out {} of {}: {}", i + 1, files.len(), file_name(file)));
+        if !freer.free(file) {
+            break;
+        }
+    }
+    freer.finish(shelf)
+}
+
+fn file_name(file: &Path) -> String {
+    file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Converts books one at a time and keeps count, for [`convert_all`] and [`grab_books`].
+struct Freer<'a> {
+    send: &'a dyn Report,
+    out: &'a Path,
+    options: &'a Options,
+    metas: &'a HashMap<String, Meta>,
+    keys: HashMap<Option<PathBuf>, String>,
+    tally: Tally,
+}
+
+impl<'a> Freer<'a> {
+    fn new(send: &'a dyn Report, out: &'a Path, options: &'a Options, metas: &'a HashMap<String, Meta>) -> Self {
+        Self {
+            send,
+            out,
+            options,
+            metas,
+            keys: HashMap::new(),
+            tally: Tally::default(),
+        }
+    }
+
+    /// Frees one book. False once cancelled.
+    fn free(&mut self, file: &Path) -> bool {
+        let send = self.send;
+        let name = file_name(file);
         let asin = crate::asin_of(file).unwrap_or_default();
-        let known = metas.get(&asin).cloned().unwrap_or_default();
+        let known = self.metas.get(&asin).cloned().unwrap_or_default();
+        let key = if crate::has_extension(file, "aax") {
+            match activation_of(&asin, &mut self.keys) {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    self.tally.failed += 1;
+                    send.log(format!("fail  {name}: {e}"));
+                    return true;
+                }
+            }
+        } else {
+            None
+        };
         let progress = |p| {
             send.progress(p);
             !send.cancelled()
         };
-        let key = match crate::has_extension(file, "aax") {
-            true => match activation_of(&asin, &mut keys) {
-                Ok(key) => Some(key),
-                Err(e) => {
-                    failed += 1;
-                    send.log(format!("fail  {name}: {e}"));
-                    continue;
-                }
-            },
-            false => None,
-        };
-        match convert(file, out, key.as_deref(), options, &known, &progress) {
+        match convert(file, self.out, key.as_deref(), self.options, &known, &progress) {
             Ok(line) => {
-                if metas.contains_key(&asin) {
+                if self.metas.contains_key(&asin) {
                     remember(&asin);
                 }
+                self.tally.freed += 1;
                 send.log(line);
             }
             Err(e) if e == CANCELLED => {
                 send.log("Chickened out. The half-done file was tidied away.".into());
-                return Tally {
-                    freed: i - failed,
-                    failed,
-                    cancelled: true,
-                };
+                self.tally.cancelled = true;
+                return false;
             }
             Err(e) => {
-                failed += 1;
+                self.tally.failed += 1;
                 send.log(format!("fail  {name}: {e}"));
             }
         }
+        true
     }
-    send.log(format!("Finished: {} of {} free.", files.len() - failed, files.len()));
-    if files.len() > failed && shelf.ready() {
-        send.log(match shelf.scan() {
-            Ok(()) => "Told Audiobookshelf to look for the new arrivals.".into(),
-            Err(e) => e,
-        });
-    }
-    Tally {
-        freed: files.len() - failed,
-        failed,
-        cancelled: false,
+
+    fn finish(self, shelf: &abs::Server) -> Tally {
+        let Tally {
+            freed,
+            failed,
+            cancelled,
+        } = self.tally;
+        if !cancelled {
+            self.send.log(format!("Finished: {freed} of {} free.", freed + failed));
+        }
+        if freed > 0 && shelf.ready() {
+            self.send.log(match shelf.scan() {
+                Ok(()) => "Told Audiobookshelf to look for the new arrivals.".into(),
+                Err(e) => e,
+            });
+        }
+        self.tally
     }
 }
 
@@ -631,6 +725,61 @@ mod tests {
         assert!(!has_parts(&out.join("Isaac Asimov/Foundation")));
         assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    struct Quiet;
+
+    impl Report for Quiet {
+        fn log(&self, _line: String) {}
+        fn progress(&self, _done: f32) {}
+        fn cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn convert_all_counts_freed_and_failed() {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-tally-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.mp3");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "quiet",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-metadata",
+                "title=G",
+            ])
+            .arg(&good)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let bad = dir.join("bad.mp3");
+        fs::write(&bad, "not audio").unwrap();
+        let tally = convert_all(
+            &Quiet,
+            &[good, bad],
+            &dir.join("out"),
+            &Options::default(),
+            &HashMap::new(),
+            &abs::Server::default(),
+        );
+        assert_eq!(
+            tally,
+            Tally {
+                freed: 1,
+                failed: 1,
+                cancelled: false
+            }
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
