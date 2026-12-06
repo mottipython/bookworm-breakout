@@ -256,10 +256,12 @@ impl App {
             return;
         }
         self.stats_card(ui);
+        self.unclaimed_line(ui);
         let shown = self.shown_indices();
         self.toolbar(ui, &shown);
         self.edit_window(ui.ctx());
         self.chapter_window(ui.ctx());
+        self.claim_window(ui.ctx());
         let auto_expand = !self.filter.trim().is_empty();
         let items = build_shelf_items(&self.books, &shown, &self.open_shows, auto_expand);
         card(ui, ORANGE, |ui| {

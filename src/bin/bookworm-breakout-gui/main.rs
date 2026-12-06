@@ -3,6 +3,7 @@
 
 mod background;
 mod chapters;
+mod claim;
 mod shots;
 pub(crate) use bookworm_breakout::shelf::{abs, backup, export, marks, settings};
 mod library;
@@ -161,6 +162,9 @@ pub struct App {
     editing_locked: Vec<PathBuf>,
     /// The chapter name editor, while it is open.
     chapter_edit: Option<chapters::Edit>,
+    /// Folders with a book in them but no ASIN, for the "Old folders" window.
+    unclaimed: Vec<claim::Row>,
+    claiming: bool,
     confirm_trash_locked: bool,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
     accounts: Vec<(PathBuf, String)>,
@@ -242,6 +246,8 @@ impl App {
             preflight: None,
             editing_locked: Vec::new(),
             chapter_edit: None,
+            unclaimed: Vec::new(),
+            claiming: false,
             confirm_trash_locked: false,
             accounts: Vec::new(),
             adding: false,
@@ -445,6 +451,7 @@ impl App {
                     self.refresh_storage();
                     self.refresh_stats();
                     self.refresh_failures();
+                    self.refresh_unclaimed();
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
@@ -470,6 +477,7 @@ impl App {
                     self.refresh_storage();
                     self.refresh_stats();
                     self.refresh_failures();
+                    self.refresh_unclaimed();
                     self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;

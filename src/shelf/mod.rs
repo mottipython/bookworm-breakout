@@ -2,6 +2,7 @@
 //! already grabbed or freed, downloading and converting, plus settings, marks and exports.
 pub mod abs;
 pub mod backup;
+pub mod claim;
 pub mod diary;
 pub mod export;
 pub mod marks;
@@ -63,6 +64,9 @@ pub struct Book {
     pub series_asin: String,
     /// Each author as (ASIN, name); Audible leaves the ASIN empty for some.
     pub authors: Vec<(String, String)>,
+    /// For a book Audible sells in parts, each part's ASIN in order; a freed part folder
+    /// carries its part's ASIN.
+    pub parts: Vec<String>,
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -187,6 +191,12 @@ impl Book {
             show: text("show"),
             show_asin: text("show_asin"),
             series_asin: text("series_asin"),
+            parts: v["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect(),
             authors: v["author_ids"]
                 .as_array()
                 .into_iter()
@@ -349,7 +359,9 @@ pub fn refresh(books: &mut [Book], source: &str, output: &str) {
     for book in books {
         let prefix = format!("{}_", book.asin);
         book.downloaded = grabbed.contains(&book.asin) || files.iter().any(|name| name.starts_with(&prefix));
-        book.freed = freed.contains(&book.asin) || known.contains_key(&book.asin);
+        book.freed = std::iter::once(&book.asin)
+            .chain(&book.parts)
+            .any(|asin| freed.contains(asin) || known.contains_key(asin));
     }
 }
 
