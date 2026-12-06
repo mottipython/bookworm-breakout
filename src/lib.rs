@@ -645,65 +645,75 @@ pub fn convert(
     if target.exists() {
         return Ok(format!("skip  {} (exists)", target.display()));
     }
+    let key = unlock(input, activation)?;
+    let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
     // A folder left behind by a failed run would make the shelf call the book freed.
-    let fresh = !dir.exists();
+    let existing = dir.ancestors().find(|d| d.exists()).unwrap_or(out).to_path_buf();
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let forget = || {
-        if fresh {
-            let _ = fs::remove_dir_all(&dir);
-            let _ = dir.parent().map(fs::remove_dir);
+        if dir == existing {
+            return;
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let mut up = dir.parent();
+        while let Some(d) = up.filter(|d| d.starts_with(&existing) && *d != existing) {
+            let _ = fs::remove_dir(d);
+            up = d.parent();
         }
     };
-    let key = unlock(input, activation).inspect_err(|_| forget())?;
-    let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
     let cover = sidecars(&dir, input, &source, &key, &meta);
     // Write to a temporary name so an interrupted run never looks finished.
     let part = target.with_extension("part");
     let fraction = |seconds: f64| progress((seconds / info.seconds.max(1.0)).min(1.0) as f32);
     let done = if split {
         let _ = fs::remove_dir_all(&part);
-        fs::create_dir(&part).map_err(|e| e.to_string())?;
-        chapters.iter().enumerate().try_for_each(|(i, chapter)| {
-            let number = i + 1;
-            let name = format!("{number:03} - {}.{ext}", clean(&chapter.title));
-            let mut args = key.clone();
-            args.extend(["-ss".into(), chapter.start.to_string()]);
-            args.extend(["-to".into(), chapter.end.to_string()]);
-            args.extend(["-i".into(), source.clone()]);
-            // Seeking drops the built-in cover, so it comes from the saved file.
-            let art = match &cover {
-                Some(file) => {
-                    args.extend(["-i".into(), file.to_string_lossy().into_owned()]);
-                    "1:v"
-                }
-                None => "0:v?",
-            };
-            args.extend(owned(&encode(options.mp3, art)));
-            args.extend(owned(&["-map_chapters", "-1"]));
-            args.extend(tags(&meta));
-            args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
-            args.extend(["-metadata".into(), format!("track={number}/{}", chapters.len())]);
-            args.push(part.join(name).to_string_lossy().into_owned());
-            ffmpeg(&args, &|s| fraction(chapter.start + s))
+        fs::create_dir(&part).map_err(|e| e.to_string()).and_then(|()| {
+            chapters.iter().enumerate().try_for_each(|(i, chapter)| {
+                let number = i + 1;
+                let name = format!("{number:03} - {}.{ext}", clean(&chapter.title));
+                let mut args = key.clone();
+                args.extend(["-ss".into(), chapter.start.to_string()]);
+                args.extend(["-to".into(), chapter.end.to_string()]);
+                args.extend(["-i".into(), source.clone()]);
+                // Seeking drops the built-in cover, so it comes from the saved file.
+                let art = match &cover {
+                    Some(file) => {
+                        args.extend(["-i".into(), file.to_string_lossy().into_owned()]);
+                        "1:v"
+                    }
+                    None => "0:v?",
+                };
+                args.extend(owned(&encode(options.mp3, art)));
+                args.extend(owned(&["-map_chapters", "-1"]));
+                args.extend(tags(&meta));
+                args.extend(["-metadata".into(), format!("title={}", chapter.title)]);
+                args.extend(["-metadata".into(), format!("track={number}/{}", chapters.len())]);
+                args.push(part.join(name).to_string_lossy().into_owned());
+                ffmpeg(&args, &|s| fraction(chapter.start + s))
+            })
         })
     } else {
-        let mut args = key.clone();
-        args.extend(["-i".into(), source.clone()]);
-        let marks = part.with_extension("ffmeta");
-        if custom {
-            fs::write(&marks, ffmetadata(&chapters)).map_err(|e| e.to_string())?;
-            args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
+        'run: {
+            let mut args = key.clone();
+            args.extend(["-i".into(), source.clone()]);
+            let marks = part.with_extension("ffmeta");
+            if custom {
+                if let Err(e) = fs::write(&marks, ffmetadata(&chapters)) {
+                    break 'run Err(e.to_string());
+                }
+                args.extend(["-i".into(), marks.to_string_lossy().into_owned()]);
+            }
+            args.extend(owned(&encode(options.mp3, "0:v?")));
+            if custom {
+                args.extend(owned(&["-map_chapters", "1"]));
+            }
+            args.extend(tags(&meta));
+            args.extend(["-metadata".into(), format!("title={}", meta.title)]);
+            args.push(part.to_string_lossy().into_owned());
+            let result = ffmpeg(&args, &fraction);
+            let _ = fs::remove_file(&marks);
+            result
         }
-        args.extend(owned(&encode(options.mp3, "0:v?")));
-        if custom {
-            args.extend(owned(&["-map_chapters", "1"]));
-        }
-        args.extend(tags(&meta));
-        args.extend(["-metadata".into(), format!("title={}", meta.title)]);
-        args.push(part.to_string_lossy().into_owned());
-        let result = ffmpeg(&args, &fraction);
-        let _ = fs::remove_file(&marks);
-        result
     };
     let done = done.and_then(|()| fs::rename(&part, &target).map_err(|e| e.to_string()));
     if done.is_err() {
@@ -1117,6 +1127,42 @@ mod merge_tests {
                 (20.0, 25.0, "Book 2")
             ]
         );
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn cancelled_convert_leaves_no_folder() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-cancel-{}", std::process::id()));
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let input = dir.join("in.mp3");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "quiet",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=120",
+                "-metadata",
+                "artist=A",
+                "-metadata",
+                "title=T",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let options = Options {
+            template: "{author}/{series}/{title}".into(),
+            ..Options::default()
+        };
+        assert!(convert(&input, &out, None, &options, &Meta::default(), &|_| false).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
