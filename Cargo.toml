@@ -26,7 +26,7 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"],
 
 [features]
 default = ["gui", "keyring"]
-gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni", "dep:souvlaki", "dep:raw-window-handle"]
+gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni", "dep:souvlaki", "dep:raw-window-handle", "dep:tray-icon", "dep:windows-sys"]
 # Seal the sign-in with a key from the system keyring; without it the sign-in stays a mode-600 file.
 keyring = ["dep:keyring"]
 
@@ -74,3 +74,5 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "asy
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { version = "0.6", optional = true }
+tray-icon = { version = "0.28", default-features = false, optional = true }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
