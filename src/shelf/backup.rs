@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use std::{fs, path::Path};
 
 /// The files in the config folder that travel. Anything else there is this computer's own.
-const FILES: [&str; 10] = [
+const FILES: [&str; 11] = [
     "settings.json",
     "marks.json",
     "freed",
@@ -17,6 +17,7 @@ const FILES: [&str; 10] = [
     "bookmarks",
     "positions",
     "speeds",
+    "voices",
     "diary",
 ];
 
