@@ -1,6 +1,7 @@
 //! The shelf shared by the window and the server: listing every account's books, what is
 //! already grabbed or freed, downloading and converting, plus settings, marks and exports.
 pub mod abs;
+pub mod backup;
 pub mod export;
 pub mod marks;
 pub mod settings;
