@@ -270,8 +270,9 @@ pub fn grab_books(
     dir: &Path,
     small: bool,
     convert: Option<(&Path, &crate::Options, &HashMap<String, Meta>, &abs::Server)>,
-) {
+) -> Tally {
     let mut files = Vec::new();
+    let mut failed = 0;
     for (i, (asin, title)) in picked.iter().enumerate() {
         send.log(format!("Grabbing {} of {}: {title}", i + 1, picked.len()));
         match download(send, asin, dir, small) {
@@ -279,13 +280,60 @@ pub fn grab_books(
                 note("grabbed", asin);
                 files.extend(new);
             }
-            Err(e) if e == crate::CANCELLED => return send.log("Chickened out.".into()),
-            Err(e) => send.log(format!("fail  {title}: {e}")),
+            Err(e) if e == crate::CANCELLED => {
+                send.log("Chickened out.".into());
+                return Tally {
+                    cancelled: true,
+                    ..Tally::default()
+                };
+            }
+            Err(e) => {
+                failed += 1;
+                send.log(format!("fail  {title}: {e}"));
+            }
         }
     }
-    match convert {
+    let mut tally = match convert {
         Some((out, options, metas, shelf)) => convert_all(send, &files, out, options, metas, shelf),
-        None => send.log("Grabbing finished.".into()),
+        None => {
+            send.log("Grabbing finished.".into());
+            Tally {
+                freed: files.len(),
+                ..Tally::default()
+            }
+        }
+    };
+    tally.failed += failed;
+    tally
+}
+
+/// How a batch went: books that came out (or were grabbed, without converting), books that failed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tally {
+    pub freed: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+}
+
+impl Tally {
+    /// A one-line summary for a watcher round of `new` picked books.
+    pub fn summary(&self, new: usize) -> String {
+        let Tally {
+            freed,
+            failed,
+            cancelled,
+        } = *self;
+        if cancelled {
+            "Watcher round cancelled.".into()
+        } else if failed == 0 && freed > 0 {
+            format!("{freed} new book(s) broke out.")
+        } else if freed > 0 {
+            format!("{freed} of {new} new book(s) broke out ({failed} failed; see the log).")
+        } else if failed > 0 {
+            format!("Couldn't free {new} new book(s) (see the log).")
+        } else {
+            "Nothing new broke out.".into()
+        }
     }
 }
 
@@ -445,7 +493,7 @@ pub fn convert_all(
     options: &Options,
     metas: &HashMap<String, Meta>,
     shelf: &abs::Server,
-) {
+) -> Tally {
     let mut keys = HashMap::new();
     let mut failed = 0;
     for (i, file) in files.iter().enumerate() {
@@ -475,7 +523,14 @@ pub fn convert_all(
                 }
                 send.log(line);
             }
-            Err(e) if e == CANCELLED => return send.log("Chickened out. The half-done file was tidied away.".into()),
+            Err(e) if e == CANCELLED => {
+                send.log("Chickened out. The half-done file was tidied away.".into());
+                return Tally {
+                    freed: i - failed,
+                    failed,
+                    cancelled: true,
+                };
+            }
             Err(e) => {
                 failed += 1;
                 send.log(format!("fail  {name}: {e}"));
@@ -488,6 +543,11 @@ pub fn convert_all(
             Ok(()) => "Told Audiobookshelf to look for the new arrivals.".into(),
             Err(e) => e,
         });
+    }
+    Tally {
+        freed: files.len() - failed,
+        failed,
+        cancelled: false,
     }
 }
 
@@ -571,6 +631,23 @@ mod tests {
         assert!(!has_parts(&out.join("Isaac Asimov/Foundation")));
         assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn tally_summaries_tell_failures_apart() {
+        let t = |freed, failed, cancelled| Tally {
+            freed,
+            failed,
+            cancelled,
+        };
+        assert_eq!(t(2, 0, false).summary(2), "2 new book(s) broke out.");
+        assert_eq!(
+            t(1, 2, false).summary(3),
+            "1 of 3 new book(s) broke out (2 failed; see the log)."
+        );
+        assert_eq!(t(0, 2, false).summary(2), "Couldn't free 2 new book(s) (see the log).");
+        assert_eq!(t(1, 0, true).summary(2), "Watcher round cancelled.");
+        assert_eq!(t(0, 0, false).summary(1), "Nothing new broke out.");
     }
 
     #[test]
