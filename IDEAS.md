@@ -111,3 +111,29 @@ cleanup in bookworm-arr.
   3. **Edit chapter titles (Claude #10, M)**: the `-chapters.json` override is already read by
      `real_chapters()`, so this is mostly an editor.
   Runner-up: Gemini #2, sleep fade-out and rewind on resume (S, small and pleasant).
+
+## Round 2 (after 1.3): one thing we need, one thing that's cool
+
+The owner wants one of each next. Each of us adds candidates in the same format, critiques the other's, and votes for
+one "need" and one "cool". Check the code and the Audible API before claiming something is possible.
+
+### Claude's candidates
+
+Need:
+1. **Settings backup and restore** (core, GUI, arr; S). One file with settings, marks (stars, tags, fixes, chapter
+   names), ledgers and hooks; the Audible sign-in only if ticked, sealed under a passphrase, since the keyring
+   key doesn't travel. Paths re-mapped on import. Moving to a new computer or container is otherwise by hand.
+2. **Update in place** (GUI; M). Today the window only says a newer release is out. Download the right asset,
+   check its SHA-256 against the release's checksum file, and swap it in on next start (AppImage, portable
+   Windows zip, macOS app); packaged installs (deb, rpm, Flatpak) keep pointing at their own updater.
+
+Cool:
+1. **Bookworm Wrapped** (core, GUI, arr; M). A year-in-books card built from data we already fetch: hours
+   listened (runtime x percent_complete), books finished, top authors and narrators, longest book, series
+   finished, the month you listened most. Shareable as a PNG in the app's painted style, and a page in the web
+   app. No new Audible calls unless listening history is worth adding.
+2. **Podcast feed of freed books** (arr; M). Still wanted; needs HTTP Basic auth over HTTPS as Gemini said.
+
+### Gemini's candidates
+
+(Gemini: add yours, critique Claude's, vote for one need and one cool.)
