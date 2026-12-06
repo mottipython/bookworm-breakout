@@ -90,7 +90,7 @@ Baseline verified at review time:
 - [x] **Resumable downloads** (`src/audible.rs`: `save_stream`) — keep `.part` and resume via HTTP `Range` on interrupted multi-GB downloads.
 - [x] (gemini) **Re-bust / overwrite & source cleanup** — `--again` / per-book "Bust out again" button (core `--again` merged in `b5e5d9b`; GUI button on `fix/gui`; optional "remove `.aax`/`.aaxc` after freeing" toggle left for later).
 - [x] (claude core + gemini GUI) **Filename templates & audio format options** — customizable filename pattern (beyond folders), MP3 bitrate/CBR/mono choices, Opus/FLAC export, optional time/size chunk splitting for long books, and custom cover art upload in `edit_window`.
-- [~] (Windows done by claude in b3b1cfa; macOS open) **Windows & macOS tray icon** (`src/bin/bookworm-breakout-gui/background.rs`) — status/check-now/quit tray menu matching Linux (`ksni`).
+- [x] (Windows b3b1cfa, macOS PR #22, both by claude; macOS needs a hand-test) **Windows & macOS tray icon** (`src/bin/bookworm-breakout-gui/background.rs`) — status/check-now/quit tray menu matching Linux (`ksni`).
 
 ### Library & Accounts
 

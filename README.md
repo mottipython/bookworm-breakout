@@ -93,7 +93,7 @@ What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 **The terminal**
 - The whole shelf, from scripts: `--sign-in`, `--list`, `--grab`, `--sync`, `--export` and `--check`. Also `--name`, `--kbps` and `--mono` for conversions. See [For terminal goblins](#for-terminal-goblins).
 
-**Not yet:** a tray icon on macOS, Opus or FLAC export, splitting by time, and uploading your own cover.
+**Not yet:** Opus or FLAC export, splitting by time, and uploading your own cover.
 
 ## Install
 
@@ -171,7 +171,7 @@ Already used audible-cli's `audible quickstart`? Bookworm reads the same sign-in
 **Optional extras on the same page:**
 
 - **Ring Audiobookshelf**: paste your server address (like `http://localhost:13378`) and an API token (Audiobookshelf → *Settings → API Keys*, or your user's token), hit **Connect** and pick the library. Every finished batch then tells it to rescan.
-- **Keep watch**: tick it and pick how often (6 h by default). A watcher starts now and again whenever you log in: on Linux it sits in the tray (left-click opens the app, right-click to check now or stop); on Windows it sits in the tray too (right-click to check now, stop or quit); on macOS it works quietly in the background. It grabs and frees new books with your current settings and keeps a log in `watcher.log` in the settings folder.
+- **Keep watch**: tick it and pick how often (6 h by default). A watcher starts now and again whenever you log in: on Linux it sits in the tray (left-click opens the app, right-click to check now or stop); on Windows and macOS it sits in the tray or menu bar too (check now, stop or quit). It grabs and frees new books with your current settings and keeps a log in `watcher.log` in the settings folder.
 
 ### 2. Raid the shelf
 
