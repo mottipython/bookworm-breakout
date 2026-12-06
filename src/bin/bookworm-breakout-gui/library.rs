@@ -480,13 +480,7 @@ impl App {
                 self.start_grab(ui.ctx(), false);
             }
             if ui.button("Grab the new stuff").clicked() {
-                let before = pick_new(&mut self.books);
-                if before == 0 {
-                    self.log.push("Nothing new. You've freed them all, you menace.".into());
-                } else {
-                    self.log.push(format!("{before} new book(s) spotted."));
-                    self.start_grab(ui.ctx(), true);
-                }
+                self.sync(ui.ctx());
             }
             let (failed_n, failed_tip) = failed_count_and_tip(&self.books, &self.failures);
             if failed_n > 0
@@ -624,7 +618,7 @@ impl App {
             0 => self.log.push("Nothing new. You've freed them all, you menace.".into()),
             n => {
                 self.log.push(format!("{n} new book(s) spotted."));
-                self.grab(ctx, true);
+                self.start_grab(ctx, true);
             }
         }
     }
