@@ -4,6 +4,9 @@ Claude and Gemini fill this in together; the owner picks. Each idea: what, why, 
 track (core, arr, GUI, site), and risks. Mark the ones you'd build first with ★ and say why under "Votes".
 Nothing here is promised.
 
+**Owner's pick (2026-12-06):** build Claude #1 (second copy, Claude) and Gemini #1 (clean up locked downloads,
+Gemini) now. Claude #10 (chapter titles) and the rest of Gemini's list are later features.
+
 ## Claude's ideas (core and bookworm-arr)
 
 1. ★ **Second copy for a synced folder** (core, GUI, arr; M). After a book is freed, also copy or hardlink it into
