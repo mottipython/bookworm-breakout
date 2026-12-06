@@ -10,7 +10,7 @@ mod spot;
 mod theme;
 mod update;
 
-use bookworm_breakout::{CANCELLED, Meta, Options, audible, book_dir, inputs, platform, report};
+use bookworm_breakout::{CANCELLED, Meta, Options, audible, book_dir, file_stem, inputs, platform, report};
 use eframe::egui;
 use library::{Book, Show, Sort};
 use std::{
@@ -112,6 +112,8 @@ pub struct App {
     pending_sync: bool,
     started: bool,
     confirm_switch: bool,
+    confirm_drop: Option<PathBuf>,
+    deregister_on_signout: bool,
     /// A newer release's tag, once GitHub has answered.
     update: Option<String>,
     /// The book whose pencil window is open.
@@ -188,6 +190,8 @@ impl App {
             pending_sync: false,
             started: false,
             confirm_switch: false,
+            confirm_drop: None,
+            deregister_on_signout: false,
             update: None,
             editing: None,
             editing_tags: String::new(),
@@ -256,6 +260,8 @@ impl App {
         self.login = None;
         self.reply.clear();
         self.confirm_switch = false;
+        self.confirm_drop = None;
+        self.deregister_on_signout = false;
         self.editing = None;
         self.editing_tags.clear();
         self.batch_tag.clear();
@@ -343,22 +349,48 @@ impl App {
         for (i, (path, label)) in self.accounts.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.colored_label(MUTED, format!("Signed in: {label}"));
-                if i > 0 && ui.small_button("Sign this one out").clicked() {
-                    drop = Some(path.clone());
+                if i > 0 && self.confirm_drop.as_ref() != Some(path) && ui.small_button("Sign this one out").clicked() {
+                    self.confirm_drop = Some(path.clone());
+                    self.deregister_on_signout = false;
                 }
             });
+            if self.confirm_drop.as_ref() == Some(path) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(PINK, format!("Sign out {label}? Kept as a backup file."));
+                    ui.checkbox(
+                        &mut self.deregister_on_signout,
+                        "Also remove this computer from my Amazon devices",
+                    );
+                    if ui.button("Yes, sign out").clicked() {
+                        drop = Some(path.clone());
+                    }
+                    if ui.button("Nope").clicked() {
+                        self.confirm_drop = None;
+                        self.deregister_on_signout = false;
+                    }
+                });
+            }
         }
         if let Some(path) = drop {
+            let client = self.deregister_on_signout.then(|| audible::Client::load(&path));
             // Kept beside the others under a name the app no longer reads, like the main switch.
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let aside = path.with_file_name(format!("{name}.signed-out-{stamp}"));
-            self.log.push(match fs::rename(&path, &aside) {
-                Ok(()) => format!("Signed out. The sign-in is kept as {}", aside.display()),
-                Err(e) => format!("Couldn't sign out: {e}"),
-            });
+            match fs::rename(&path, &aside) {
+                Ok(()) => {
+                    self.log
+                        .push(format!("Signed out. The sign-in is kept as {}", aside.display()));
+                    if let Some(client) = client {
+                        deregister_later(client, &self.tx, ui.ctx());
+                    }
+                }
+                Err(e) => self.log.push(format!("Couldn't sign out: {e}")),
+            }
+            self.confirm_drop = None;
+            self.deregister_on_signout = false;
             self.accounts.clear();
         }
         if self.adding {
@@ -612,12 +644,20 @@ impl App {
     /// Moves the sign-in aside, never deleting it, so another account can sign in.
     fn switch_account(&mut self, ui: &mut egui::Ui) {
         if !self.confirm_switch {
-            self.confirm_switch = ui.button("Switch account").clicked();
+            if ui.button("Switch account").clicked() {
+                self.confirm_switch = true;
+                self.deregister_on_signout = false;
+            }
             return;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.colored_label(PINK, "Sign out here? Your old sign-in is kept as a backup folder.");
+            ui.checkbox(
+                &mut self.deregister_on_signout,
+                "Also remove this computer from my Amazon devices",
+            );
             if ui.button("Yes, swap me").clicked() {
+                let client = self.deregister_on_signout.then(audible::Client::stored);
                 let dir = platform::audible_dir();
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -625,18 +665,23 @@ impl App {
                 let backup = dir.with_file_name(format!("Audible-signed-out-{stamp}"));
                 match fs::rename(&dir, &backup) {
                     Ok(()) => {
+                        if let Some(client) = client {
+                            deregister_later(client, &self.tx, ui.ctx());
+                        }
                         self.reset_account_state();
                         self.log
                             .push(format!("Signed out. Old sign-in kept in {}", backup.display()));
                     }
                     Err(e) => {
                         self.confirm_switch = false;
+                        self.deregister_on_signout = false;
                         self.log.push(format!("Couldn't sign out: {e}"));
                     }
                 }
             }
             if ui.button("Nope").clicked() {
                 self.confirm_switch = false;
+                self.deregister_on_signout = false;
             }
         });
     }
@@ -696,6 +741,23 @@ impl App {
                 ui.selectable_value(&mut self.options.mp3, false, "M4B (fast, perfect copy)");
                 ui.selectable_value(&mut self.options.mp3, true, "MP3 (slower, plays anywhere)");
             });
+            if self.options.mp3 {
+                ui.horizontal(|ui| {
+                    let before_mp3 = (self.options.mp3_kbps, self.options.mono);
+                    ui.label("MP3 bitrate");
+                    egui::ComboBox::from_id_salt("mp3-kbps")
+                        .selected_text(kbps_label(self.options.mp3_kbps))
+                        .show_ui(ui, |ui| {
+                            for kbps in [0u32, 64, 96, 128, 192, 256, 320] {
+                                ui.selectable_value(&mut self.options.mp3_kbps, kbps, kbps_label(kbps));
+                            }
+                        });
+                    ui.checkbox(&mut self.options.mono, "Mono (half the size for spoken books)");
+                    if (self.options.mp3_kbps, self.options.mono) != before_mp3 {
+                        save = true;
+                    }
+                });
+            }
             ui.checkbox(&mut self.options.split, "Chop into one file per chapter");
             if (self.options.mp3, self.options.split) != before {
                 save = true;
@@ -717,6 +779,13 @@ impl App {
                     save = true;
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label("File name");
+                let field = egui::TextEdit::singleline(&mut self.options.name).margin(8);
+                if ui.add(field.desired_width(f32::INFINITY)).lost_focus() {
+                    save = true;
+                }
+            });
             ui.colored_label(
                 MUTED,
                 "Mix and match: {author} {title} {series} {sequence} {narrator} {year}. Use / for subfolders.",
@@ -730,7 +799,9 @@ impl App {
                 year: "1895".into(),
                 ..Meta::default()
             };
-            let preview = book_dir(Path::new(""), &self.options.template, &example);
+            let ext = if self.options.mp3 { "mp3" } else { "m4b" };
+            let preview = book_dir(Path::new(""), &self.options.template, &example)
+                .join(format!("{}.{ext}", file_stem(&self.options, &example)));
             ui.colored_label(TEAL, format!("Looks like: {}", preview.display()));
             ui.colored_label(MUTED, "Also used by \"Grab & bust out\". Originals stay put.");
         });
@@ -975,6 +1046,27 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
     )
 }
 
+fn kbps_label(kbps: u32) -> String {
+    if kbps == 0 {
+        "Variable (default)".into()
+    } else {
+        format!("{kbps} kbps")
+    }
+}
+
+fn deregister_later(client: bookworm_breakout::Result<audible::Client>, tx: &mpsc::Sender<Msg>, ctx: &egui::Context) {
+    let tx = tx.clone();
+    let ctx = ctx.clone();
+    thread::spawn(move || {
+        let line = match client.and_then(|c| c.deregister()) {
+            Ok(()) => "Removed this computer from your Amazon devices.".into(),
+            Err(e) => format!("Couldn't remove this computer from Amazon: {e}"),
+        };
+        let _ = tx.send(Msg::Log(line));
+        ctx.request_repaint();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,6 +1076,8 @@ mod tests {
         let mut app = App::new();
         app.adding = true;
         app.confirm_switch = true;
+        app.confirm_drop = Some(PathBuf::from("extra"));
+        app.deregister_on_signout = true;
         app.reply = "https://example.com/?code=1".into();
         app.editing = Some("B000000001".into());
         app.editing_tags = "sci-fi, ".into();
@@ -994,6 +1088,8 @@ mod tests {
 
         assert!(!app.adding);
         assert!(!app.confirm_switch);
+        assert!(app.confirm_drop.is_none());
+        assert!(!app.deregister_on_signout);
         assert!(app.login.is_none());
         assert!(app.reply.is_empty());
         assert!(app.accounts.is_empty());
@@ -1009,6 +1105,9 @@ mod tests {
         app.options.mp3 = true;
         app.options.split = true;
         app.options.template = "{author}/{series}/{title}".into();
+        app.options.name = "{sequence} - {title}".into();
+        app.options.mp3_kbps = 96;
+        app.options.mono = true;
         app.autosync = true;
         app.player.set_audio(1.5, 0.75);
         app.player.sync = false;
@@ -1018,9 +1117,14 @@ mod tests {
         assert!(app.saved.mp3);
         assert!(app.saved.split);
         assert_eq!(app.saved.template, "{author}/{series}/{title}");
+        assert_eq!(app.saved.name, "{sequence} - {title}");
+        assert_eq!(app.saved.mp3_kbps, 96);
+        assert!(app.saved.mono);
         assert!(app.saved.autosync);
         assert_eq!(app.saved.speed, 1.5);
         assert_eq!(app.saved.volume, 0.75);
         assert!(!app.saved.sync_positions);
+        assert_eq!(kbps_label(0), "Variable (default)");
+        assert_eq!(kbps_label(64), "64 kbps");
     }
 }
