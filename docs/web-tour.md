@@ -3,8 +3,8 @@
 `web-tour.mp4` is a tour of Bookworm, the self-hosted Docker web app (bookworm-arr 1.0). The poster frame is
 `art/web-tour-poster.webp`.
 
-- Length: 59.9 s. Size: 3.6 MB (3,567,796 bytes).
-- Format: 1280x720, H.264 (High profile, yuv420p), 30 fps, no audio, `+faststart` for streaming.
+- Length: 59.9 s. Size: 4.0 MB (3,954,699 bytes).
+- Format: 1280x720, H.264 (High profile, yuv420p), 30 fps, AAC stereo robot narration (espeak-ng, voice en-us+m3, speed 150, pitch 45, one line per caption, loudness -18 LUFS), `+faststart` for streaming.
 
 ## What it shows
 
