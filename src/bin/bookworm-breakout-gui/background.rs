@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::AtomicBool,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
@@ -19,8 +19,37 @@ use std::{
 /// The watcher listens here. Holding the port also keeps it to one copy.
 const PORT: u16 = 47_211;
 
+/// Holds an exclusive advisory lock so the window and `--tray` watcher don't race on
+/// downloads, conversions, `library.json`, or ledgers.
+pub struct WorkerLock {
+    #[allow(dead_code)]
+    file: fs::File,
+}
+
+impl WorkerLock {
+    pub fn acquire() -> Option<Self> {
+        Self::acquire_at(&crate::config_dir().join("worker.lock"))
+    }
+
+    fn acquire_at(path: &Path) -> Option<Self> {
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .ok()?;
+        file.try_lock().ok().map(|()| Self { file })
+    }
+}
+
 pub enum Order {
     Check,
+    #[cfg(target_os = "linux")]
+    Stop,
     Quit,
 }
 
@@ -56,6 +85,9 @@ fn log_file() -> PathBuf {
 
 /// Keeps the last few hundred lines of what the watcher did.
 fn write_log(lines: &[String]) {
+    if let Some(dir) = log_file().parent() {
+        let _ = fs::create_dir_all(dir);
+    }
     let old = fs::read_to_string(log_file()).unwrap_or_default();
     let mut all: Vec<&str> = old.lines().collect();
     all.push("--- check ---");
@@ -64,8 +96,55 @@ fn write_log(lines: &[String]) {
     let _ = fs::write(log_file(), all[keep..].join("\n") + "\n");
 }
 
+struct Counting<'a> {
+    inner: &'a Send,
+    freed: AtomicUsize,
+    failed: AtomicUsize,
+    cancelled: AtomicBool,
+}
+
+impl library::Report for Counting<'_> {
+    fn log(&self, line: String) {
+        if line.starts_with("done ") {
+            self.freed.fetch_add(1, Ordering::Relaxed);
+        } else if line.starts_with("fail  ") {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        } else if line.starts_with("Chickened out") {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
+        self.inner.log(line);
+    }
+
+    fn progress(&self, done: f32) {
+        self.inner.progress(done);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inner.cancelled()
+    }
+}
+
+fn round_summary(new: usize, freed: usize, failed: usize, cancelled: bool) -> String {
+    if cancelled {
+        "Watcher round cancelled.".into()
+    } else if freed > 0 && failed == 0 {
+        format!("{freed} new book(s) broke out.")
+    } else if freed > 0 {
+        format!("{freed} of {new} new book(s) broke out ({failed} failed; see watcher.log).")
+    } else if failed > 0 {
+        format!("Couldn't free {new} new book(s) (see watcher.log).")
+    } else {
+        "Nothing new broke out.".into()
+    }
+}
+
 /// One round: list the shelf, grab whatever is new, free it.
 fn check() -> String {
+    let Some(_lock) = WorkerLock::acquire() else {
+        let summary = String::from("Skipped: the main window is busy.");
+        write_log(std::slice::from_ref(&summary));
+        return summary;
+    };
     let saved = settings::load();
     let (tx, rx) = mpsc::channel();
     let send = Send {
@@ -109,9 +188,20 @@ fn round(send: &Send, s: &settings::Settings) -> String {
     };
     let metas = library::metas(&books);
     let convert = (Path::new(&s.output), &options, &metas, &s.shelf());
-    library::grab_books(send, &picked, Path::new(&s.source), s.small_downloads, Some(convert));
-    let summary = format!("{new} new book(s) broke out.");
-    notify(&summary);
+    let report = Counting {
+        inner: send,
+        freed: AtomicUsize::new(0),
+        failed: AtomicUsize::new(0),
+        cancelled: AtomicBool::new(false),
+    };
+    library::grab_books(&report, &picked, Path::new(&s.source), s.small_downloads, Some(convert));
+    let freed = report.freed.load(Ordering::Relaxed);
+    let failed = report.failed.load(Ordering::Relaxed);
+    let cancelled = report.cancelled.load(Ordering::Relaxed);
+    let summary = round_summary(new, freed, failed, cancelled);
+    if freed > 0 || failed > 0 {
+        notify(&summary);
+    }
     summary
 }
 
@@ -152,6 +242,14 @@ pub fn run() {
     loop {
         match rx.recv_timeout(wait) {
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+            #[cfg(target_os = "linux")]
+            Ok(Order::Stop) => {
+                let mut saved = settings::load();
+                saved.tray = false;
+                saved.save();
+                let _ = autostart(false);
+                break;
+            }
             Ok(Order::Check) | Err(RecvTimeoutError::Timeout) => {
                 let saved = settings::load();
                 if !saved.tray {
@@ -185,8 +283,11 @@ pub fn autostart(on: bool) -> Result<(), String> {
         } else {
             reg.args(["delete", key, "/v", "BookwormBreakout", "/f"]);
         }
-        let _ = bookworm_breakout::run(&mut reg);
-        return Ok(());
+        match bookworm_breakout::run(&mut reg) {
+            Ok(_) => return Ok(()),
+            Err(_) if !on => return Ok(()),
+            Err(e) => return Err(e),
+        }
     }
     let home = platform::home();
     let (file, text) = if cfg!(target_os = "macos") {
@@ -288,7 +389,7 @@ mod icon {
                     let _ = t.orders.send(Order::Check);
                 }),
                 item("Stop watching", |t| {
-                    let _ = t.orders.send(Order::Quit);
+                    let _ = t.orders.send(Order::Stop);
                 }),
             ]
         }
@@ -325,4 +426,36 @@ mod icon {
     }
 
     pub fn status(_tray: Option<&()>, _text: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_lock_blocks_concurrent_acquisition() {
+        let dir = std::env::temp_dir().join(format!("bookworm-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("worker.lock");
+        let first = WorkerLock::acquire_at(&path);
+        assert!(first.is_some());
+        assert!(WorkerLock::acquire_at(&path).is_none());
+        drop(first);
+        assert!(WorkerLock::acquire_at(&path).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_summary_distinguishes_failures_from_success() {
+        assert_eq!(round_summary(2, 2, 0, false), "2 new book(s) broke out.");
+        assert_eq!(
+            round_summary(3, 1, 2, false),
+            "1 of 3 new book(s) broke out (2 failed; see watcher.log)."
+        );
+        assert_eq!(
+            round_summary(2, 0, 2, false),
+            "Couldn't free 2 new book(s) (see watcher.log)."
+        );
+        assert_eq!(round_summary(2, 0, 0, true), "Watcher round cancelled.");
+    }
 }
