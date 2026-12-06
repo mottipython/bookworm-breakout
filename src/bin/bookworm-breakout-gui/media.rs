@@ -41,9 +41,7 @@ impl Media {
         }
         let hwnd = window_hwnd(cc);
         #[cfg(windows)]
-        if hwnd.is_none() {
-            return None;
-        }
+        hwnd?;
         let config = PlatformConfig {
             display_name: "Bookworm Breakout",
             dbus_name: "bookworm_breakout",
