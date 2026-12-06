@@ -248,12 +248,12 @@ fn has_parts(dir: &Path) -> bool {
     let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
         return false;
     };
-    let prefix = format!("{} ", name.to_string_lossy());
+    let prefix = format!("{} Part ", name.to_string_lossy());
     fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().starts_with(&prefix))
 }
 
 /// Downloads books, given as (ASIN, title), and converts them if told where to.
@@ -511,6 +511,10 @@ mod tests {
         assert!(has_parts(&out.join("Neal Stephenson/Anathem")));
         assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         assert!(!has_parts(&out.join("Neal Stephenson/Anath")));
+        fs::create_dir_all(out.join("Isaac Asimov/Foundation and Empire")).unwrap();
+        fs::write(out.join("Neal Stephenson/Seveneves Part 1.txt"), "").unwrap();
+        assert!(!has_parts(&out.join("Isaac Asimov/Foundation")));
+        assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
         fs::remove_dir_all(&out).unwrap();
     }
 

@@ -645,8 +645,16 @@ pub fn convert(
     if target.exists() {
         return Ok(format!("skip  {} (exists)", target.display()));
     }
+    // A folder left behind by a failed run would make the shelf call the book freed.
+    let fresh = !dir.exists();
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let key = unlock(input, activation)?;
+    let forget = || {
+        if fresh {
+            let _ = fs::remove_dir_all(&dir);
+            let _ = dir.parent().map(fs::remove_dir);
+        }
+    };
+    let key = unlock(input, activation).inspect_err(|_| forget())?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
     let cover = sidecars(&dir, input, &source, &key, &meta);
     // Write to a temporary name so an interrupted run never looks finished.
@@ -704,6 +712,7 @@ pub fn convert(
         } else {
             fs::remove_file(&part)
         };
+        forget();
     }
     done?;
     Ok(format!("done  {}", target.display()))
@@ -938,20 +947,28 @@ fn audio_shape(file: &Path) -> Result<String> {
 /// Chapters for books glued end to end: each book's own chapters as "Book: Chapter",
 /// or one chapter per book when it has none.
 pub fn merged_chapters(books: &[(String, f64, Vec<Chapter>)]) -> Vec<Chapter> {
+    // Whole milliseconds, so float drift can't build up across many books.
+    let ms = |s: f64| (s * 1000.0).round() as i64;
+    let secs = |ms: i64| ms as f64 / 1000.0;
     let mut out = Vec::new();
-    let mut offset = 0.0;
+    let mut offset = 0;
     for (title, seconds, chapters) in books {
+        let length = ms(*seconds);
         if chapters.is_empty() {
             out.push(Chapter {
-                start: offset,
-                end: offset + seconds,
+                start: secs(offset),
+                end: secs(offset + length),
                 title: title.clone(),
             });
         }
         for c in chapters {
+            let (start, end) = (ms(c.start), ms(c.end).min(length));
+            if start >= end {
+                continue;
+            }
             out.push(Chapter {
-                start: offset + c.start,
-                end: offset + c.end.min(*seconds),
+                start: secs(offset + start),
+                end: secs(offset + end),
                 title: if c.title.is_empty() {
                     title.clone()
                 } else {
@@ -959,7 +976,7 @@ pub fn merged_chapters(books: &[(String, f64, Vec<Chapter>)]) -> Vec<Chapter> {
                 },
             });
         }
-        offset += seconds;
+        offset += length;
     }
     out
 }
@@ -1028,6 +1045,12 @@ pub fn merge(files: &[PathBuf], output: &Path, meta: &Meta, progress: &dyn Fn(f3
         let _ = fs::remove_dir_all(&work);
         return Err(e.to_string());
     }
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        let _ = fs::remove_dir_all(&work);
+        return Err(format!("{}: {e}", parent.display()));
+    }
     let part = output.with_extension("part");
     let mut args: Vec<String> = owned(&["-f", "concat", "-safe", "0", "-i"]).collect();
     args.push(list.display().to_string());
@@ -1094,6 +1117,29 @@ mod merge_tests {
                 (20.0, 25.0, "Book 2")
             ]
         );
+    }
+
+    #[test]
+    fn merged_chapters_skip_empty_ones_and_stay_on_whole_ms() {
+        let one = || {
+            vec![
+                Chapter {
+                    start: 0.0,
+                    end: 0.1,
+                    title: "A".into(),
+                },
+                Chapter {
+                    start: 0.3,
+                    end: 0.5,
+                    title: "Past the end".into(),
+                },
+            ]
+        };
+        let books: Vec<_> = (0..10).map(|_| ("B".to_string(), 0.1, one())).collect();
+        let list = merged_chapters(&books);
+        assert_eq!(list.len(), 10);
+        assert_eq!(list[9].start, 0.9);
+        assert_eq!(list[9].end, 1.0);
     }
 
     /// Needs ffmpeg on PATH; skipped without it.
