@@ -103,6 +103,13 @@ A web app in a Docker image beside Sonarr, Radarr, Audiobookshelf and friends: [
 
 Full code-review bug list and missing-feature backlog live in [REVIEW.md](REVIEW.md) (covering both `bookworm-breakout` and `bookworm-arr`), ready to triage and split into upcoming work.
 
+Worked by two agents in parallel: Claude on branch `fix/core` (Track A: core, Audible, shelf, CLI, bookworm-arr) and Gemini on `fix/gui` (Track B: window, player, watcher, site). Each reviews the other's branch before merging. Tasks between them go in the untracked `HANDOFF.md`; the split rules are at the top of REVIEW.md.
+
+- [x] Part 1 bugs, both tracks, merged to master (0c10bf2).
+- [x] Resumable downloads, CLI parity (`--sign-in --list --grab --sync --export --check`), `rebust` / `--again`, and pipelined grab-and-free on `fix/core`. These still need Gemini's review and a merge.
+- [ ] bookworm-arr `fix/core-tally`: honest watcher summary, password rollback. It needs a core release with `Tally`, then a `CORE_REF` bump.
+- [ ] Gemini: player keys and media controls, saved speed and volume, shelf buttons, and a "Bust out again" button.
+
 ## Needs the owner
 
 - A dedicated Audible account with one free title, signed in once, for the canary secret:
