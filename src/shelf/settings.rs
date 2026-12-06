@@ -25,6 +25,9 @@ pub struct Settings {
     pub check_updates: bool,
     /// Download Audible's Normal quality (32 kbps) instead of High (128 kbps).
     pub small_downloads: bool,
+    /// Playback speed and volume remembered by the desktop player.
+    pub speed: f32,
+    pub volume: f32,
 }
 
 impl Default for Settings {
@@ -45,6 +48,8 @@ impl Default for Settings {
             tray_hours: 6,
             check_updates: true,
             small_downloads: false,
+            speed: 1.0,
+            volume: 1.0,
         }
     }
 }
@@ -96,5 +101,31 @@ impl Settings {
         };
         // The file can hold an Audiobookshelf token.
         let _ = crate::audible::write_private(&file(), text.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_default_speed_and_volume_when_missing() {
+        let parsed: Settings = serde_json::from_str(r#"{"mp3": true}"#).unwrap();
+        assert!(parsed.mp3);
+        assert_eq!(parsed.speed, 1.0);
+        assert_eq!(parsed.volume, 1.0);
+    }
+
+    #[test]
+    fn settings_round_trips_speed_and_volume() {
+        let s = Settings {
+            speed: 1.75,
+            volume: 0.65,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.speed, 1.75);
+        assert_eq!(back.volume, 0.65);
     }
 }

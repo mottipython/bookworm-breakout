@@ -22,10 +22,11 @@ eframe = { version = "0.34", default-features = false, features = ["default_font
 rfd = { version = "0.18", optional = true }
 rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"], optional = true }
 
 [features]
 default = ["gui", "keyring"]
-gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni"]
+gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni", "dep:souvlaki", "dep:raw-window-handle"]
 # Seal the sign-in with a key from the system keyring; without it the sign-in stays a mode-600 file.
 keyring = ["dep:keyring"]
 
@@ -70,3 +71,6 @@ winresource = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }

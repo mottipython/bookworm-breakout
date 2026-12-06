@@ -1,9 +1,14 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
 pub use bookworm_breakout::shelf::*;
-use bookworm_breakout::{clean, platform};
+use bookworm_breakout::{Meta, audible, book_dir, clean, platform};
 use eframe::egui;
-use std::{fs, path::Path, thread};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    thread,
+};
 
 /// A thumbnail, from the cache if possible.
 fn cover(asin: &str, url: &str) -> Option<egui::ColorImage> {
@@ -88,6 +93,7 @@ impl App {
             match fetch_list() {
                 Ok(books) => {
                     let wanted = books.iter().map(|b| (b.asin.clone(), b.cover_url.clone())).collect();
+                    send.send(Msg::BookAccounts(load_book_accounts()));
                     send.send(Msg::Books(books));
                     fetch_covers(send.clone(), wanted);
                 }
@@ -134,18 +140,37 @@ impl App {
             if shown.is_empty() {
                 ui.colored_label(MUTED, "Nothing matches. Loosen up the filters a little.");
             }
+            let mut listen = None;
+            let mut open_folder_idx = None;
             egui::ScrollArea::vertical()
                 .id_salt("books")
                 .auto_shrink(false)
                 .show_rows(ui, 56.0, shown.len(), |ui, rows| {
                     for i in rows {
                         let book = &mut self.books[shown[i]];
-                        if row(ui, book, self.covers.get(&book.asin)) {
-                            self.editing = Some(book.asin.clone());
-                            self.editing_tags = book.mark.tags.join(", ");
+                        let cover = self.covers.get(&book.asin);
+                        let account = self.book_accounts.get(&book.asin).map(String::as_str);
+                        match row(ui, book, cover, account) {
+                            RowAction::None => {}
+                            RowAction::Edit => {
+                                self.editing = Some(book.asin.clone());
+                                self.editing_tags = book.mark.tags.join(", ");
+                            }
+                            RowAction::Listen => listen = Some(shown[i]),
+                            RowAction::OpenFolder => open_folder_idx = Some(shown[i]),
                         }
                     }
                 });
+            if let Some(i) = listen {
+                let (asin, title) = (self.books[i].asin.clone(), self.books[i].meta.title.clone());
+                self.tab = crate::Tab::Listen;
+                self.player
+                    .open_book(ui.ctx(), &self.output, &asin, &title, &mut self.log);
+            }
+            if let Some(i) = open_folder_idx {
+                let dir = book_folder(Path::new(&self.output), &self.options.template, &self.books[i].meta);
+                platform::open_folder(&dir);
+            }
         });
     }
 
@@ -307,6 +332,59 @@ impl App {
                 .margin(8);
             ui.add(search.desired_width(ui.available_width().max(220.0)));
         });
+        if picked > 0 {
+            self.batch_toolbar(ui, picked);
+        }
+    }
+
+    fn batch_toolbar(&mut self, ui: &mut egui::Ui, picked: usize) {
+        let mut errors = Vec::new();
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(MUTED, format!("Picked ({picked}):"));
+            egui::ComboBox::from_id_salt("batch-stars")
+                .selected_text("Star")
+                .show_ui(ui, |ui| {
+                    for stars in 0..=5u8 {
+                        let label = if stars == 0 {
+                            "Clear stars".to_owned()
+                        } else {
+                            "★".repeat(usize::from(stars))
+                        };
+                        if ui.selectable_label(false, label).clicked() {
+                            errors.extend(batch_mark(&mut self.books, |m| m.stars = stars));
+                        }
+                    }
+                });
+            let field = egui::TextEdit::singleline(&mut self.batch_tag)
+                .hint_text("tag1, tag2")
+                .margin(6);
+            let enter =
+                ui.add(field.desired_width(130.0)).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let tags = crate::marks::tags(&self.batch_tag);
+            let has_tags = !tags.is_empty();
+            let add_clicked = ui.add_enabled(has_tags, egui::Button::new("Add tag")).clicked();
+            if has_tags && (add_clicked || enter) {
+                errors.extend(batch_mark(&mut self.books, |m| add_tags(&mut m.tags, &tags)));
+                self.batch_tag.clear();
+            }
+            if ui.add_enabled(has_tags, egui::Button::new("Drop tag")).clicked() {
+                errors.extend(batch_mark(&mut self.books, |m| {
+                    m.tags.retain(|t| !tags.contains(t));
+                }));
+                self.batch_tag.clear();
+            }
+            let any_visible = self.books.iter().any(|b| b.picked && !b.mark.hidden);
+            let any_hidden = self.books.iter().any(|b| b.picked && b.mark.hidden);
+            if any_visible && ui.button("Hide").clicked() {
+                errors.extend(batch_hide(&mut self.books, true));
+            }
+            if any_hidden && ui.button("Unhide").clicked() {
+                errors.extend(batch_hide(&mut self.books, false));
+            }
+        });
+        for e in errors {
+            self.log.push(format!("Couldn't save your marks: {e}"));
+        }
     }
 
     /// Downloads and converts everything new.
@@ -334,9 +412,16 @@ impl App {
     }
 }
 
-/// One book in the list; true when its pencil was pressed.
-fn row(ui: &mut egui::Ui, book: &mut Book, cover: Option<&egui::TextureHandle>) -> bool {
-    let mut edit = false;
+enum RowAction {
+    None,
+    Edit,
+    Listen,
+    OpenFolder,
+}
+
+/// One book in the list; returns which action button was pressed.
+fn row(ui: &mut egui::Ui, book: &mut Book, cover: Option<&egui::TextureHandle>, account: Option<&str>) -> RowAction {
+    let mut action = RowAction::None;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 56.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -349,10 +434,13 @@ fn row(ui: &mut egui::Ui, book: &mut Book, cover: Option<&egui::TextureHandle>) 
             } else {
                 ui.checkbox(&mut book.picked, "");
             }
-            edit = ui
+            if ui
                 .small_button("✏")
                 .on_hover_text("Stars, tags, hide, fix the details")
-                .clicked();
+                .clicked()
+            {
+                action = RowAction::Edit;
+            }
             let size = egui::vec2(52.0, 52.0);
             match cover {
                 Some(cover) => {
@@ -363,34 +451,57 @@ fn row(ui: &mut egui::Ui, book: &mut Book, cover: Option<&egui::TextureHandle>) 
                     ui.painter().rect_filled(rect, 8, RAISED);
                 }
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add_space(6.0);
-                let badge = if book.freed {
-                    Some(("FREE!", TEAL))
-                } else if book.downloaded {
-                    Some(("grabbed", ORANGE))
-                } else {
-                    None
-                };
-                ui.horizontal(|ui| {
-                    if let Some((text, color)) = badge {
-                        ui.label(egui::RichText::new(text).small().color(color));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if book.freed {
+                    if ui
+                        .small_button("Open folder")
+                        .on_hover_text("Show the freed files on disk")
+                        .clicked()
+                    {
+                        action = RowAction::OpenFolder;
                     }
-                    ui.add(egui::Label::new(&book.meta.title).truncate());
-                });
-                let details = egui::RichText::new(book.details()).small().color(MUTED);
-                let label = ui.add(egui::Label::new(details).truncate());
-                if !book.meta.description.is_empty() {
-                    label.on_hover_ui(|ui| {
-                        ui.set_max_width(420.0);
-                        ui.label(&book.meta.description);
-                    });
+                    if ui
+                        .small_button("▶ Listen")
+                        .on_hover_text("Play this book in Listen")
+                        .clicked()
+                    {
+                        action = RowAction::Listen;
+                    }
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add_space(6.0);
+                        let badge = if book.freed {
+                            Some(("FREE!", TEAL))
+                        } else if book.downloaded {
+                            Some(("grabbed", ORANGE))
+                        } else {
+                            None
+                        };
+                        ui.horizontal(|ui| {
+                            if let Some((text, color)) = badge {
+                                ui.label(egui::RichText::new(text).small().color(color));
+                            }
+                            if let Some(acct) = account {
+                                ui.label(egui::RichText::new(format!("[{acct}]")).small().color(PINK));
+                            }
+                            ui.add(egui::Label::new(&book.meta.title).truncate());
+                        });
+                        let details = egui::RichText::new(book.details()).small().color(MUTED);
+                        let label = ui.add(egui::Label::new(details).truncate());
+                        if !book.meta.description.is_empty() {
+                            label.on_hover_ui(|ui| {
+                                ui.set_max_width(420.0);
+                                ui.label(&book.meta.description);
+                            });
+                        }
+                    });
+                });
             });
         },
     );
-    edit
+    action
 }
 
 fn book_matches(book: &Book, filter_lower: &str, show: Show) -> bool {
@@ -420,6 +531,120 @@ fn pick_shown(books: &mut [Book], shown_owned: &[usize], picked: bool) {
     } else {
         for b in books.iter_mut().filter(|b| !b.wished) {
             b.picked = false;
+        }
+    }
+}
+
+fn load_book_accounts() -> HashMap<String, String> {
+    let paths = audible::accounts();
+    if paths.len() <= 1 {
+        return HashMap::new();
+    }
+    let labels: Vec<(String, String)> = paths
+        .iter()
+        .map(|p| {
+            let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let label = audible::Auth::load(p).map_or_else(|_| file.clone(), |a| a.label());
+            (file, label)
+        })
+        .collect();
+    account_map_from_cache(&cache_file(), &labels)
+}
+
+fn account_map_from_cache(cache_path: &Path, accounts: &[(String, String)]) -> HashMap<String, String> {
+    if accounts.len() <= 1 {
+        return HashMap::new();
+    }
+    let by_file: HashMap<&str, &str> = accounts
+        .iter()
+        .map(|(file, label)| (file.as_str(), label.as_str()))
+        .collect();
+    let Some(items) = fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+    else {
+        return HashMap::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let asin = item["asin"].as_str()?;
+            let file = item["account"].as_str()?;
+            let label = by_file.get(file).copied().or_else(|| {
+                (file == "audible.json")
+                    .then(|| accounts.first().map(|a| a.1.as_str()))
+                    .flatten()
+            })?;
+            Some((asin.to_owned(), label.to_owned()))
+        })
+        .collect()
+}
+
+fn book_folder(out: &Path, template: &str, meta: &Meta) -> PathBuf {
+    let dir = book_dir(out, template, meta);
+    if dir.is_dir() {
+        return dir;
+    }
+    if let Some(parent) = dir.parent() {
+        let prefix = format!("{} Part ", clean(&meta.title));
+        if let Ok(entries) = fs::read_dir(parent)
+            && let Some(part) = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+        {
+            return part;
+        }
+        if parent.is_dir() {
+            return parent.to_path_buf();
+        }
+    }
+    out.to_path_buf()
+}
+
+fn batch_mark(books: &mut [Book], mut edit: impl FnMut(&mut marks::Mark)) -> Vec<String> {
+    apply_batch(
+        books,
+        |b| edit(&mut b.mark),
+        |asin, mark| crate::marks::save(asin, mark).map_err(|e| e.to_string()),
+    )
+}
+
+fn batch_hide(books: &mut [Book], hidden: bool) -> Vec<String> {
+    apply_batch(
+        books,
+        |b| {
+            b.mark.hidden = hidden;
+            b.picked = false;
+        },
+        |asin, mark| crate::marks::save(asin, mark).map_err(|e| e.to_string()),
+    )
+}
+
+fn apply_batch(
+    books: &mut [Book],
+    mut edit: impl FnMut(&mut Book),
+    mut save: impl FnMut(&str, &marks::Mark) -> Result<(), String>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for book in books.iter_mut().filter(|b| b.picked && !b.wished) {
+        let before = book.mark.clone();
+        edit(book);
+        if book.mark != before {
+            book.meta = book.mark.fix.apply(&book.audible);
+            if let Err(e) = save(&book.asin, &book.mark) {
+                errors.push(e);
+            }
+        }
+    }
+    errors
+}
+
+fn add_tags(existing: &mut Vec<String>, new: &[String]) {
+    for tag in new {
+        if !existing.contains(tag) {
+            existing.push(tag.clone());
         }
     }
 }
@@ -491,5 +716,96 @@ mod tests {
         assert_eq!(tags_buf, "sci-fi, ");
         tags_buf.push_str("re-read");
         assert_eq!(marks::tags(&tags_buf), ["sci-fi", "re-read"]);
+    }
+
+    #[test]
+    fn batch_helpers_edit_only_picked_owned_books_and_unpick_on_hide() {
+        let mut books = vec![
+            sample("B1", "One", false, false),
+            sample("B2", "Two", false, false),
+            sample("B3", "Wished", false, true),
+        ];
+        books[0].picked = true;
+        books[2].picked = true;
+
+        let new_tags = marks::tags("sci-fi, space");
+        let mut saved = Vec::new();
+        let errs = apply_batch(
+            &mut books,
+            |b| {
+                b.mark.stars = 5;
+                add_tags(&mut b.mark.tags, &new_tags);
+            },
+            |asin, _| {
+                saved.push(asin.to_owned());
+                Ok(())
+            },
+        );
+        assert!(errs.is_empty());
+        assert_eq!(saved, ["B1"]);
+        assert_eq!(books[0].mark.stars, 5);
+        assert_eq!(books[0].mark.tags, ["sci-fi", "space"]);
+        assert_eq!(books[1].mark.stars, 0);
+        assert_eq!(books[2].mark.stars, 0);
+
+        add_tags(&mut books[0].mark.tags, &marks::tags("space, fave"));
+        assert_eq!(books[0].mark.tags, ["sci-fi", "space", "fave"]);
+
+        let errs = apply_batch(
+            &mut books,
+            |b| {
+                b.mark.hidden = true;
+                b.picked = false;
+            },
+            |_, _| Ok(()),
+        );
+        assert!(errs.is_empty());
+        assert!(books[0].mark.hidden);
+        assert!(!books[0].picked);
+    }
+
+    #[test]
+    fn account_map_only_shows_badges_with_multiple_accounts() {
+        let dir = std::env::temp_dir().join(format!("bookworm-accts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("library.json");
+        fs::write(
+            &cache,
+            r#"[
+                {"asin": "B1", "account": "bookworm-sign-in.sealed"},
+                {"asin": "B2", "account": "bookworm-account-1.sealed"},
+                {"asin": "B3", "account": "audible.json"}
+            ]"#,
+        )
+        .unwrap();
+
+        let single = vec![("bookworm-sign-in.sealed".into(), "Alice (us)".into())];
+        assert!(account_map_from_cache(&cache, &single).is_empty());
+
+        let multi = vec![
+            ("bookworm-sign-in.sealed".into(), "Alice (us)".into()),
+            ("bookworm-account-1.sealed".into(), "Bob (uk)".into()),
+        ];
+        let map = account_map_from_cache(&cache, &multi);
+        assert_eq!(map.get("B1").map(String::as_str), Some("Alice (us)"));
+        assert_eq!(map.get("B2").map(String::as_str), Some("Bob (uk)"));
+        assert_eq!(map.get("B3").map(String::as_str), Some("Alice (us)"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn book_folder_falls_back_to_part_or_parent() {
+        let dir = std::env::temp_dir().join(format!("bookworm-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let part = dir.join("Author").join("Saga Part 1");
+        fs::create_dir_all(&part).unwrap();
+        let meta = Meta {
+            title: "Saga".into(),
+            author: "Author".into(),
+            ..Meta::default()
+        };
+        assert_eq!(book_folder(&dir, "{author}/{title}", &meta), part);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -4,6 +4,7 @@
 mod background;
 pub(crate) use bookworm_breakout::shelf::{abs, export, marks, settings};
 mod library;
+mod media;
 mod player;
 mod spot;
 mod theme;
@@ -30,6 +31,7 @@ const COUNTRIES: [&str; 11] = ["us", "uk", "ca", "au", "de", "fr", "it", "es", "
 pub enum Msg {
     Log(String),
     Books(Vec<Book>),
+    BookAccounts(HashMap<String, String>),
     Cover(String, egui::ColorImage),
     /// How far the current conversion is, 0.0 to 1.0.
     Progress(f32),
@@ -114,8 +116,12 @@ pub struct App {
     editing: Option<String>,
     /// Raw text buffer for the tags editor so trailing commas and spaces aren't eaten mid-typing.
     editing_tags: String,
+    /// Raw text buffer for batch-adding/dropping tags on picked books.
+    batch_tag: String,
     /// Book covers by ASIN, once loaded.
     covers: HashMap<String, egui::TextureHandle>,
+    /// Owning account display label per ASIN when more than one account is signed in.
+    book_accounts: HashMap<String, String>,
     /// Signed-in accounts as (file, label), main first. Read once, then after a sign-in.
     accounts: Vec<(PathBuf, String)>,
     /// The sign-in under way adds an account instead of replacing the main one.
@@ -155,6 +161,9 @@ impl App {
             split: saved.split,
             template: saved.template.clone(),
         };
+        let mut player = player::Player::new();
+        player.set_audio(saved.speed, saved.volume);
+        player.sync = saved.sync_positions;
         Self {
             tab: if signed_in() { Tab::Library } else { Tab::Setup },
             country: "us",
@@ -180,11 +189,13 @@ impl App {
             update: None,
             editing: None,
             editing_tags: String::new(),
+            batch_tag: String::new(),
             covers: HashMap::new(),
+            book_accounts: HashMap::new(),
             accounts: Vec::new(),
             adding: false,
             cancel: Arc::new(AtomicBool::new(false)),
-            player: player::Player::new(),
+            player,
             tx,
             rx,
         }
@@ -195,6 +206,7 @@ impl App {
         let s = &mut self.saved;
         (s.source, s.output, s.template) = (self.source.clone(), self.output.clone(), template.clone());
         (s.mp3, s.split, s.autosync) = (*mp3, *split, self.autosync);
+        (s.speed, s.volume, s.sync_positions) = (self.player.speed(), self.player.volume(), self.player.sync);
     }
 
     /// Remembers the folders and format for next time.
@@ -233,6 +245,7 @@ impl App {
     fn reset_account_state(&mut self) {
         self.books.clear();
         self.covers.clear();
+        self.book_accounts.clear();
         self.accounts.clear();
         self.adding = false;
         self.login = None;
@@ -240,6 +253,7 @@ impl App {
         self.confirm_switch = false;
         self.editing = None;
         self.editing_tags.clear();
+        self.batch_tag.clear();
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -252,6 +266,7 @@ impl App {
                     library::sort(&mut self.books, self.sort);
                     library::refresh(&mut self.books, &self.source, &self.output, &self.options.template);
                 }
+                Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
                     let texture = ctx.load_texture(&asin, image, egui::TextureOptions::LINEAR);
                     self.covers.insert(asin, texture);
@@ -313,6 +328,9 @@ impl App {
                     (path, label)
                 })
                 .collect();
+        }
+        if self.accounts.len() <= 1 {
+            self.book_accounts.clear();
         }
         let mut drop = None;
         for (i, (path, label)) in self.accounts.iter().enumerate() {
@@ -828,14 +846,16 @@ impl eframe::App for App {
         egui::Panel::bottom("status")
             .frame(bar)
             .show_inside(ui, |ui| self.status(ui));
+        self.player.tick(ui.ctx(), &mut self.log);
+        let audio_changed = self.player.speed() != self.saved.speed
+            || self.player.volume() != self.saved.volume
+            || self.player.sync != self.saved.sync_positions;
+        if audio_changed && !ui.ctx().egui_is_using_pointer() {
+            self.save_settings();
+        }
         egui::CentralPanel::default().frame(bar).show_inside(ui, |ui| {
             if self.tab == Tab::Listen {
-                self.player.sync = self.saved.sync_positions;
                 self.player.ui(ui, &self.output, &mut self.log);
-                if self.player.sync != self.saved.sync_positions {
-                    self.saved.sync_positions = self.player.sync;
-                    self.saved.save();
-                }
                 return;
             }
             ui.add_enabled_ui(!self.busy, |ui| match self.tab {
@@ -886,7 +906,9 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
         options,
         Box::new(|cc| {
             style(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            let mut app = App::new();
+            app.player.init_media(cc);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -926,6 +948,8 @@ mod tests {
         app.options.split = true;
         app.options.template = "{author}/{series}/{title}".into();
         app.autosync = true;
+        app.player.set_audio(1.5, 0.75);
+        app.player.sync = false;
         app.sync_saved_fields();
         assert_eq!(app.saved.source, "/tmp/src");
         assert_eq!(app.saved.output, "/tmp/out");
@@ -933,5 +957,8 @@ mod tests {
         assert!(app.saved.split);
         assert_eq!(app.saved.template, "{author}/{series}/{title}");
         assert!(app.saved.autosync);
+        assert_eq!(app.saved.speed, 1.5);
+        assert_eq!(app.saved.volume, 0.75);
+        assert!(!app.saved.sync_positions);
     }
 }
