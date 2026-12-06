@@ -19,6 +19,7 @@ const USAGE: &str =
        bookworm-breakout --sync                    download and free everything new, as the watcher does
        bookworm-breakout --export FILE.csv|FILE.html|FILE-bookmarks.csv
        bookworm-breakout --check                   test the sign-in, Audible, ffmpeg and folders
+       bookworm-breakout --retry-failed            try again the books that failed last time
        bookworm-breakout --backup FILE             save settings, marks and player spots in one file
        bookworm-breakout --restore FILE            put a backup's files back (the Audible sign-in isn't in it)
 The shelf commands use the folders and format saved by the window.
@@ -63,7 +64,11 @@ fn grab(s: &settings::Settings, books: &[Book]) -> bool {
         .map(|b| (b.asin.clone(), b.meta.title.clone()))
         .collect();
     let (options, metas, abs) = (s.options(), shelf::metas(books), s.shelf());
-    let convert = Some((Path::new(&s.output), &options, &metas, &abs));
+    let output = Path::new(&s.output);
+    for line in shelf::preflight::check(books, Path::new(&s.source), Some(output), &options, s.small_downloads) {
+        println!("Heads up: {line}");
+    }
+    let convert = Some((output, &options, &metas, &abs));
     let tally = shelf::grab_books(&Console, &picked, Path::new(&s.source), s.small_downloads, convert);
     println!("{}", tally.summary(picked.len()));
     tally.failed == 0 && !tally.cancelled
@@ -121,6 +126,14 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
             let mut books = shelf_now(&s)?;
             if shelf::pick_new(&mut books) == 0 {
                 println!("Nothing new on the shelf.");
+                return Ok(Some(true));
+            }
+            return Ok(Some(grab(&s, &books)));
+        }
+        "--retry-failed" => {
+            let mut books = shelf_now(&s)?;
+            if shelf::pick_failed(&mut books) == 0 {
+                println!("Nothing failed last time.");
                 return Ok(Some(true));
             }
             return Ok(Some(grab(&s, &books)));
