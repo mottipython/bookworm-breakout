@@ -24,14 +24,14 @@ Baseline verified at review time:
 
 ### High priority
 
-- [ ] **Cancelled/failed conversions mark books `FREE!` on the shelf** (`src/lib.rs`: `convert`, `sidecars`; `src/shelf/mod.rs`: `refresh`, `freed_asins`)
+- [~] (claude) **Cancelled/failed conversions mark books `FREE!` on the shelf** (`src/lib.rs`: `convert`, `sidecars`; `src/shelf/mod.rs`: `refresh`, `freed_asins`)
   - `convert()` runs `fs::create_dir_all(&dir)` and `sidecars()` (writing `metadata.opf` with the ASIN, `cover.jpg`, `desc.txt`, `reader.txt`, `companion.pdf`) *before* `ffmpeg`. On failure or cancel, only `part` is removed; `dir` and `metadata.opf` remain.
   - `refresh()` sees `dir.is_dir()` and `freed_asins()` finds `metadata.opf`, permanently marking the unconverted book `freed = true` so `pick_new()` ("Grab the new stuff" / watcher) skips it.
   - Fix: generate sidecars only after `ffmpeg` succeeds (or remove a newly created `dir` on error/cancel).
-- [ ] **`has_parts` false-positives on title prefixes** (`src/shelf/mod.rs`: `has_parts`)
+- [~] (claude) **`has_parts` false-positives on title prefixes** (`src/shelf/mod.rs`: `has_parts`)
   - Checks if any sibling entry starts with `"{title} "` (without `" Part "` and without `is_dir()`), so `Author/Foundation and Empire` falsely marks `Author/Foundation` as `FREE!` (same for `It` / `It Ends with Us`, or `Dune` / `Dune Messiah` in flat templates).
   - Fix: match `"{title} Part "` and check `file_type().is_dir()`.
-- [ ] **`merge` (`--glue`) fails when `output.parent()` doesn't exist + chapter rounding** (`src/lib.rs`: `merge`, `merged_chapters`; `bookworm-arr/web/app.js`)
+- [~] (claude) **`merge` (`--glue`) fails when `output.parent()` doesn't exist + chapter rounding** (`src/lib.rs`: `merge`, `merged_chapters`; `bookworm-arr/web/app.js`)
   - `merge()` never calls `fs::create_dir_all(output.parent())`. `bookworm-arr` defaults the glued filename to `Author/Book (glued)/Glued.m4b` in a non-existent folder, so gluing fails at `ffmpeg`.
   - In `merged_chapters()`, `offset` accumulates `f64` seconds (rather than integer ms like `1.0.1`'s `parse_chapters` fix), and there is no guard if `c.start >= c.end.min(*seconds)` (which would emit `START > END` in `ffmetadata`).
 - [ ] **GUI Tags editor eats commas and trailing spaces** (`src/bin/bookworm-breakout-gui/library.rs`: `edit_window`)
@@ -44,15 +44,15 @@ Baseline verified at review time:
 
 ### Medium priority
 
-- [ ] **Missing HTTP read/body timeouts; stalled streams block Cancel** (`src/audible.rs`: `Client::new`, `register`; `src/shelf/abs.rs`; `src/bin/bookworm-breakout-gui/library.rs`: `cover`)
+- [~] (claude) **Missing HTTP read/body timeouts; stalled streams block Cancel** (`src/audible.rs`: `Client::new`, `register`; `src/shelf/abs.rs`; `src/bin/bookworm-breakout-gui/library.rs`: `cover`)
   - `Client::new` only sets `timeout_connect(20s)` (no `timeout_recv_body` / `timeout_per_call`). `register()`, `abs.rs`, and GUI `cover()` have no timeouts at all (and GUI `cover()` has no response byte cap).
   - A stalled download stream blocks `from.read(&mut buf)` in `save_stream` until the OS TCP timeout, during which *Chicken out* cannot take effect.
-- [ ] **License errors misclassified as `BB-LIC-01` + URL/voucher edge cases** (`src/audible.rs`: `request_license`, `already_there`, `code_from`, `open`, `fetch_audio`)
+- [~] (claude) **License errors misclassified as `BB-LIC-01` + URL/voucher edge cases** (`src/audible.rs`: `request_license`, `already_there`, `code_from`, `open`, `fetch_audio`)
   - `request_license` checks `content.is_null()` before HTTP status, so 401/429/5xx error JSONs report `"Audible won't hand this one over"` (`BB-LIC-01`) and skip `.aax` fallback.
   - `already_there` skips downloading when `<asin>_*.aaxc` exists even if its `.voucher` sidecar is missing/corrupt, causing conversion to fail instead of re-fetching the licence.
   - `code_from` rejects the OAuth landing URL if a browser leaves a `#fragment` after `openid.oa2.authorization_code=...`.
   - `Client::open` allows `ureq` cross-host redirects while carrying custom `x-adp-*` headers; `.aax` fallback doesn't verify the response isn't an HTML error page.
-- [ ] **Multi-account gaps in chapters and `.aax` activation bytes** (`src/lib.rs`: `real_chapters`; `src/shelf/mod.rs`: `convert_all`)
+- [~] (claude) **Multi-account gaps in chapters and `.aax` activation bytes** (`src/lib.rs`: `real_chapters`; `src/shelf/mod.rs`: `convert_all`)
   - `real_chapters()` calls `audible::Client::stored()` (main account) instead of `shelf::client_for(asin)`, hitting the wrong account/marketplace when `-chapters.json` is missing for an added account's title.
   - `convert_all()` resolves activation bytes via the main account only (`saved_activation_bytes`), failing `.aax`-only books owned by added accounts unless `AUDIBLE_ACTIVATION_BYTES` is set.
 - [ ] **Player bugs** (`src/bin/bookworm-breakout-gui/player.rs`)
