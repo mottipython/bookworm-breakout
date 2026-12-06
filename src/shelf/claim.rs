@@ -137,21 +137,22 @@ mod tests {
         fs::create_dir_all(out.join("Neal Stephenson/Seveneves Partial")).unwrap();
 
         let found = unclaimed(&books, &out, "{author}/{title}");
-        let pairs: Vec<(String, Option<&str>)> = found
+        let pairs: Vec<(PathBuf, Option<&str>)> = found
             .iter()
             .map(|u| {
                 (
-                    u.folder.strip_prefix(&out).unwrap().display().to_string(),
+                    u.folder.strip_prefix(&out).unwrap().to_path_buf(),
                     u.suggested.as_deref(),
                 )
             })
             .collect();
+        let at = |p: &str| Path::new("Neal Stephenson").join(p);
         assert_eq!(
             pairs,
             [
-                ("Neal Stephenson/Mystery".into(), None),
-                ("Neal Stephenson/Seveneves Part 1".into(), Some("P000000001")),
-                ("Neal Stephenson/Seveneves Part 2".into(), Some("P000000002")),
+                (at("Mystery"), None),
+                (at("Seveneves Part 1"), Some("P000000001")),
+                (at("Seveneves Part 2"), Some("P000000002")),
             ],
             "the Anathem folder has its ID; the empty one has no audio"
         );
