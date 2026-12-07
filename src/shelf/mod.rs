@@ -626,6 +626,18 @@ pub fn fetch_list() -> Result<Vec<Book>> {
     Ok(books)
 }
 
+/// The owned books of the last library listing, from its cache, without asking Audible. Empty
+/// before the first listing.
+pub fn cached_books() -> Vec<Book> {
+    fs::read_to_string(cache_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .unwrap_or_default()
+        .iter()
+        .map(Book::from_json)
+        .collect()
+}
+
 /// The client of the account that owns `asin`, by the last library listing; the main one otherwise.
 pub fn client_for(asin: &str) -> Result<audible::Client> {
     match extra_owner(asin) {

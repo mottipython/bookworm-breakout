@@ -84,8 +84,9 @@ pub fn collect(send: &dyn Report, books: &[&Book]) -> Option<Vec<BookNotes>> {
     Some(found)
 }
 
-/// The player's bookmarks (`seconds<TAB>file<TAB>label[<TAB>note]` lines) by the ASIN in each
-/// file's folder.
+/// The player's bookmarks (`seconds<TAB>key<TAB>label[<TAB>note]` lines) by ASIN. The key is
+/// `asin:<ASIN>#<file index>` for a book with an ID, or an older line's file path, whose folder's
+/// metadata.opf gives the ASIN.
 fn player_bookmarks(text: &str) -> HashMap<String, Vec<Note>> {
     let mut asins: HashMap<PathBuf, Option<String>> = HashMap::new();
     let mut found: HashMap<String, Vec<Note>> = HashMap::new();
@@ -95,17 +96,29 @@ fn player_bookmarks(text: &str) -> HashMap<String, Vec<Note>> {
         else {
             continue;
         };
-        let file = Path::new(file);
-        let Some(folder) = file.parent() else { continue };
-        let asin = asins.entry(folder.to_path_buf()).or_insert_with(|| read_asin(folder));
-        let Some(asin) = asin.clone() else { continue };
+        let (asin, file) = if let Some((asin, index)) = file.strip_prefix("asin:").and_then(|k| k.split_once('#')) {
+            // The first file needs no name: most books are one file.
+            let index: usize = index.parse().unwrap_or(0);
+            (
+                Some(asin.to_owned()),
+                (index > 0).then(|| format!("file {}", index + 1)),
+            )
+        } else {
+            let path = Path::new(file);
+            let Some(folder) = path.parent() else { continue };
+            let asin = asins.entry(folder.to_path_buf()).or_insert_with(|| read_asin(folder));
+            (asin.clone(), path.file_name().map(|n| n.to_string_lossy().into_owned()))
+        };
+        let Some(asin) = asin.filter(|a| !a.is_empty()) else {
+            continue;
+        };
         found.entry(asin).or_default().push(Note {
             at,
             until: None,
             kind: "bookmark".into(),
             title: label.to_owned(),
             text: parts.next().unwrap_or_default().to_owned(),
-            file: file.file_name().map(|n| n.to_string_lossy().into_owned()),
+            file,
             created: String::new(),
         });
     }
@@ -232,13 +245,20 @@ mod tests {
         };
         fs::write(book.join("metadata.opf"), opf(&meta)).unwrap();
         let text = format!(
-            "75\t{}\tThe litany\tFear is the *mind-killer*\n3700\t{}\tSecond\nnot a line\n5\t{}\tNo ID\n",
+            "75\t{}\tThe litany\tFear is the *mind-killer*\n3700\t{}\tSecond\nnot a line\n5\t{}\tNo ID\n\
+             9\tasin:B000000002#0\tBy ID\n12\tasin:B000000002#3\tFourth file\n",
             book.join("02.m4b").display(),
             book.join("01.m4b").display(),
             loose.join("x.m4b").display()
         );
         let found = player_bookmarks(&text);
-        assert_eq!(found.len(), 1, "a folder with no ID is left out");
+        assert_eq!(found.len(), 2, "a folder with no ID is left out");
+        let by_id: Vec<(f64, Option<&str>)> = found["B000000002"].iter().map(|n| (n.at, n.file.as_deref())).collect();
+        assert_eq!(
+            by_id,
+            [(9.0, None), (12.0, Some("file 4"))],
+            "the player's own ASIN keys"
+        );
         let mut player = found["B000000001"].clone();
         player.sort_by(|a, b| a.file.cmp(&b.file));
         let notes = BookNotes {

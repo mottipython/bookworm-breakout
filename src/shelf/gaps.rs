@@ -105,21 +105,34 @@ fn fresh(books: &[Book], series: &HashMap<String, Series>, seen: &str) -> (Vec<N
             .map(|b| b.meta.series.clone())
             .find(|s| !s.is_empty())
             .unwrap_or_default();
-        let mut told = BTreeSet::new();
+        // One line per new number: the first edition with a title, as an untitled one is
+        // usually another market's.
+        let mut told: std::collections::BTreeMap<u32, News> = std::collections::BTreeMap::new();
         for (asin, sequence) in &catalog.books {
             let new = known.insert((series_asin.clone(), asin.clone()));
             let Some(number) = whole(sequence) else { continue };
-            if first_look || !new || had.contains(&number) || owned.contains(&number) || !told.insert(number) {
+            if first_look || !new || had.contains(&number) || owned.contains(&number) {
                 continue;
             }
-            found.push(News {
-                series_asin: series_asin.clone(),
-                series: name.clone(),
+            let title = catalog.titles.get(asin).cloned().unwrap_or_default();
+            if told
+                .get(&number)
+                .is_some_and(|n| !n.title.is_empty() || title.is_empty())
+            {
+                continue;
+            }
+            told.insert(
                 number,
-                asin: asin.clone(),
-                title: catalog.titles.get(asin).cloned().unwrap_or_default(),
-            });
+                News {
+                    series_asin: series_asin.clone(),
+                    series: name.clone(),
+                    number,
+                    asin: asin.clone(),
+                    title,
+                },
+            );
         }
+        found.extend(told.into_values());
     }
     let seen = known.into_iter().map(|(s, a)| format!("{s}\t{a}\n")).collect();
     (found, seen)
@@ -340,6 +353,7 @@ mod tests {
         assert!(news.is_empty(), "a first look only notes the backlist");
         let mut later = series["S1"].clone();
         later.books.push(child("C5UK", ""));
+        later.books.push(child("C5X", "5"));
         later.books.push(child("C5", "5"));
         later.books.push(child("C5B", "5"));
         later.books.push(child("C2NEW", "2"));
@@ -353,7 +367,7 @@ mod tests {
         assert_eq!(
             got,
             [(5, "C5", "Tiamat's Wrath")],
-            "one line per new number; a new edition of 2 isn't news"
+            "one line per new number, the titled edition; a new edition of 2 isn't news"
         );
         assert_eq!(news[0].series_asin, "S1");
         assert!(fresh(&books, &later, &seen).0.is_empty(), "told once");
