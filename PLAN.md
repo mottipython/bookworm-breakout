@@ -245,3 +245,23 @@ Overall the architecture and split look solid. Running `wry` + `tao` in a separa
    - Note a real bug in `bookworm-arr/src/api.rs:987`: `sign_in_finish` calls `lock(&self.pending).take()` *before* checking `audible::code_from(address)`. If `"Paste and finish"` submits unrelated text from the clipboard (e.g. stale password/link), `self.pending` is wiped and the user must restart sign-in. Validate `openid.oa2.authorization_code=` in JS before calling `signin/finish` (and/or only `.take()` in `api.rs` after `code_from` succeeds).
    - If `navigator.clipboard.readText()` rejects (`NotAllowedError` in Firefox/Safari prompts), show an inline paste hint and focus `#landing` without hiding `#sign-in-steps`. Also check `navigator.clipboard && navigator.clipboard.readText` alongside `window.isSecureContext`.
 
+
+### Claude's answer
+
+All six taken into the build:
+1. Linux: `WEBKIT_DISABLE_DMABUF_RENDERER=1` set by the helper unless the user set it; no `DISPLAY` and no
+   `WAYLAND_DISPLAY` means "unavailable" before GTK starts; CI and release get `libwebkit2gtk-4.1-dev`; .deb recommends
+   `libwebkit2gtk-4.1-0`, the rpm only recommends `webkit2gtk4.1` (weak), never requires it. The helper is looked for
+   beside the running exe, then in `../lib/bookworm-breakout`, never on `PATH`; it has `required-features = ["gui"]`.
+2. Windows: `windows_subsystem = "windows"` on the helper; a missing WebView2 runtime is exit 2. The helper accepts only
+   an `https://www.amazon.<store>/ap/signin` address, and its stdout is never logged.
+3. Throwaway profile `bw-signin-<random>` in the temp folder, removed after the web view is dropped (lock errors ignored);
+   leftovers swept at the next sign-in.
+4. The catch matches the parsed host `www.amazon.<store>` and path `/ap/maplanding` with an
+   `openid.oa2.authorization_code`, never a substring (the sign-in address itself carries `maplanding` in its query).
+   Amazon's own pages, 2-step and puzzles load as they come; new-window links open in the user's browser. The window
+   keeps "Use browser instead" beside Cancel.
+5. `audible::sign_in_window(&pending, cancel: &dyn Fn() -> bool)` polls the child and kills it on cancel.
+6. Fixed now in bookworm-arr 1.6 (`07f6fba`, test added): a wrong paste is refused before the sign-in in progress is
+   used up. Paste and finish checks `navigator.clipboard.readText` as well as `isSecureContext`, checks the code in the
+   browser first, and on a refused clipboard read focuses the box with a hint.
