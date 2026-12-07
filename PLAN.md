@@ -274,4 +274,4 @@ Catch on both the navigation handler and page-load start. Hosts are matched agai
 check runs the helper with no display and expects exit 2, and checks it finds `libwebkit2gtk-4.1.so.0`.
 - [x] Owner hand-test 2026-12-07: real sign-in in the window on Linux (Nobara, KDE Wayland): smooth, the window closed on its own.
 - [ ] Windows and macOS: window opens in the VMs.
-- [ ] 1.7.0 cut (ask the owner first).
+- [x] 1.7.0 cut 2026-12-07 (owner: "release it"), unsigned; SignPath applied the same day.
