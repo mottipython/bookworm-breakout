@@ -64,7 +64,7 @@
     <div class="dl" id="dl">
       <a class="btn big" id="dl-main" href="https://github.com/mottipython/bookworm-breakout/releases/latest">Download</a>
       <a class="btn small" id="dl-alt" href="#install" hidden>Intel Mac?</a>
-      <p class="dl-note" id="dl-note">Free and open source, for Windows, macOS and Linux. Version <span class="ver">1.5.0</span>.</p>
+      <p class="dl-note" id="dl-note">Free and open source, for Windows, macOS, Linux and Chromebook. Version <span class="ver">1.5.0</span>.</p>
       <p class="dl-other"><a href="#install">Other downloads and install help</a> / <a href="#docker">Home server? Run it in Docker</a></p>
     </div>
   </div>
@@ -167,6 +167,7 @@
           <dt>Windows</dt><dd>10 or 11, 64-bit. No admin needed.</dd>
           <dt>macOS</dt><dd>Intel &amp; Apple silicon (M1 and newer).</dd>
           <dt>Linux</dt><dd>x86_64 &amp; 64-bit ARM, glibc 2.35 or newer.</dd>
+          <dt>Chromebook</dt><dd>Intel, AMD &amp; ARM, with Linux turned on. Debian 12 or newer inside.</dd>
           <dt>Docker</dt><dd>linux/amd64 &amp; arm64, for the home-server edition.</dd>
           <dt>Also</dt><dd>An Audible account with books you bought. ffmpeg is in the box.</dd>
         </dl>
@@ -254,6 +255,7 @@
         <button type="button" role="tab" id="tab-windows" aria-controls="os-windows" aria-selected="true">Windows</button>
         <button type="button" role="tab" id="tab-mac" aria-controls="os-mac" aria-selected="false" tabindex="-1">macOS</button>
         <button type="button" role="tab" id="tab-linux" aria-controls="os-linux" aria-selected="false" tabindex="-1">Linux</button>
+        <button type="button" role="tab" id="tab-chromebook" aria-controls="os-chromebook" aria-selected="false" tabindex="-1">Chromebook</button>
         <button type="button" role="tab" id="tab-source" aria-controls="os-source" aria-selected="false" tabindex="-1">From source</button>
       </div>
 
@@ -294,6 +296,23 @@
 sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
 chmod +x Bookworm_Breakout-*.AppImage          # anything else, then run it</code></pre>
         <p>Then find <strong>Bookworm Breakout</strong> in your app menu. Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later). No FUSE needed for the AppImage.</p>
+      </div>
+
+      <div class="panel" id="os-chromebook" role="tabpanel" aria-labelledby="tab-chromebook">
+        <h4>Chromebook <span class="muted">(through its Linux box)</span></h4>
+        <ul class="files">
+          <li><a data-asset="debX" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.5.0/bookworm-breakout_1.5.0-1_amd64.deb">Intel or AMD (DEB) <code>bookworm-breakout_1.5.0-1_amd64.deb</code></a></li>
+          <li><a data-asset="debArm" href="https://github.com/mottipython/bookworm-breakout/releases/download/v1.5.0/bookworm-breakout_1.5.0-1_arm64.deb">ARM (DEB) <code>bookworm-breakout_1.5.0-1_arm64.deb</code></a></li>
+        </ul>
+        <ol>
+          <li><strong>Turn on Linux.</strong> <strong>Settings, About ChromeOS, Developers, Linux development environment, Set up.</strong> Give it 20 GB or more, books are big. Set Linux up before 2023? In the Terminal app run <code>cat /etc/debian_version</code>. Under 12, accept the upgrade ChromeOS offers on that same Settings page.</li>
+          <li><strong>Which chip?</strong> In Terminal, <code>dpkg --print-architecture</code> says <code>amd64</code> (Intel or AMD) or <code>arm64</code> (ARM).</li>
+          <li><strong>Download the matching DEB</strong> from the latest release, then in Terminal:
+<pre><code>sudo apt install /mnt/chromeos/MyFiles/Downloads/bookworm-breakout_*_$(dpkg --print-architecture).deb</code></pre>
+            Right-click the file in Files, then <strong>Install with Linux</strong>, works too.</li>
+          <li><strong>Open it.</strong> Launcher, the <strong>Linux apps</strong> folder, <strong>Bookworm Breakout</strong>.</li>
+        </ol>
+        <p class="warn"><strong>The Linux box is walled off.</strong> It only sees Linux files and folders you share. Keep downloads in <strong>Linux files</strong>. To free books into a regular folder, right-click it in Files, <strong>Share with Linux</strong>; it shows up as <code>/mnt/chromeos/MyFiles/&lt;folder&gt;</code>, so pick that as the output folder. Sign-in opens in Chrome and sound plays through the Chromebook. ChromeOS has no tray for Linux apps, so the tray icon won't show.</p>
       </div>
 
       <div class="panel" id="os-source" role="tabpanel" aria-labelledby="tab-source">
