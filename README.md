@@ -59,8 +59,8 @@ What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 ## New in 1.6
 
 - **Multi-part playback and a kept queue.** Books split into parts play straight through to the next part in order, and the **Up next** queue stays saved across restarts (and travels in backups), dropping any entry whose book isn't freed anymore.
-- **Export notes.** **Export notes** on Raid the shelf writes your Audible notes and highlights together with Bookworm player bookmarks into one Markdown file per book (`--notes FOLDER` in the terminal).
-- **Series news from Keep watch.** Keep watch checks Audible's catalog weekly for series you follow and alerts you when a new numbered book arrives; the first look at a series stays quiet so older books don't flood your notifications (`--news` in the terminal).
+- **Export notes.** **Export notes** on Raid the shelf writes your Audible notes and clips together with Bookworm player bookmarks into one Markdown file per book (`--notes FOLDER` in the terminal).
+- **Series news from Keep watch.** Keep watch checks Audible's catalog weekly for the series you own books in and alerts you when a new numbered book arrives; the first look at a series stays quiet so older books don't flood your notifications (`--news` in the terminal).
 - **A better web player.** In the server web app, the player remembers playback speed per book, plays multi-part books in a row, works from lock-screen and headset buttons, and adds a sleep timer.
 
 ## New in 1.5.1
