@@ -172,6 +172,7 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] bookworm-arr parity: claim old folders and Moving house (Claude).
 - [x] Gemini's window half, debug party 1.5 (all findings fixed both ways, REVIEW.md).
 - [x] 1.5.0 cut 2026-12-06: box art says 1.5, README and site notes.
+- [x] 1.5.1 (2026-12-07): the .deb listed libc6 << 2.36 (dpkg-shlibdeps read the bundled ffmpeg's private glibc symbols), so it installed only on Ubuntu 22.04. Dependencies are listed by hand now, the release installs the .deb on Debian 12, and README and site have Chromebook steps.
 - [x] bookworm-arr 1.4.0's page was blank (app.js used `job` before its const); fixed on `feat/1.5` with tests/web_smoke.mjs in CI. Owner chose no 1.4.1.
 
 ## 16. 1.6 (owner's pick 2026-12-07, IDEAS round 5)
