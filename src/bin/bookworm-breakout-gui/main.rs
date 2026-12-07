@@ -13,6 +13,7 @@ mod spot;
 mod stats_card;
 mod theme;
 mod update;
+mod verify;
 
 use bookworm_breakout::{CANCELLED, Meta, Options, audible, book_dir, file_stem, inputs, platform, report};
 use eframe::egui;
@@ -47,6 +48,10 @@ pub enum Msg {
     Update(String),
     /// A book's chapters, read for the name editor.
     Chapters(chapters::Edit),
+    /// Problems found by `shelf::verify::verify`.
+    Verified(Vec<bookworm_breakout::shelf::verify::Problem>),
+    /// Missing series books found by `shelf::gaps::find`.
+    Gaps(Vec<bookworm_breakout::shelf::gaps::Gap>),
     Idle,
 }
 
@@ -153,8 +158,16 @@ pub struct App {
     source_storage: library::SourceStorage,
     /// Cached all-time stats for the shelf card and picture export.
     stats: bookworm_breakout::shelf::Stats,
+    /// Cached 7-day listening diary summary for the stats card.
+    week: bookworm_breakout::shelf::diary::Week,
+    week_top_title: Option<String>,
+    gaps: Option<Vec<bookworm_breakout::shelf::gaps::Gap>>,
     show_stats: bool,
     stats_shot: Option<stats_card::StatsShot>,
+    /// Results of the last freed-folder verification run.
+    verify_ran: bool,
+    verify_rows: Vec<verify::Row>,
+    show_verify: bool,
     /// Books that failed their last try `(asin, reason)`, for "Retry failed".
     failures: Vec<(String, String)>,
     preflight: Option<PreflightPrompt>,
@@ -240,8 +253,14 @@ impl App {
             watch_line: None,
             source_storage: library::SourceStorage::default(),
             stats: bookworm_breakout::shelf::Stats::default(),
+            week: bookworm_breakout::shelf::diary::Week::default(),
+            week_top_title: None,
+            gaps: None,
             show_stats: false,
             stats_shot: None,
+            verify_ran: false,
+            verify_rows: Vec::new(),
+            show_verify: false,
             failures: library::failures(),
             preflight: None,
             editing_locked: Vec::new(),
@@ -319,6 +338,10 @@ impl App {
         self.editing_locked.clear();
         self.confirm_trash_locked = false;
         self.batch_tag.clear();
+        self.gaps = None;
+        self.verify_ran = false;
+        self.verify_rows.clear();
+        self.show_verify = false;
     }
 
     pub(crate) fn refresh_storage(&mut self) {
@@ -332,6 +355,13 @@ impl App {
 
     pub(crate) fn refresh_stats(&mut self) {
         self.stats = bookworm_breakout::shelf::stats(&self.books);
+        self.week = bookworm_breakout::shelf::diary::week();
+        self.week_top_title = self.week.top.as_ref().map(|(asin, _)| {
+            self.books
+                .iter()
+                .find(|b| b.asin == *asin)
+                .map_or_else(|| asin.clone(), |b| b.meta.title.clone())
+        });
     }
 
     pub(crate) fn refresh_failures(&mut self) {
@@ -443,6 +473,12 @@ impl App {
             match msg {
                 Msg::Log(line) => self.log.push(line),
                 Msg::Chapters(edit) => self.chapter_edit = Some(edit),
+                Msg::Verified(problems) => {
+                    self.verify_ran = true;
+                    self.verify_rows =
+                        verify::build_rows(problems, &self.books, Path::new(&self.source), Path::new(&self.output));
+                }
+                Msg::Gaps(found) => self.gaps = Some(found),
                 Msg::Books(books) => {
                     self.log.push(format!("{} titles.", books.len()));
                     self.books = books;
@@ -452,6 +488,11 @@ impl App {
                     self.refresh_stats();
                     self.refresh_failures();
                     self.refresh_unclaimed();
+                    if self.verify_ran {
+                        let problems: Vec<_> = self.verify_rows.drain(..).map(|r| r.problem).collect();
+                        self.verify_rows =
+                            verify::build_rows(problems, &self.books, Path::new(&self.source), Path::new(&self.output));
+                    }
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
@@ -478,6 +519,7 @@ impl App {
                     self.refresh_stats();
                     self.refresh_failures();
                     self.refresh_unclaimed();
+                    self.refresh_verify_downloads();
                     self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;

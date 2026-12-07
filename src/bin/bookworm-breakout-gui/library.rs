@@ -256,6 +256,7 @@ impl App {
             return;
         }
         self.stats_card(ui);
+        self.verify_card(ui);
         self.unclaimed_line(ui);
         let shown = self.shown_indices();
         self.toolbar(ui, &shown);
@@ -355,6 +356,28 @@ impl App {
     fn edit_window(&mut self, ctx: &egui::Context) {
         let Some(asin) = self.editing.clone() else { return };
         let busy = self.busy;
+        let book_gap = self
+            .books
+            .iter()
+            .find(|b| b.asin == asin && !b.series_asin.is_empty())
+            .and_then(|b| {
+                let store = if b.store.is_empty() { "com" } else { &b.store };
+                let gap = self.gaps.as_ref()?.iter().find(|g| g.series_asin == b.series_asin)?;
+                let links: Vec<(u32, String, String, String, bool)> = gap
+                    .missing
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.number,
+                            m.asin.clone(),
+                            m.title.clone(),
+                            crate::stats_card::wish_url(store, &m.asin),
+                            m.wished,
+                        )
+                    })
+                    .collect();
+                Some((crate::stats_card::format_gap_summary(gap), links))
+            });
         let Some(book) = self.books.iter_mut().find(|b| b.asin == asin) else {
             self.editing = None;
             self.editing_tags.clear();
@@ -427,6 +450,27 @@ impl App {
                     .add_enabled(!busy && !book.wished, egui::Button::new("Chapter names..."))
                     .on_hover_text("Rename the chapters: \"Chapter 1\" can become something you'd recognise")
                     .clicked();
+                if let Some((summary, missing)) = &book_gap {
+                    ui.separator();
+                    ui.label(egui::RichText::new(summary).small().color(PINK));
+                    ui.horizontal_wrapped(|ui| {
+                        for (num, m_asin, title, url, wished) in missing {
+                            let label = if title.is_empty() {
+                                format!("#{num} ({m_asin})")
+                            } else {
+                                format!("#{num} {title}")
+                            };
+                            let btn = if *wished {
+                                format!("Open {label}")
+                            } else {
+                                format!("Wish {label}")
+                            };
+                            if ui.small_button(btn).clicked() {
+                                platform::open_url(url);
+                            }
+                        }
+                    });
+                }
                 if can_rebust || has_locked {
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -962,7 +1006,7 @@ fn storage_summary(st: &SourceStorage) -> String {
     parts.join("  ·  ")
 }
 
-fn grabbed_files(dir: &Path, asin: &str) -> Vec<PathBuf> {
+pub(crate) fn grabbed_files(dir: &Path, asin: &str) -> Vec<PathBuf> {
     if asin.is_empty() {
         return Vec::new();
     }

@@ -1,6 +1,13 @@
 //! The "Your shelf in numbers" painted stats card and fixed-size PNG export.
 use crate::{App, theme::*};
-use bookworm_breakout::shelf::Stats;
+use bookworm_breakout::{
+    audible, platform,
+    shelf::{
+        Book, Stats,
+        diary::Week,
+        gaps::{self, Gap},
+    },
+};
 use eframe::egui;
 use std::{
     path::PathBuf,
@@ -35,6 +42,75 @@ pub fn format_hours(hours: f64) -> String {
     } else {
         format!("{hours:.0} h")
     }
+}
+
+pub fn format_minutes(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0m".into();
+    }
+    let mins = (seconds / 60.0).round() as u64;
+    if mins == 0 {
+        "<1m".into()
+    } else if mins < 60 {
+        format!("{mins}m")
+    } else {
+        format!("{}h {:02}m", mins / 60, mins % 60)
+    }
+}
+
+pub fn day_labels_from(today: jiff::civil::Date) -> [String; 7] {
+    std::array::from_fn(|i| {
+        if i == 6 {
+            return "Today".into();
+        }
+        let offset = (6 - i) as i64;
+        let short = today
+            .checked_sub(jiff::ToSpan::days(offset))
+            .map_or("?", |d| match d.weekday() {
+                jiff::civil::Weekday::Monday => "Mon",
+                jiff::civil::Weekday::Tuesday => "Tue",
+                jiff::civil::Weekday::Wednesday => "Wed",
+                jiff::civil::Weekday::Thursday => "Thu",
+                jiff::civil::Weekday::Friday => "Fri",
+                jiff::civil::Weekday::Saturday => "Sat",
+                jiff::civil::Weekday::Sunday => "Sun",
+            });
+        short.to_owned()
+    })
+}
+
+fn join_numbers(nums: &[u32]) -> String {
+    match nums {
+        [] => String::new(),
+        [a] => a.to_string(),
+        [a, b] => format!("{a} and {b}"),
+        [head @ .., last] => {
+            let prefix: Vec<String> = head.iter().map(u32::to_string).collect();
+            format!("{} and {last}", prefix.join(", "))
+        }
+    }
+}
+
+pub fn format_gap_summary(gap: &Gap) -> String {
+    let owned = join_numbers(&gap.owned);
+    let missing: Vec<u32> = gap.missing.iter().map(|m| m.number).collect();
+    let miss_text = match missing.as_slice() {
+        [n] => format!("{n} is missing"),
+        many => format!("{} missing", join_numbers(many)),
+    };
+    format!("You own {owned}; {miss_text}")
+}
+
+pub fn store_for_series<'a>(books: &'a [Book], series_asin: &str) -> &'a str {
+    books
+        .iter()
+        .find(|b| b.series_asin == series_asin && !b.store.is_empty())
+        .map_or("com", |b| b.store.as_str())
+}
+
+pub fn wish_url(store: &str, asin: &str) -> String {
+    let domain = if store.is_empty() { "com" } else { store };
+    format!("https://www.audible.{domain}/pd/{asin}")
 }
 
 pub fn headline_summary(stats: &Stats) -> String {
@@ -114,7 +190,13 @@ fn rank_column(ui: &mut egui::Ui, heading: &str, list: &[bookworm_breakout::shel
 }
 
 /// Draws the painted poster body (contains no account names or file paths).
-pub fn paint_poster_body(ui: &mut egui::Ui, stats: &Stats, art: Option<&Art>) {
+pub fn paint_poster_body(
+    ui: &mut egui::Ui,
+    stats: &Stats,
+    week: &Week,
+    week_top_title: Option<&str>,
+    art: Option<&Art>,
+) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -207,9 +289,88 @@ pub fn paint_poster_body(ui: &mut egui::Ui, stats: &Stats, art: Option<&Art>) {
             .color(MUTED),
         );
     }
+
+    ui.add_space(4.0);
+    let week_total: f64 = week.days.iter().sum();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("This week in books").color(TEAL).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let streak_color = if week.streak > 0 { TEAL } else { MUTED };
+            let streak_label = if week.streak == 1 {
+                "1 day streak".to_owned()
+            } else {
+                format!("{} days streak", week.streak)
+            };
+            ui.label(egui::RichText::new(streak_label).small().color(streak_color).strong());
+            ui.label(
+                egui::RichText::new(format!("{} heard ·", format_minutes(week_total)))
+                    .small()
+                    .color(MUTED),
+            );
+        });
+    });
+    let labels = day_labels_from(jiff::ZonedDateTime::now().date());
+    let peak = week.days.iter().copied().fold(0.0_f64, f64::max).max(60.0);
+    ui.columns(7, |cols| {
+        for i in 0..7 {
+            let secs = week.days[i];
+            let col = &mut cols[i];
+            egui::Frame::new()
+                .fill(RAISED)
+                .stroke((1.0, if secs > 0.0 { TEAL } else { MUTED.gamma_multiply(0.35) }))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(col, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(egui::RichText::new(&labels[i]).small().color(MUTED));
+                        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 14.0), egui::Sense::hover());
+                        ui.painter().rect_filled(bar_rect, 3, CARD);
+                        if secs > 0.0 {
+                            let h = ((secs / peak) as f32).clamp(0.18, 1.0) * bar_rect.height();
+                            let fill =
+                                egui::Rect::from_min_max(egui::pos2(bar_rect.min.x, bar_rect.max.y - h), bar_rect.max);
+                            ui.painter().rect_filled(fill, 3, TEAL);
+                        }
+                        let val_color = if secs > 0.0 { TEXT } else { MUTED };
+                        ui.label(egui::RichText::new(format_minutes(secs)).small().color(val_color));
+                    });
+                });
+        }
+    });
+    if let Some((asin, secs)) = &week.top {
+        let name = week_top_title.filter(|t| !t.is_empty()).unwrap_or(asin);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Most heard this week: {name} ({})", format_minutes(*secs)))
+                    .small()
+                    .color(TEXT),
+            )
+            .truncate(),
+        );
+    }
 }
 
 impl App {
+    pub fn check_series_gaps(&mut self, ctx: &egui::Context) {
+        let books = self.books.clone();
+        self.job(ctx, move |send| {
+            send.log("Checking Audible's catalog for series gaps...");
+            let res = audible::Client::stored().and_then(|client| gaps::find(&client, &books));
+            match res {
+                Ok(found) => {
+                    if found.is_empty() {
+                        send.log("No gaps in the series you own.");
+                    } else {
+                        send.log(format!("Found {} series with missing books.", found.len()));
+                    }
+                    send.send(crate::Msg::Gaps(found));
+                }
+                Err(e) => send.log(format!("Couldn't check series gaps: {e}")),
+            }
+        });
+    }
+
     pub fn stats_card(&mut self, ui: &mut egui::Ui) {
         if self.books.iter().all(|b| b.wished) {
             return;
@@ -217,6 +378,9 @@ impl App {
         let summary = headline_summary(&self.stats);
         let mut toggle = false;
         let mut save_png = false;
+        let mut fetch_gaps = false;
+        let busy = self.busy;
+        let signed_in = audible::auth_file().exists();
         card(ui, PINK, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Your shelf in numbers").color(ORANGE).strong());
@@ -240,12 +404,80 @@ impl App {
             });
             if self.show_stats {
                 ui.add_space(6.0);
-                paint_poster_body(ui, &self.stats, self.art.as_ref());
+                paint_poster_body(
+                    ui,
+                    &self.stats,
+                    &self.week,
+                    self.week_top_title.as_deref(),
+                    self.art.as_ref(),
+                );
+                ui.add_space(6.0);
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Series gaps").color(PINK).strong());
+                    if ui
+                        .add_enabled(!busy && signed_in, egui::Button::new("Check series gaps"))
+                        .on_hover_text("Asks Audible's catalog by series ASIN (cached for a week)")
+                        .clicked()
+                    {
+                        fetch_gaps = true;
+                    }
+                    match &self.gaps {
+                        None => {
+                            ui.colored_label(MUTED, "Finds missing numbered books in series you own");
+                        }
+                        Some(list) if list.is_empty() => {
+                            ui.colored_label(TEAL, "No missing whole-numbered books in your series.");
+                        }
+                        Some(list) => {
+                            ui.colored_label(ORANGE, format!("{} series with gaps:", list.len()));
+                        }
+                    }
+                });
+                if let Some(list) = &self.gaps
+                    && !list.is_empty()
+                {
+                    ui.add_space(4.0);
+                    for gap in list {
+                        let store = store_for_series(&self.books, &gap.series_asin);
+                        ui.label(
+                            egui::RichText::new(format!("{} — {}", gap.series, format_gap_summary(gap)))
+                                .small()
+                                .color(TEXT),
+                        );
+                        ui.indent(&gap.series_asin, |ui| {
+                            for m in &gap.missing {
+                                ui.horizontal_wrapped(|ui| {
+                                    let title = if m.title.is_empty() { &m.asin } else { &m.title };
+                                    ui.label(
+                                        egui::RichText::new(format!("#{}  {title}", m.number))
+                                            .small()
+                                            .color(MUTED),
+                                    );
+                                    if m.wished {
+                                        ui.label(egui::RichText::new("wished").small().color(TEAL));
+                                    }
+                                    let btn = if m.wished { "Open on Audible" } else { "Wish it" };
+                                    if ui
+                                        .small_button(btn)
+                                        .on_hover_text(format!("Open {} on Audible", m.asin))
+                                        .clicked()
+                                    {
+                                        platform::open_url(&wish_url(store, &m.asin));
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
             }
         });
         if toggle {
             self.refresh_stats();
             self.show_stats = !self.show_stats;
+        }
+        if fetch_gaps {
+            self.check_series_gaps(ui.ctx());
         }
         if save_png
             && let Some(path) = rfd::FileDialog::new()
@@ -296,7 +528,13 @@ impl App {
                         let poster = egui::Frame::new().fill(PLUM).inner_margin(16).show(ui, |ui| {
                             ui.set_width(POSTER_WIDTH.min((screen.width() - 40.0).max(300.0)));
                             card(ui, ORANGE, |ui| {
-                                paint_poster_body(ui, &self.stats, self.art.as_ref());
+                                paint_poster_body(
+                                    ui,
+                                    &self.stats,
+                                    &self.week,
+                                    self.week_top_title.as_deref(),
+                                    self.art.as_ref(),
+                                );
                             });
                         });
                         shot.rect = poster.response.rect;
@@ -315,7 +553,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookworm_breakout::shelf::{PodcastStats, Rank};
+    use bookworm_breakout::shelf::{PodcastStats, Rank, gaps::Missing};
 
     #[test]
     fn crop_image_scales_by_dpi_and_clamps_to_bounds() {
@@ -366,6 +604,57 @@ mod tests {
         assert_eq!(
             line,
             "12 books  ·  124 h on shelf  ·  4.2 h heard  ·  4 finished  ·  3 podcast episodes"
+        );
+    }
+
+    #[test]
+    fn week_labels_and_series_gap_formatting_match_expected_copy() {
+        let labels = day_labels_from(jiff::civil::date(2026, 12, 6));
+        assert_eq!(labels, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Today"]);
+        assert_eq!(format_minutes(0.0), "0m");
+        assert_eq!(format_minutes(20.0), "<1m");
+        assert_eq!(format_minutes(90.0), "2m");
+        assert_eq!(format_minutes(4500.0), "1h 15m");
+
+        let gap = Gap {
+            series_asin: "SER1".into(),
+            series: "Dune".into(),
+            owned: vec![1, 2, 4],
+            missing: vec![Missing {
+                number: 3,
+                asin: "B003".into(),
+                title: "Children of Dune".into(),
+                wished: false,
+            }],
+        };
+        assert_eq!(format_gap_summary(&gap), "You own 1, 2 and 4; 3 is missing");
+        let multi = Gap {
+            missing: vec![
+                Missing {
+                    number: 3,
+                    asin: "B003".into(),
+                    title: "".into(),
+                    wished: false,
+                },
+                Missing {
+                    number: 5,
+                    asin: "B005".into(),
+                    title: "".into(),
+                    wished: true,
+                },
+            ],
+            ..gap
+        };
+        assert_eq!(format_gap_summary(&multi), "You own 1, 2 and 4; 3 and 5 missing");
+        let books = [Book {
+            asin: "B1".into(),
+            series_asin: "SER1".into(),
+            store: "co.uk".into(),
+            ..Book::default()
+        }];
+        assert_eq!(
+            wish_url(store_for_series(&books, "SER1"), "B003"),
+            "https://www.audible.co.uk/pd/B003"
         );
     }
 }
