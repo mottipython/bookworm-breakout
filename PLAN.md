@@ -184,3 +184,34 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [ ] bookworm-arr sleep timer: minutes or end of chapter, with a fade (Claude).
 - [ ] Debug party 1.6, then the 1.6.0 cut on the owner's word.
 
+## 17. 1.7: smooth Audible sign-in (owner 2026-12-07: "plan this with Gemini and let's get that set")
+
+Why: Amazon only gives the device sign-in to its own apps, so we sign in as the Audible iPhone app, and that sign-in
+ends on `https://www.amazon.<domain>/ap/maplanding?...openid.oa2.authorization_code=...`, a page the real app catches in
+its own web view before it shows. Today the user copies that error page's address and pastes it. The return address is
+Amazon's and fixed (we can't point it at localhost), so the smooth way is to catch it as the iPhone app does.
+
+Desktop: a sign-in window.
+- [ ] New binary `bookworm-breakout-signin` (Claude): `bookworm-breakout-signin <url>` opens Amazon's sign-in in a `wry`
+  web view in a `tao` window (WebKitGTK 4.1 on Linux, WebView2 on Windows, WKWebView on macOS), with a throwaway data
+  folder deleted on exit. Its navigation handler blocks the move to `/ap/maplanding`, prints that address on stdout and
+  exits 0; closing the window exits 1; a web view that can't start exits 2. A separate binary, so the window and CLI
+  never link WebKitGTK and still start without it.
+- [ ] Packaging (Claude): the .deb recommends `libwebkit2gtk-4.1-0` (rpm: `webkit2gtk4.1`), both ship the helper; the
+  Windows zip and installer and the macOS app carry it; the AppImage leaves it out (no bundled WebKit), so it falls back.
+- [ ] Window (Gemini): Sign in starts `start_sign_in`, runs the helper with `pending.url`, shows "Finish signing in in the
+  Amazon window..." with a Cancel, and on exit 0 calls `finish_sign_in` with the printed address. On exit 2 or a
+  missing helper it falls back to today's browser + paste box, with clearer words ("Amazon then shows an error page:
+  that's normal. Copy its address and paste it here.").
+- [ ] Core (Claude): `audible::sign_in_window(&pending) -> Result<Option<String>>` (the helper's path next to the running
+  exe, its exit code mapped: address, cancelled, unavailable), so the window and `--sign-in` share it; `--sign-in` uses
+  the window when it can and the paste prompt otherwise.
+
+Web app (bookworm-arr, Claude): Paste and finish.
+- [ ] A **Paste and finish** button beside the box: `navigator.clipboard.readText()`, then the same finish call. Shown
+  only where the browser allows it (`window.isSecureContext`: HTTPS or localhost); elsewhere the box as now. Clearer
+  words, the same as the window's fallback.
+
+Later, if wanted: a small browser extension that catches `maplanding` for the web app; importing the desktop sign-in into
+the web app with a password.
+
