@@ -239,9 +239,14 @@ fn round(send: &Send, s: &settings::Settings) -> String {
         }
     };
     library::refresh(&mut books, &s.source, &s.output);
+    let news_lines = notify_series_news(send, s, &books);
     let new = library::pick_new(&mut books);
     if new == 0 {
-        return "Nothing new on the shelf.".into();
+        return if news_lines.is_empty() {
+            "Nothing new on the shelf.".into()
+        } else {
+            news_lines.join(" · ")
+        };
     }
     let picked: Vec<(String, String)> = books
         .iter()
@@ -263,6 +268,39 @@ fn round(send: &Send, s: &settings::Settings) -> String {
         let _ = send_ntfy(&s.ntfy, title, &summary);
     }
     summary
+}
+
+fn format_series_news(item: &library::gaps::News) -> String {
+    let series = if item.series.trim().is_empty() {
+        "your series"
+    } else {
+        item.series.trim()
+    };
+    if item.title.trim().is_empty() {
+        format!("New in {series}: {}", item.number)
+    } else {
+        format!("New in {series}: {}, {}", item.number, item.title.trim())
+    }
+}
+
+fn notify_series_news(send: &Send, s: &settings::Settings, books: &[library::Book]) -> Vec<String> {
+    match library::gaps::news(books) {
+        Ok(items) => {
+            let mut lines = Vec::with_capacity(items.len());
+            for item in items {
+                let line = format_series_news(&item);
+                send.log(line.clone());
+                notify(&line);
+                let _ = send_ntfy(&s.ntfy, "Bookworm watcher", &line);
+                lines.push(line);
+            }
+            lines
+        }
+        Err(e) => {
+            send.log(format!("Couldn't check series news: {e}"));
+            Vec::new()
+        }
+    }
 }
 
 pub fn valid_ntfy_url(url: &str) -> Option<&str> {
@@ -941,5 +979,28 @@ mod tests {
             Some("Last check: 1 new book broke out.")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_series_news_matches_expected_copy() {
+        let full = library::gaps::News {
+            series_asin: "S1".into(),
+            series: "Dungeon Crawler Carl".into(),
+            number: 8,
+            asin: "B8".into(),
+            title: "A Parade of Horribles".into(),
+        };
+        assert_eq!(
+            format_series_news(&full),
+            "New in Dungeon Crawler Carl: 8, A Parade of Horribles"
+        );
+        let untitled = library::gaps::News {
+            series_asin: "S1".into(),
+            series: String::new(),
+            number: 9,
+            asin: "B9".into(),
+            title: String::new(),
+        };
+        assert_eq!(format_series_news(&untitled), "New in your series: 9");
     }
 }

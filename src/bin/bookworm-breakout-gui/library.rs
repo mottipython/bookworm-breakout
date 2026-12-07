@@ -87,6 +87,25 @@ impl App {
         });
     }
 
+    /// Saves each owned book's Audible notes and Bookworm bookmarks as one Markdown file per book.
+    fn export_notes(&mut self, ctx: &egui::Context) {
+        let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let books: Vec<Book> = self.books.iter().filter(|b| !b.wished).cloned().collect();
+        self.job(ctx, move |send| {
+            send.log("Collecting your notes and bookmarks...");
+            let Some(found) = notes::collect(send, &books.iter().collect::<Vec<_>>()) else {
+                return send.log("Chickened out of the notes export.");
+            };
+            send.log(match notes::write_all(&folder, &found) {
+                Ok(0) => "No notes or bookmarks found.".into(),
+                Ok(n) => format!("Exported notes for {n} book(s) to {}", folder.display()),
+                Err(e) => format!("Couldn't export notes: {e}"),
+            });
+        });
+    }
+
     pub fn load(&mut self, ctx: &egui::Context) {
         self.locked_job(ctx, |send| {
             send.log("Peeking at your shelf...");
@@ -587,6 +606,13 @@ impl App {
                 .clicked()
             {
                 self.export_bookmarks(ui.ctx());
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Export notes"))
+                .on_hover_text("Audible notes and Bookworm bookmarks, one Markdown file per book")
+                .clicked()
+            {
+                self.export_notes(ui.ctx());
             }
             if ui
                 .add_enabled(
