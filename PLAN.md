@@ -164,11 +164,12 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] IDs, always (owner, 2026-12-06): everything matched by ASIN or device ID; "Claim old folders" for ID-less freed folders.
 - [x] 1.4.0 cut 2026-12-06: box art says 1.4, README and site notes.
 
-## 15. 1.5 (owner's pick 2026-12-06, IDEAS round 4)
+## 15. 1.5 (released 2026-12-06, IDEAS round 4)
 
 - [x] Check my freed books: core `shelf::verify` + `--verify` (Claude); window card with Fix buttons (Gemini).
 - [x] This week in books: diary days in local time, `diary::week()`, bookworm-arr `PUT /api/position` feeds the diary (Claude); strip on the stats card (Gemini).
 - [x] Series gaps by series ASIN: catalog call, `shelf::series_gaps` + `--gaps` (Claude); window list with Wish it links (Gemini).
 - [x] bookworm-arr parity: claim old folders and Moving house (Claude).
-- [ ] Gemini's window half (HANDOFF), then debug party, then 1.5.0 on the owner's word.
+- [x] Gemini's window half, debug party 1.5 (all findings fixed both ways, REVIEW.md).
+- [x] 1.5.0 cut 2026-12-06: box art says 1.5, README and site notes.
 - [x] bookworm-arr 1.4.0's page was blank (app.js used `job` before its const); fixed on `feat/1.5` with tests/web_smoke.mjs in CI. Owner chose no 1.4.1.

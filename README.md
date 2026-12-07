@@ -56,6 +56,12 @@ Your original downloads are never touched.
 
 What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
+## New in 1.5
+
+- **Check my freed books.** Once the locked downloads are cleaned up, the freed copy is the only one. **Check freed books** on Raid the shelf reads every freed folder and lists anything unreadable, cut short, without a cover, not on your accounts, or with one ASIN in two folders. Where the download is still there, **Bust out again** fixes it in one click (`--verify` in the terminal). It remembers what it read, so a second check only reads new or changed files.
+- **Series gaps.** For each series you own part of, Audible's catalog says which numbered books you don't have: "you own 1, 2 and 4; 3 is missing", with a link to wish it. It goes by the series' ID and each book's number, so another edition of a book still counts (`--gaps`).
+- **This week in books.** The stats card shows minutes per day for the last seven days, your streak and the week's top book, from the listening diary. Days follow your time zone.
+
 ## New in 1.4
 
 - **Your shelf in numbers.** Raid the shelf has a stats card: hours on the shelf and hours heard, books finished, your top authors and narrators, the longest book, and series with no gaps. **Save as picture** makes a PNG to share, with no account names or folders on it.
@@ -268,6 +274,8 @@ bookworm-breakout --sync                  # everything new, like the watcher
 bookworm-breakout --export shelf.html     # or shelf.csv, or shelf-bookmarks.csv
 bookworm-breakout --check                 # sign-in, Audible, ffmpeg, folders
 bookworm-breakout --retry-failed          # grab the books that failed last time again
+bookworm-breakout --verify                # check every freed book: readable, full length, cover, ID
+bookworm-breakout --gaps                  # numbered books missing from the series you own
 bookworm-breakout --backup bookworm.json  # settings, marks and player spots in one file; --restore FILE puts them back
 bookworm-breakout --claim                 # old freed folders with no ASIN, and the book each looks like
 bookworm-breakout --claim 'Neal Stephenson/Seveneves' B00WNBF5UE   # write that book's ID into the folder

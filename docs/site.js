@@ -59,7 +59,7 @@ if (typeof document !== 'undefined') {
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const $ = (s) => document.querySelector(s);
   const links = {};
-  let version = '1.4.0';
+  let version = '1.5.0';
   const fileName = (key) => FILES[key].replace('{v}', version);
   const urlFor = (key) => links[key] || `https://github.com/${REPO}/releases/download/v${version}/${fileName(key)}`;
 
@@ -126,7 +126,7 @@ if (typeof document !== 'undefined') {
   }
   setup();
 
-  // Newest release, if GitHub answers; the 1.4.0 links stay otherwise.
+  // Newest release, if GitHub answers; the 1.5.0 links stay otherwise.
   fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } })
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
     .then((rel) => {
