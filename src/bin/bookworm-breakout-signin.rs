@@ -93,7 +93,11 @@ fn main() -> ExitCode {
                 // The address holds a one-time code: it goes to the caller only.
                 let mut out = std::io::stdout().lock();
                 let printed = writeln!(out, "{url}").and_then(|()| out.flush());
-                exit(if printed.is_ok() { LANDED } else { i32::from(UNAVAILABLE) });
+                exit(if printed.is_ok() {
+                    LANDED
+                } else {
+                    i32::from(UNAVAILABLE)
+                });
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,

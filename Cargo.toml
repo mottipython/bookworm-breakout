@@ -55,10 +55,12 @@ strip = true
 # to the build machine's exact glibc. The window loads the X, Wayland and GL libraries at run time.
 depends = "libc6 (>= 2.35), libasound2 (>= 1.1.0), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libegl1, libgl1, libxcursor1, libxrandr2, libxi6, xdg-utils"
 # The folder picker falls back to zenity where there is no desktop portal, as on a Chromebook.
-recommends = "zenity"
+# The sign-in window needs WebKitGTK; without it, sign-in goes through the browser.
+recommends = "zenity, libwebkit2gtk-4.1-0"
 assets = [
   ["target/release/bookworm-breakout", "usr/bin/bookworm-breakout", "755"],
   ["target/release/bookworm-breakout-gui", "usr/bin/bookworm-breakout-gui", "755"],
+  ["target/release/bookworm-breakout-signin", "usr/lib/bookworm-breakout/bookworm-breakout-signin", "755"],
   ["assets/bookworm-breakout.desktop", "usr/share/applications/io.github.mottipython.BookwormBreakout.desktop", "644"],
   ["assets/bookworm-breakout.svg", "usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg", "644"],
   ["target/ffmpeg/ffmpeg", "usr/lib/bookworm-breakout/ffmpeg", "755"],
@@ -71,6 +73,7 @@ assets = [
 assets = [
   { source = "target/release/bookworm-breakout", dest = "/usr/bin/bookworm-breakout", mode = "755" },
   { source = "target/release/bookworm-breakout-gui", dest = "/usr/bin/bookworm-breakout-gui", mode = "755" },
+  { source = "target/release/bookworm-breakout-signin", dest = "/usr/lib/bookworm-breakout/bookworm-breakout-signin", mode = "755" },
   { source = "assets/bookworm-breakout.desktop", dest = "/usr/share/applications/io.github.mottipython.BookwormBreakout.desktop", mode = "644" },
   { source = "assets/bookworm-breakout.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg", mode = "644" },
   { source = "target/ffmpeg/ffmpeg", dest = "/usr/lib/bookworm-breakout/ffmpeg", mode = "755" },
@@ -81,6 +84,10 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 xdg-utils = "*"
+
+# Weak: the sign-in window uses it when there, and openSUSE names it differently.
+[package.metadata.generate-rpm.recommends]
+webkit2gtk4.1 = "*"
 
 [build-dependencies]
 winresource = "0.1"

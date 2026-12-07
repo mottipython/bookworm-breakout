@@ -42,7 +42,10 @@ fn bundled_dirs(exe: &Path) -> Vec<PathBuf> {
 pub fn bundled(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     let exe = env::current_exe().ok().and_then(|e| e.canonicalize().ok())?;
-    bundled_dirs(&exe).into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
+    bundled_dirs(&exe)
+        .into_iter()
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
 }
 
 /// Finds a program: first the copy shipped with the app, then PATH and the Homebrew
