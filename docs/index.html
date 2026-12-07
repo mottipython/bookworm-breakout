@@ -309,6 +309,9 @@
 sudo apt install ./bookworm-breakout_*.deb     # Debian, Ubuntu
 chmod +x Bookworm_Breakout-*.AppImage          # anything else, then run it</code></pre>
         <p>Then find <strong>Bookworm Breakout</strong> in your app menu. Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later). No FUSE needed for the AppImage.</p>
+        <p><strong>Fedora, Nobara and other dnf distros:</strong> add the repo once, and <code>dnf upgrade</code> brings every new version after that.</p>
+<pre><code>sudo curl -fsSLo /etc/yum.repos.d/bookworm-breakout.repo https://mottipython.github.io/bookworm-breakout/rpm/bookworm-breakout.repo
+sudo dnf install bookworm-breakout</code></pre>
       </div>
 
       <div class="panel" id="os-chromebook" role="tabpanel" aria-labelledby="tab-chromebook">
