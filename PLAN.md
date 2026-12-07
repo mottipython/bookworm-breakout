@@ -177,10 +177,11 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 
 ## 16. 1.6 (owner's pick 2026-12-07, IDEAS round 5)
 
-- [ ] Multi-part books play straight through (by `Book.parts` order), and the Up next queue survives a restart, saved by ASIN first (Gemini, window).
-- [ ] Notes export: `shelf::notes` (Audible notes and clips plus Bookworm bookmarks, one Markdown file per book) and `--notes FOLDER` (Claude); window button (Gemini); web download (Claude).
-- [ ] New in your series: `shelf::gaps::news`, first sight of a series is a silent baseline, store per owning account (Claude); watcher alert in the window's Keep watch (Gemini) and in bookworm-arr's watcher (Claude).
-- [ ] bookworm-arr player parity: speed per book saved with the spot, parts in a row, Media Session controls, a save after each seek so re-listening counts (Claude).
-- [ ] bookworm-arr sleep timer: minutes or end of chapter, with a fade (Claude).
-- [ ] Debug party 1.6, then the 1.6.0 cut on the owner's word.
+- [x] Multi-part books play straight through (by `Book.parts` order), and the Up next queue survives a restart, saved by ASIN first (Gemini, window).
+- [x] Notes export: `shelf::notes` (Audible notes and clips plus Bookworm bookmarks, one Markdown file per book) and `--notes FOLDER` (Claude); window button (Gemini); web download (Claude).
+- [x] New in your series: `shelf::gaps::news`, first sight of a series is a silent baseline, store per owning account (Claude); watcher alert in the window's Keep watch (Gemini) and in bookworm-arr's watcher (Claude).
+- [x] bookworm-arr player parity: speed per book saved with the spot, parts in a row, Media Session controls, a save after each seek so re-listening counts (Claude).
+- [x] bookworm-arr sleep timer: minutes or end of chapter, with a fade (Claude).
+- [x] Debug party 1.6: Claude found no bugs in the window work (one nit, fixed); Gemini found 6 in Claude's core and bookworm-arr code, all fixed (REVIEW.md).
+- [ ] 1.6.0 cut (owner 2026-12-07: "push it"): Gemini writes the README and site "New in 1.6"; Claude does versions, box art, CLI lines, CONTEXT, bookworm-arr.
 

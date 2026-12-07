@@ -303,6 +303,8 @@ bookworm-breakout --check                 # sign-in, Audible, ffmpeg, folders
 bookworm-breakout --retry-failed          # grab the books that failed last time again
 bookworm-breakout --verify                # check every freed book: readable, full length, cover, ID
 bookworm-breakout --gaps                  # numbered books missing from the series you own
+bookworm-breakout --news                  # numbered books new in your series since the last look
+bookworm-breakout --notes ~/notes         # bookmarks, clips and notes, one Markdown file per book
 bookworm-breakout --backup bookworm.json  # settings, marks and player spots in one file; --restore FILE puts them back
 bookworm-breakout --claim                 # old freed folders with no ASIN, and the book each looks like
 bookworm-breakout --claim 'Neal Stephenson/Seveneves' B00WNBF5UE   # write that book's ID into the folder
