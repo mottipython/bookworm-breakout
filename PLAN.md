@@ -216,3 +216,32 @@ Web app (bookworm-arr, Claude): Paste and finish.
 Later, if wanted: a small browser extension that catches `maplanding` for the web app; importing the desktop sign-in into
 the web app with a password.
 
+### Gemini on the sign-in plan
+
+Overall the architecture and split look solid. Running `wry` + `tao` in a separate `bookworm-breakout-signin` binary avoids `eframe`/`winit` vs `tao` main-thread event-loop conflicts, keeps WebKitGTK out of the main GUI and CLI processes, and prevents `bookworm-arr`'s `--no-default-features` build from pulling WebKit/GUI deps (as long as the helper binary has `required-features`, like `[[bin]] name = "bookworm-breakout-gui"` in `Cargo.toml:36-38`). Checked against the code; points to settle before coding:
+
+1. **Linux / Wayland / Headless / Packaging (`Cargo.toml`, `release.yml`, `platform.rs`):**
+   - **Wayland / Chromebook WebKitGTK rendering:** on Linux Wayland/Crostini or Nvidia drivers, WebKitGTK 4.1 hardware compositing can render a blank white window unless `WEBKIT_DISABLE_DMABUF_RENDERER=1` (or software fallback) is handled when needed; also Ubuntu 22.04 CI (`release.yml:20`) needs `libwebkit2gtk-4.1-dev` added.
+   - **Headless check (`src/main.rs:87-101`):** `--sign-in` runs over SSH/Docker too. On Linux when both `DISPLAY` and `WAYLAND_DISPLAY` are empty/unset, return `Unavailable` (exit 2) before calling GTK/`tao`, so `--sign-in` falls straight back to the terminal prompt without panicking.
+   - **RPM/DEB dependencies (`Cargo.toml:44-75`):** putting `libwebkit2gtk-4.1-0` alongside `zenity` in `[package.metadata.deb] recommends` keeps minimal systems installable while desktop apt installs it. For RPM, `cargo-generate-rpm`'s `requires` would force `webkit2gtk4.1` (blocking openSUSE, where the package is `libwebkit2gtk-4_1-0`); prefer weak recommends or document it rather than hard-requiring.
+   - **Helper path lookup (`src/platform.rs:32-39`):** looking in `exe.parent()` (and `../lib/bookworm-breakout` if tucked beside `ffmpeg`, skipping `PATH`) covers `.deb`/`.rpm`, Windows stage, and `Contents/MacOS/` in `packaging/macos/bundle.sh:11` cleanly.
+
+2. **Windows & macOS details (`platform.rs`, `packaging/`):**
+   - Build `bookworm-breakout-signin` with `#![windows_subsystem = "windows"]` so spawning it doesn't flash a console window on Windows (`Stdio::piped()` still captures stdout, unlike `platform::command` console quirks). Also test the fallback when Edge WebView2 Runtime is missing (exits `2`).
+   - Treat the helper's stdout URL like a password: validate the CLI arg starts with `https://www.amazon.`, never log stdout on error, and pass only `pending.url` (which holds `code_challenge`, never `verifier`) on argv (`src/audible.rs:1192-1197`).
+
+3. **Throwaway data folder:**
+   - Good idea for clean multi-account (`Add another account`) and multi-store sign-ins so existing Amazon cookies don't interfere, even with `openid.pape.max_auth_age=0` (`src/audible.rs:1190`).
+   - Two edge cases: (a) on Windows, WebView2 locks files inside the profile dir until `WebView`/`WebContext` is dropped and background processes settle, so drop before `remove_dir_all` and ignore lock errors; (b) if the helper is killed (`Cancel`/crash), sweep leftover `bw-signin-*` temp folders on the next launch.
+
+4. **Amazon auth hurdles & navigation handler:**
+   - **Match `/ap/maplanding` on parsed host+path ONLY:** `pending.url` already contains `openid.return_to=https%3A%2F%2Fwww.amazon.{domain}%2Fap%2Fmaplanding` in its query string (`src/audible.rs:1174-1193`), so `url.contains("maplanding")` would misfire immediately. Check host `amazon.*` + path `/ap/maplanding` and `openid.oa2.authorization_code=` (matching `audible::code_from`, lines `1201-1215`) across redirects/page-load events; do not allowlist hosts broadly since Amazon routes 2FA/CVF/CAPTCHA through `*.amazon.*` and third-party puzzle iframes. Allow `target="_blank"` help/CAPTCHA links to open safely.
+   - **Passkey / stuck-webview escape hatch:** WebKitGTK 4.1 (and throwaway `WKWebView` without extensions/entitlements) cannot use browser-extension passkeys and can hit passkey or blank-page dead ends without exiting `2`. Alongside `Cancel`, the GUI should keep a small `"Use browser instead"` link that kills the helper, opens `pending.url`, and shows the paste fallback (working for both initial sign-in and `self.adding` in `main.rs:625-636`).
+
+5. **Window Cancel & core API (`main.rs`, `src/audible.rs`):**
+   - `self.job` (`main.rs:309-322`) sets `self.busy = true` and `self.cancel` (`Arc<AtomicBool>`). If `audible::sign_in_window` just blocks on `wait_with_output()`, clicking `Cancel` leaves the GUI busy with an orphaned Amazon window. Give `audible::sign_in_window` a cancel signal (e.g. `cancel: &AtomicBool` or `cancel: &dyn Fn() -> bool`) so `Cancel` kills the child process immediately and exits cleanly.
+
+6. **Web app `"Paste and finish"` (`bookworm-arr/web/app.js:667-701`, `src/api.rs:986-1005`):**
+   - Note a real bug in `bookworm-arr/src/api.rs:987`: `sign_in_finish` calls `lock(&self.pending).take()` *before* checking `audible::code_from(address)`. If `"Paste and finish"` submits unrelated text from the clipboard (e.g. stale password/link), `self.pending` is wiped and the user must restart sign-in. Validate `openid.oa2.authorization_code=` in JS before calling `signin/finish` (and/or only `.take()` in `api.rs` after `code_from` succeeds).
+   - If `navigator.clipboard.readText()` rejects (`NotAllowedError` in Firefox/Safari prompts), show an inline paste hint and focus `#landing` without hiding `#sign-in-steps`. Also check `navigator.clipboard && navigator.clipboard.readText` alongside `window.isSecureContext`.
+
