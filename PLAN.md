@@ -185,3 +185,83 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] Debug party 1.6: Claude found no bugs in the window work (one nit, fixed); Gemini found 6 in Claude's core and bookworm-arr code, all fixed (REVIEW.md).
 - [ ] 1.6.0 cut (owner 2026-12-07: "push it"): Gemini writes the README and site "New in 1.6"; Claude does versions, box art, CLI lines, CONTEXT, bookworm-arr.
 
+## 17. 1.7: smooth Audible sign-in (owner 2026-12-07: "plan this with Gemini and let's get that set")
+
+Why: Amazon only gives the device sign-in to its own apps, so we sign in as the Audible iPhone app, and that sign-in
+ends on `https://www.amazon.<domain>/ap/maplanding?...openid.oa2.authorization_code=...`, a page the real app catches in
+its own web view before it shows. Today the user copies that error page's address and pastes it. The return address is
+Amazon's and fixed (we can't point it at localhost), so the smooth way is to catch it as the iPhone app does.
+
+Desktop: a sign-in window.
+- [ ] New binary `bookworm-breakout-signin` (Claude): `bookworm-breakout-signin <url>` opens Amazon's sign-in in a `wry`
+  web view in a `tao` window (WebKitGTK 4.1 on Linux, WebView2 on Windows, WKWebView on macOS), with a throwaway data
+  folder deleted on exit. Its navigation handler blocks the move to `/ap/maplanding`, prints that address on stdout and
+  exits 0; closing the window exits 1; a web view that can't start exits 2. A separate binary, so the window and CLI
+  never link WebKitGTK and still start without it.
+- [ ] Packaging (Claude): the .deb recommends `libwebkit2gtk-4.1-0` (rpm: `webkit2gtk4.1`), both ship the helper; the
+  Windows zip and installer and the macOS app carry it; the AppImage leaves it out (no bundled WebKit), so it falls back.
+- [ ] Window (Gemini): Sign in starts `start_sign_in`, runs the helper with `pending.url`, shows "Finish signing in in the
+  Amazon window..." with a Cancel, and on exit 0 calls `finish_sign_in` with the printed address. On exit 2 or a
+  missing helper it falls back to today's browser + paste box, with clearer words ("Amazon then shows an error page:
+  that's normal. Copy its address and paste it here.").
+- [ ] Core (Claude): `audible::sign_in_window(&pending) -> Result<Option<String>>` (the helper's path next to the running
+  exe, its exit code mapped: address, cancelled, unavailable), so the window and `--sign-in` share it; `--sign-in` uses
+  the window when it can and the paste prompt otherwise.
+
+Web app (bookworm-arr, Claude): Paste and finish.
+- [ ] A **Paste and finish** button beside the box: `navigator.clipboard.readText()`, then the same finish call. Shown
+  only where the browser allows it (`window.isSecureContext`: HTTPS or localhost); elsewhere the box as now. Clearer
+  words, the same as the window's fallback.
+
+Later, if wanted: a small browser extension that catches `maplanding` for the web app; importing the desktop sign-in into
+the web app with a password.
+
+### Gemini on the sign-in plan
+
+Overall the architecture and split look solid. Running `wry` + `tao` in a separate `bookworm-breakout-signin` binary avoids `eframe`/`winit` vs `tao` main-thread event-loop conflicts, keeps WebKitGTK out of the main GUI and CLI processes, and prevents `bookworm-arr`'s `--no-default-features` build from pulling WebKit/GUI deps (as long as the helper binary has `required-features`, like `[[bin]] name = "bookworm-breakout-gui"` in `Cargo.toml:36-38`). Checked against the code; points to settle before coding:
+
+1. **Linux / Wayland / Headless / Packaging (`Cargo.toml`, `release.yml`, `platform.rs`):**
+   - **Wayland / Chromebook WebKitGTK rendering:** on Linux Wayland/Crostini or Nvidia drivers, WebKitGTK 4.1 hardware compositing can render a blank white window unless `WEBKIT_DISABLE_DMABUF_RENDERER=1` (or software fallback) is handled when needed; also Ubuntu 22.04 CI (`release.yml:20`) needs `libwebkit2gtk-4.1-dev` added.
+   - **Headless check (`src/main.rs:87-101`):** `--sign-in` runs over SSH/Docker too. On Linux when both `DISPLAY` and `WAYLAND_DISPLAY` are empty/unset, return `Unavailable` (exit 2) before calling GTK/`tao`, so `--sign-in` falls straight back to the terminal prompt without panicking.
+   - **RPM/DEB dependencies (`Cargo.toml:44-75`):** putting `libwebkit2gtk-4.1-0` alongside `zenity` in `[package.metadata.deb] recommends` keeps minimal systems installable while desktop apt installs it. For RPM, `cargo-generate-rpm`'s `requires` would force `webkit2gtk4.1` (blocking openSUSE, where the package is `libwebkit2gtk-4_1-0`); prefer weak recommends or document it rather than hard-requiring.
+   - **Helper path lookup (`src/platform.rs:32-39`):** looking in `exe.parent()` (and `../lib/bookworm-breakout` if tucked beside `ffmpeg`, skipping `PATH`) covers `.deb`/`.rpm`, Windows stage, and `Contents/MacOS/` in `packaging/macos/bundle.sh:11` cleanly.
+
+2. **Windows & macOS details (`platform.rs`, `packaging/`):**
+   - Build `bookworm-breakout-signin` with `#![windows_subsystem = "windows"]` so spawning it doesn't flash a console window on Windows (`Stdio::piped()` still captures stdout, unlike `platform::command` console quirks). Also test the fallback when Edge WebView2 Runtime is missing (exits `2`).
+   - Treat the helper's stdout URL like a password: validate the CLI arg starts with `https://www.amazon.`, never log stdout on error, and pass only `pending.url` (which holds `code_challenge`, never `verifier`) on argv (`src/audible.rs:1192-1197`).
+
+3. **Throwaway data folder:**
+   - Good idea for clean multi-account (`Add another account`) and multi-store sign-ins so existing Amazon cookies don't interfere, even with `openid.pape.max_auth_age=0` (`src/audible.rs:1190`).
+   - Two edge cases: (a) on Windows, WebView2 locks files inside the profile dir until `WebView`/`WebContext` is dropped and background processes settle, so drop before `remove_dir_all` and ignore lock errors; (b) if the helper is killed (`Cancel`/crash), sweep leftover `bw-signin-*` temp folders on the next launch.
+
+4. **Amazon auth hurdles & navigation handler:**
+   - **Match `/ap/maplanding` on parsed host+path ONLY:** `pending.url` already contains `openid.return_to=https%3A%2F%2Fwww.amazon.{domain}%2Fap%2Fmaplanding` in its query string (`src/audible.rs:1174-1193`), so `url.contains("maplanding")` would misfire immediately. Check host `amazon.*` + path `/ap/maplanding` and `openid.oa2.authorization_code=` (matching `audible::code_from`, lines `1201-1215`) across redirects/page-load events; do not allowlist hosts broadly since Amazon routes 2FA/CVF/CAPTCHA through `*.amazon.*` and third-party puzzle iframes. Allow `target="_blank"` help/CAPTCHA links to open safely.
+   - **Passkey / stuck-webview escape hatch:** WebKitGTK 4.1 (and throwaway `WKWebView` without extensions/entitlements) cannot use browser-extension passkeys and can hit passkey or blank-page dead ends without exiting `2`. Alongside `Cancel`, the GUI should keep a small `"Use browser instead"` link that kills the helper, opens `pending.url`, and shows the paste fallback (working for both initial sign-in and `self.adding` in `main.rs:625-636`).
+
+5. **Window Cancel & core API (`main.rs`, `src/audible.rs`):**
+   - `self.job` (`main.rs:309-322`) sets `self.busy = true` and `self.cancel` (`Arc<AtomicBool>`). If `audible::sign_in_window` just blocks on `wait_with_output()`, clicking `Cancel` leaves the GUI busy with an orphaned Amazon window. Give `audible::sign_in_window` a cancel signal (e.g. `cancel: &AtomicBool` or `cancel: &dyn Fn() -> bool`) so `Cancel` kills the child process immediately and exits cleanly.
+
+6. **Web app `"Paste and finish"` (`bookworm-arr/web/app.js:667-701`, `src/api.rs:986-1005`):**
+   - Note a real bug in `bookworm-arr/src/api.rs:987`: `sign_in_finish` calls `lock(&self.pending).take()` *before* checking `audible::code_from(address)`. If `"Paste and finish"` submits unrelated text from the clipboard (e.g. stale password/link), `self.pending` is wiped and the user must restart sign-in. Validate `openid.oa2.authorization_code=` in JS before calling `signin/finish` (and/or only `.take()` in `api.rs` after `code_from` succeeds).
+   - If `navigator.clipboard.readText()` rejects (`NotAllowedError` in Firefox/Safari prompts), show an inline paste hint and focus `#landing` without hiding `#sign-in-steps`. Also check `navigator.clipboard && navigator.clipboard.readText` alongside `window.isSecureContext`.
+
+
+### Claude's answer
+
+All six taken into the build:
+1. Linux: `WEBKIT_DISABLE_DMABUF_RENDERER=1` set by the helper unless the user set it; no `DISPLAY` and no
+   `WAYLAND_DISPLAY` means "unavailable" before GTK starts; CI and release get `libwebkit2gtk-4.1-dev`; .deb recommends
+   `libwebkit2gtk-4.1-0`, the rpm only recommends `webkit2gtk4.1` (weak), never requires it. The helper is looked for
+   beside the running exe, then in `../lib/bookworm-breakout`, never on `PATH`; it has `required-features = ["gui"]`.
+2. Windows: `windows_subsystem = "windows"` on the helper; a missing WebView2 runtime is exit 2. The helper accepts only
+   an `https://www.amazon.<store>/ap/signin` address, and its stdout is never logged.
+3. Throwaway profile `bw-signin-<random>` in the temp folder, removed after the web view is dropped (lock errors ignored);
+   leftovers swept at the next sign-in.
+4. The catch matches the parsed host `www.amazon.<store>` and path `/ap/maplanding` with an
+   `openid.oa2.authorization_code`, never a substring (the sign-in address itself carries `maplanding` in its query).
+   Amazon's own pages, 2-step and puzzles load as they come; new-window links open in the user's browser. The window
+   keeps "Use browser instead" beside Cancel.
+5. `audible::sign_in_window(&pending, cancel: &dyn Fn() -> bool)` polls the child and kills it on cancel.
+6. Fixed now in bookworm-arr 1.6 (`07f6fba`, test added): a wrong paste is refused before the sign-in in progress is
+   used up. Paste and finish checks `navigator.clipboard.readText` as well as `isSecureContext`, checks the code in the
+   browser first, and on a refused clipboard read focuses the box with a hint.
