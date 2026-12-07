@@ -1,6 +1,6 @@
 [package]
 name = "bookworm-breakout"
-version = "1.5.1"
+version = "1.6.0"
 edition = "2024"
 
 description = "Download your own Audible books and convert them to M4B for Audiobookshelf"

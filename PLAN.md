@@ -183,7 +183,7 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] bookworm-arr player parity: speed per book saved with the spot, parts in a row, Media Session controls, a save after each seek so re-listening counts (Claude).
 - [x] bookworm-arr sleep timer: minutes or end of chapter, with a fade (Claude).
 - [x] Debug party 1.6: Claude found no bugs in the window work (one nit, fixed); Gemini found 6 in Claude's core and bookworm-arr code, all fixed (REVIEW.md).
-- [ ] 1.6.0 cut (owner 2026-12-07: "push it"): Gemini writes the README and site "New in 1.6"; Claude does versions, box art, CLI lines, CONTEXT, bookworm-arr.
+- [x] 1.6.0 cut 2026-12-07 (owner: "push it"): Gemini writes the README and site "New in 1.6"; Claude does versions, box art, CLI lines, CONTEXT, bookworm-arr.
 
 ## 17. 1.7: smooth Audible sign-in (owner 2026-12-07: "plan this with Gemini and let's get that set")
 
