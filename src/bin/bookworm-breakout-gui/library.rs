@@ -1,7 +1,7 @@
 //! The shelf: fetching the book list and covers, drawing it, and downloading.
 use crate::{App, Msg, Send, theme::*};
 pub use bookworm_breakout::shelf::*;
-use bookworm_breakout::{Meta, asin_of, audible, book_dir, clean, is_book, platform, rebust, trash_locked};
+use bookworm_breakout::{Meta, asin_of, audible, clean, is_book, platform, rebust, trash_locked};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
@@ -256,10 +256,12 @@ impl App {
             return;
         }
         self.stats_card(ui);
+        self.unclaimed_line(ui);
         let shown = self.shown_indices();
         self.toolbar(ui, &shown);
         self.edit_window(ui.ctx());
         self.chapter_window(ui.ctx());
+        self.claim_window(ui.ctx());
         let auto_expand = !self.filter.trim().is_empty();
         let items = build_shelf_items(&self.books, &shown, &self.open_shows, auto_expand);
         card(ui, ORANGE, |ui| {
@@ -278,12 +280,13 @@ impl App {
                         match &items[row_idx] {
                             ShelfItem::Show {
                                 name,
+                                id,
                                 episodes,
                                 expanded,
                             } => {
                                 let cover = episodes.first().and_then(|&i| self.covers.get(&self.books[i].asin));
                                 if show_row(ui, &mut self.books, name, episodes, *expanded, cover) {
-                                    toggle_show = Some(name.clone());
+                                    toggle_show = Some(id.clone());
                                 }
                             }
                             ShelfItem::Book(i) => {
@@ -305,20 +308,37 @@ impl App {
                         }
                     }
                 });
-            if let Some(name) = toggle_show
-                && !self.open_shows.remove(&name)
+            if let Some(id) = toggle_show
+                && !self.open_shows.remove(&id)
             {
-                self.open_shows.insert(name);
+                self.open_shows.insert(id);
             }
             if let Some(i) = listen {
-                let (asin, title) = (self.books[i].asin.clone(), self.books[i].meta.title.clone());
+                let folders = crate::library::freed_folders(Path::new(&self.output));
+                let book = &self.books[i];
+                let asin = bookworm_breakout::shelf::freed_asin(book, &folders)
+                    .unwrap_or(&book.asin)
+                    .to_owned();
+                let title = book.meta.title.clone();
                 self.tab = crate::Tab::Listen;
                 self.player
                     .open_book(ui.ctx(), &self.output, &asin, &title, &mut self.log);
             }
             if let Some(i) = open_folder_idx {
-                let dir = book_folder(Path::new(&self.output), &self.options.template, &self.books[i].meta);
-                platform::open_folder(&dir);
+                let book = &self.books[i];
+                let folders = crate::library::freed_folders(Path::new(&self.output));
+                let asin = &book.asin;
+                match bookworm_breakout::shelf::freed_asin(book, &folders) {
+                    // A book freed in parts opens the folder holding its "Part n" folders.
+                    Some(found) if found != asin => {
+                        platform::open_folder(folders[found].parent().unwrap_or(&folders[found]))
+                    }
+                    Some(found) => platform::open_folder(&folders[found]),
+                    None => self.log.push(format!(
+                        "Can't find its folder: no metadata.opf with ASIN {asin} in {}.",
+                        self.output
+                    )),
+                }
             }
         });
     }
@@ -474,13 +494,29 @@ impl App {
         let picked = self.books.iter().filter(|b| b.picked).count();
         ui.horizontal_wrapped(|ui| {
             if primary(ui, &format!("Grab & bust out ({picked})")) && picked > 0 {
-                self.grab(ui.ctx(), true);
+                self.start_grab(ui.ctx(), true);
             }
             if ui.button("Just grab").clicked() && picked > 0 {
-                self.grab(ui.ctx(), false);
+                self.start_grab(ui.ctx(), false);
             }
             if ui.button("Grab the new stuff").clicked() {
                 self.sync(ui.ctx());
+            }
+            let (failed_n, failed_tip) = failed_count_and_tip(&self.books, &self.failures);
+            if failed_n > 0
+                && ui
+                    .add_enabled(!self.busy, egui::Button::new(format!("Retry failed ({failed_n})")))
+                    .on_hover_text(failed_tip)
+                    .clicked()
+            {
+                let count = pick_failed(&mut self.books);
+                if count > 0 {
+                    self.log.push(format!("Picked {count} book(s) from the failed list."));
+                    self.start_grab(ui.ctx(), true);
+                } else {
+                    self.refresh_failures();
+                    self.log.push("Nothing left to retry.".into());
+                }
             }
             let shown_owned: Vec<usize> = shown.iter().copied().filter(|&i| !self.books[i].wished).collect();
             let owned_total = self.books.iter().filter(|b| !b.wished).count();
@@ -602,7 +638,7 @@ impl App {
             0 => self.log.push("Nothing new. You've freed them all, you menace.".into()),
             n => {
                 self.log.push(format!("{n} new book(s) spotted."));
-                self.grab(ctx, true);
+                self.start_grab(ctx, true);
             }
         }
     }
@@ -625,6 +661,8 @@ enum ShelfItem {
     Book(usize),
     Show {
         name: String,
+        /// The show's ASIN, which keeps it open or shut.
+        id: String,
         episodes: Vec<usize>,
         expanded: bool,
     },
@@ -643,15 +681,16 @@ fn build_shelf_items(
             items.push(ShelfItem::Book(i));
         }
     }
-    for (name, episodes) in by_show(books) {
+    for (name, id, episodes) in by_show(books) {
         let filtered: Vec<usize> = episodes.into_iter().filter(|i| shown_set.contains(i)).collect();
         if filtered.is_empty() {
             continue;
         }
-        let expanded = auto_expand || open_shows.contains(&name);
+        let expanded = auto_expand || open_shows.contains(&id);
         let expand_list = expanded.then(|| filtered.clone());
         items.push(ShelfItem::Show {
             name,
+            id,
             episodes: filtered,
             expanded,
         });
@@ -923,29 +962,6 @@ fn storage_summary(st: &SourceStorage) -> String {
     parts.join("  ·  ")
 }
 
-fn book_folder(out: &Path, template: &str, meta: &Meta) -> PathBuf {
-    let dir = book_dir(out, template, meta);
-    if dir.is_dir() {
-        return dir;
-    }
-    if let Some(parent) = dir.parent() {
-        let prefix = format!("{} Part ", clean(&meta.title));
-        if let Ok(entries) = fs::read_dir(parent)
-            && let Some(part) = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_dir())
-                .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
-        {
-            return part;
-        }
-        if parent.is_dir() {
-            return parent.to_path_buf();
-        }
-    }
-    out.to_path_buf()
-}
-
 fn grabbed_files(dir: &Path, asin: &str) -> Vec<PathBuf> {
     if asin.is_empty() {
         return Vec::new();
@@ -1016,6 +1032,25 @@ fn add_tags(existing: &mut Vec<String>, new: &[String]) {
     }
 }
 
+pub(crate) fn failed_count_and_tip(books: &[Book], failures: &[(String, String)]) -> (usize, String) {
+    let mut lines = Vec::new();
+    for (asin, why) in failures {
+        if let Some(book) = books.iter().find(|b| !b.wished && !b.freed && b.asin == *asin) {
+            lines.push(format!("• {}: {why}", book.meta.title));
+        }
+    }
+    let count = lines.len();
+    if count == 0 {
+        return (0, String::new());
+    }
+    let more = count.saturating_sub(8);
+    lines.truncate(8);
+    if more > 0 {
+        lines.push(format!("… and {more} more"));
+    }
+    (count, format!("Pick and retry failed books:\n{}", lines.join("\n")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,7 +1081,7 @@ mod tests {
             freed: false,
             wished,
             store: "com".into(),
-            show: String::new(),
+            ..Book::default()
         };
         if hidden {
             book.mark.hidden = true;
@@ -1163,21 +1198,6 @@ mod tests {
     }
 
     #[test]
-    fn book_folder_falls_back_to_part_or_parent() {
-        let dir = std::env::temp_dir().join(format!("bookworm-folder-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let part = dir.join("Author").join("Saga Part 1");
-        fs::create_dir_all(&part).unwrap();
-        let meta = Meta {
-            title: "Saga".into(),
-            author: "Author".into(),
-            ..Meta::default()
-        };
-        assert_eq!(book_folder(&dir, "{author}/{title}", &meta), part);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn grabbed_files_finds_asin_audio_and_ignores_sidecars() {
         let dir = std::env::temp_dir().join(format!("bookworm-grabbed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1199,9 +1219,11 @@ mod tests {
         book.added = "2024".into();
         let mut ep1 = sample("E1", "Ep Old", false, false);
         ep1.show = "The Show".into();
+        ep1.show_asin = "S1".into();
         ep1.added = "2023".into();
         let mut ep2 = sample("E2", "Ep New", false, false);
         ep2.show = "The Show".into();
+        ep2.show_asin = "S1".into();
         ep2.added = "2025".into();
         let books = [book, ep1, ep2];
         let shown = [0, 1, 2];
@@ -1211,11 +1233,11 @@ mod tests {
         assert!(matches!(collapsed[0], ShelfItem::Book(0)));
         assert!(matches!(
             &collapsed[1],
-            ShelfItem::Show { name, episodes, expanded } if name == "The Show" && episodes == &[2, 1] && !expanded
+            ShelfItem::Show { name, id, episodes, expanded } if name == "The Show" && id == "S1" && episodes == &[2, 1] && !expanded
         ));
 
         let mut open = HashSet::new();
-        open.insert("The Show".into());
+        open.insert("S1".into());
         let expanded = build_shelf_items(&books, &shown, &open, false);
         assert_eq!(expanded.len(), 4);
         assert!(matches!(expanded[2], ShelfItem::Book(2)));
@@ -1240,5 +1262,27 @@ mod tests {
         let text = storage_summary(&st);
         assert!(text.contains("2.0 MB in 3 file(s) (1.0 MB already freed)"));
         assert!(text.contains("Stale .part: 512 KB (1 file(s))"));
+    }
+
+    #[test]
+    fn failed_count_and_tip_skips_wished_or_freed_books() {
+        let mut freed_book = sample("B2", "Already Freed", false, false);
+        freed_book.freed = true;
+        let books = vec![
+            sample("B1", "Waiting", false, false),
+            freed_book,
+            sample("B3", "Wishlist", false, true),
+        ];
+        let failures = vec![
+            ("B1".into(), "timeout".into()),
+            ("B2".into(), "old error".into()),
+            ("B3".into(), "not owned".into()),
+            ("B9".into(), "gone".into()),
+        ];
+        let (count, tip) = failed_count_and_tip(&books, &failures);
+        assert_eq!(count, 1);
+        assert!(tip.contains("Waiting: timeout"));
+        assert!(!tip.contains("Already Freed"));
+        assert!(!tip.contains("Wishlist"));
     }
 }

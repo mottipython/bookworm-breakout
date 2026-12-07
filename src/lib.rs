@@ -745,7 +745,22 @@ pub fn convert(
     } else {
         dir.join(format!("{title}.{ext}"))
     };
+    // One folder holds one book: its metadata.opf names one ASIN, so another book's folder is off limits.
+    if let Some(other) = read_asin(&dir).filter(|a| *a != meta.asin) {
+        return Err(format!(
+            "{} already holds another book (ASIN {other}). Add {{title}}, {{series}} or {{sequence}} to the folder pattern.",
+            dir.display()
+        ));
+    }
     if target.exists() {
+        // Only this book's own earlier copy counts as done; a different book with the same name doesn't.
+        if meta.asin.is_empty() || read_asin(&dir).as_deref() != Some(meta.asin.as_str()) {
+            return Err(format!(
+                "{} is already there and isn't this book's (ASIN {}). Add {{series}} or {{sequence}} to the folder or file name pattern.",
+                target.display(),
+                if meta.asin.is_empty() { "unknown" } else { &meta.asin }
+            ));
+        }
         let line = format!("skip  {} (exists)", target.display());
         return Ok(with_copy(line, &dir, out, options));
     }
@@ -1558,6 +1573,40 @@ mod merge_tests {
         );
         assert_ne!(fs::read(&freed).unwrap(), b"old copy");
         assert!(!out.join("A/T/T.m4b.old").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn never_frees_a_book_into_another_books_folder() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-shared-{}", std::process::id()));
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let input = dir.join("in.mp3");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "quiet", "-f", "lavfi", "-i", "sine=duration=2"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let options = Options {
+            template: "{author}".into(),
+            ..Options::default()
+        };
+        let meta = |asin: &str, title: &str| Meta {
+            asin: asin.into(),
+            title: title.into(),
+            author: "Same Author".into(),
+            ..Meta::default()
+        };
+        convert(&input, &out, None, &options, &meta("B000000001", "One"), &|_| true).unwrap();
+        let second = convert(&input, &out, None, &options, &meta("B000000002", "Two"), &|_| true);
+        assert!(second.unwrap_err().contains("another book (ASIN B000000001)"));
+        assert_eq!(read_asin(&out.join("Same Author")).as_deref(), Some("B000000001"));
+        assert!(!out.join("Same Author/Two.m4b").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

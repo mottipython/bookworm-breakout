@@ -175,7 +175,7 @@ pub fn paint_poster_body(ui: &mut egui::Ui, stats: &Stats, art: Option<&Art>) {
             .complete_series
             .iter()
             .take(5)
-            .map(|s| format!("{} ({})", s.name, s.count))
+            .map(|s| format!("{} (1-{})", s.name, s.count))
             .collect();
         let extra = stats.complete_series.len().saturating_sub(5);
         let tail = if extra > 0 {
@@ -185,7 +185,7 @@ pub fn paint_poster_body(ui: &mut egui::Ui, stats: &Stats, art: Option<&Art>) {
         };
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("Complete series: {}{tail}", series_line.join(" · ")))
+                egui::RichText::new(format!("Series with no gaps: {}{tail}", series_line.join(" · ")))
                     .small()
                     .color(PINK),
             )
@@ -218,9 +218,9 @@ impl App {
         let mut toggle = false;
         let mut save_png = false;
         card(ui, PINK, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Your shelf in numbers").color(ORANGE).strong());
-                ui.colored_label(MUTED, summary);
+                // Buttons first, from the right; the summary gets what's left and is cut short to fit.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(self.stats_shot.is_none(), egui::Button::new("Save as picture"))
@@ -233,6 +233,9 @@ impl App {
                     if ui.button(label).clicked() {
                         toggle = true;
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(summary).color(MUTED)).truncate());
+                    });
                 });
             });
             if self.show_stats {

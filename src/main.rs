@@ -19,6 +19,11 @@ const USAGE: &str =
        bookworm-breakout --sync                    download and free everything new, as the watcher does
        bookworm-breakout --export FILE.csv|FILE.html|FILE-bookmarks.csv
        bookworm-breakout --check                   test the sign-in, Audible, ffmpeg and folders
+       bookworm-breakout --claim                   list folders that hold a book but no ID, with a guess
+       bookworm-breakout --claim FOLDER ASIN       say which book a folder holds (writes its metadata.opf)
+       bookworm-breakout --retry-failed            try again the books that failed last time
+       bookworm-breakout --backup FILE             save settings, marks and player spots in one file
+       bookworm-breakout --restore FILE            put a backup's files back (the Audible sign-in isn't in it)
 The shelf commands use the folders and format saved by the window.
   --mp3              re-encode to MP3 (default: M4B, no re-encoding)
   --split            one file per chapter
@@ -49,7 +54,7 @@ impl Report for Console {
 /// The shelf as the window sees it: Audible's list with what's on disk marked.
 fn shelf_now(s: &settings::Settings) -> Result<Vec<Book>> {
     let mut books = shelf::fetch_list()?;
-    shelf::refresh(&mut books, &s.source, &s.output, &s.template);
+    shelf::refresh(&mut books, &s.source, &s.output);
     Ok(books)
 }
 
@@ -61,7 +66,11 @@ fn grab(s: &settings::Settings, books: &[Book]) -> bool {
         .map(|b| (b.asin.clone(), b.meta.title.clone()))
         .collect();
     let (options, metas, abs) = (s.options(), shelf::metas(books), s.shelf());
-    let convert = Some((Path::new(&s.output), &options, &metas, &abs));
+    let output = Path::new(&s.output);
+    for line in shelf::preflight::check(books, Path::new(&s.source), Some(output), &options, s.small_downloads) {
+        println!("Heads up: {line}");
+    }
+    let convert = Some((output, &options, &metas, &abs));
     let tally = shelf::grab_books(&Console, &picked, Path::new(&s.source), s.small_downloads, convert);
     println!("{}", tally.summary(picked.len()));
     tally.failed == 0 && !tally.cancelled
@@ -123,6 +132,39 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
             }
             return Ok(Some(grab(&s, &books)));
         }
+        "--claim" => {
+            let books = shelf_now(&s)?;
+            match rest {
+                [] => {
+                    let found = shelf::claim::unclaimed(&books, Path::new(&s.output), &s.template);
+                    if found.is_empty() {
+                        println!("Every folder with a book in it has its ID.");
+                    }
+                    for u in found {
+                        let guess = u
+                            .suggested
+                            .and_then(|a| shelf::claim::meta_for(&books, &a))
+                            .map_or("no guess".into(), |m| format!("looks like {} ({})", m.title, m.asin));
+                        println!("{}\t{guess}", u.folder.display());
+                    }
+                }
+                [folder, asin] => {
+                    let meta = shelf::claim::meta_for(&books, asin)
+                        .ok_or("that ASIN isn't a book or part on your shelf; --claim shows guesses")?;
+                    shelf::claim::claim(Path::new(folder), &meta)?;
+                    println!("{folder} is {} now.", meta.title);
+                }
+                _ => return Err(USAGE.into()),
+            }
+        }
+        "--retry-failed" => {
+            let mut books = shelf_now(&s)?;
+            if shelf::pick_failed(&mut books) == 0 {
+                println!("Nothing failed last time.");
+                return Ok(Some(true));
+            }
+            return Ok(Some(grab(&s, &books)));
+        }
         "--export" => {
             let [file] = rest else { return Err(USAGE.into()) };
             let books = shelf_now(&s)?;
@@ -139,6 +181,17 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
             };
             fs::write(file, text).map_err(|e| format!("{file}: {e}"))?;
             println!("Exported to {file}");
+        }
+        "--backup" => {
+            let [file] = rest else { return Err(USAGE.into()) };
+            let count = shelf::backup::save(Path::new(file))?;
+            println!("Saved {count} files to {file}. It can hold your Audiobookshelf token: keep it safe.");
+        }
+        "--restore" => {
+            let [file] = rest else { return Err(USAGE.into()) };
+            for line in shelf::backup::restore(Path::new(file))? {
+                println!("{line}");
+            }
         }
         "--check" => {
             let mut ok = true;

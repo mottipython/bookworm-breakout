@@ -1,6 +1,6 @@
 //! A small player for freed books that remembers where you stopped.
 use crate::{library, media, theme::*};
-use bookworm_breakout::{audible, clean, platform, probe, read_asin};
+use bookworm_breakout::{audible, platform, probe, read_asin};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -27,11 +27,11 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn start(file: &Path, from: f64, speed: f32) -> Result<Self, String> {
+    fn start(file: &Path, from: f64, speed: f32, level_voices: bool) -> Result<Self, String> {
         let mut child = platform::command(platform::tool("ffmpeg"))
             .args(["-nostdin", "-v", "error", "-ss", &format!("{from:.3}"), "-i"])
             .arg(file)
-            .args(["-map", "0:a:0", "-af", &atempo_filter(speed)])
+            .args(["-map", "0:a:0", "-af", &audio_filter(speed, level_voices)])
             .args(["-ac", "2", "-ar", &RATE.to_string(), "-f", "f32le", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -198,14 +198,20 @@ pub struct Player {
     entries: Vec<Entry>,
     scanned_from: Option<PathBuf>,
     filter: String,
+    chapter_filter: String,
+    bookmark_filter: String,
     // The device must outlive the player that feeds it.
     device: Option<(rodio::MixerDeviceSink, rodio::Player)>,
     track: Option<Track>,
     speed: f32,
     volume: f32,
+    level_voices: bool,
     scrub: Option<f64>,
     positions: HashMap<String, f64>,
     saved_at: Instant,
+    /// Seconds heard since the last save, for the listening diary.
+    heard: f64,
+    last_tick: Instant,
     sleep: Sleep,
     /// Why playback was last paused, so resuming can step back 5–15 s.
     paused: Option<PauseReason>,
@@ -252,6 +258,18 @@ fn positions_file() -> PathBuf {
 
 fn speeds_file() -> PathBuf {
     crate::config_dir().join("speeds")
+}
+
+fn voices_file() -> PathBuf {
+    crate::config_dir().join("voices")
+}
+
+fn load_level_voices() -> bool {
+    fs::read_to_string(voices_file()).is_ok_and(|s| matches!(s.trim(), "1" | "true" | "on"))
+}
+
+fn save_level_voices(enabled: bool) {
+    write_atomic(&voices_file(), if enabled { "1\n" } else { "0\n" });
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -416,6 +434,15 @@ fn format_bookmark_line(path: &str, bm: &Bookmark) -> String {
     }
 }
 
+fn load_positions() -> HashMap<String, f64> {
+    fs::read_to_string(positions_file())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(secs, path)| Some((path.to_owned(), secs.parse().ok()?)))
+        .collect()
+}
+
 fn load_bookmarks() -> HashMap<String, Vec<Bookmark>> {
     let mut marks: HashMap<String, Vec<Bookmark>> = HashMap::new();
     let text = fs::read_to_string(bookmarks_file()).unwrap_or_default();
@@ -446,23 +473,23 @@ fn round(ui: &mut egui::Ui, text: &str, tip: &str) -> bool {
 
 impl Player {
     pub fn new() -> Self {
-        let text = fs::read_to_string(positions_file()).unwrap_or_default();
-        let positions = text
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .filter_map(|(secs, path)| Some((path.to_owned(), secs.parse().ok()?)))
-            .collect();
+        let positions = load_positions();
         Self {
             entries: Vec::new(),
             scanned_from: None,
             filter: String::new(),
+            chapter_filter: String::new(),
+            bookmark_filter: String::new(),
             device: None,
             track: None,
             speed: 1.0,
             volume: 1.0,
+            level_voices: load_level_voices(),
             scrub: None,
             positions,
             saved_at: Instant::now(),
+            heard: 0.0,
+            last_tick: Instant::now(),
             sleep: Sleep::Off,
             paused: None,
             bookmarks: load_bookmarks(),
@@ -581,14 +608,14 @@ impl Player {
         }
     }
 
-    /// Opens a freed library book by ASIN (or title fallback) and resumes where it left off.
+    /// Opens a freed library book by ASIN and resumes where it left off.
     pub fn open_book(&mut self, ctx: &egui::Context, output: &str, asin: &str, title: &str, log: &mut Vec<String>) {
         let root = Path::new(output);
         self.ensure_scanned(root);
-        let found = find_entry(&self.entries, asin, title).or_else(|| {
+        let found = find_entry(&self.entries, asin).or_else(|| {
             // Re-scan if missing in case the book was just freed since our last scan.
             self.scan_into_entries(root, false);
-            find_entry(&self.entries, asin, title)
+            find_entry(&self.entries, asin)
         });
         let Some(i) = found else {
             log.push(format!("Couldn't find \"{title}\" in {output}. Try Rescan."));
@@ -657,6 +684,18 @@ impl Player {
         self.device.as_ref().is_some_and(|(_, p)| !p.is_paused() && !p.empty())
     }
 
+    /// After a restore: stops playing without saving, so the restored spots aren't overwritten,
+    /// and reads spots, bookmarks, speeds and "Even out voices" from disk again.
+    pub fn reload_saved(&mut self) {
+        self.device = None;
+        self.track = None;
+        self.heard = 0.0;
+        self.positions = load_positions();
+        self.bookmarks = load_bookmarks();
+        self.speeds = load_speeds();
+        self.level_voices = load_level_voices();
+    }
+
     fn write_positions(&mut self) {
         let text: String = self
             .positions
@@ -675,6 +714,13 @@ impl Player {
         {
             let spot = self.position();
             self.positions.insert(key, spot);
+        }
+        if let Some(asin) = self.track.as_ref().and_then(|t| t.asin.as_deref())
+            && self.heard >= 1.0
+        {
+            bookworm_breakout::shelf::diary::add(asin, self.heard);
+            // Less than a second waits for the next save rather than being lost.
+            self.heard = 0.0;
         }
         self.write_positions();
     }
@@ -749,7 +795,7 @@ impl Player {
             return self.open_file(file, start);
         }
         let info = self.entries.get(entry).ok_or("gone")?;
-        let (files, name, entry_asin) = (info.files.clone(), info.name.clone(), info.asin.clone());
+        let (files, entry_asin) = (info.files.clone(), info.asin.clone());
         self.push(true);
         self.track = None;
         self.offer = None;
@@ -763,7 +809,7 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = probe_book(entry, file, start, &files, &name, entry_asin);
+            let result = probe_book(entry, file, start, &files, entry_asin);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -801,6 +847,8 @@ impl Player {
             rx
         });
         self.list = List::Chapters;
+        self.chapter_filter.clear();
+        self.bookmark_filter.clear();
         self.find_current = true;
         if let Some(book_speed) = self
             .entries
@@ -911,7 +959,7 @@ impl Player {
         };
         let length = self.track.as_ref().map_or(0.0, |t| t.lengths[t.file]);
         let from = seconds.clamp(0.0, (length - 1.0).max(0.0));
-        let pipe = Pipe::start(&path, from, self.speed)?;
+        let pipe = Pipe::start(&path, from, self.speed, self.level_voices)?;
         if let Some(t) = &mut self.track {
             t.offset = from;
             t.active = true;
@@ -1067,6 +1115,12 @@ impl Player {
 
     /// Background work, OS media keys, sleep timer and Audible sync. Runs every frame on any tab.
     pub fn tick(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        // Wall-clock time spent listening; a gap of more than a second is a stall, not listening.
+        let now = Instant::now();
+        if self.playing() {
+            self.heard += now.duration_since(self.last_tick).as_secs_f64().min(1.0);
+        }
+        self.last_tick = now;
         if let Some(Ok(result)) = self.loading.as_ref().map(mpsc::Receiver::try_recv) {
             self.loading = None;
             match result {
@@ -1474,13 +1528,29 @@ impl Player {
                 log.push(format!("Bookmarked {}.", clock(book_spot)));
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Volume");
             if ui
                 .add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false))
                 .changed()
             {
                 self.apply_volume(Instant::now());
+            }
+            let mut level = self.level_voices;
+            if ui
+                .checkbox(&mut level, "Even out voices")
+                .on_hover_text("Smooths quiet and loud voices during playback")
+                .changed()
+            {
+                let spot = self.position();
+                self.level_voices = level;
+                save_level_voices(level);
+                if self.track.is_some()
+                    && self.device.is_some()
+                    && let Err(e) = self.restart(spot)
+                {
+                    log.push(e);
+                }
             }
             let known = self.track.as_ref().is_some_and(|t| t.asin.is_some());
             ui.add_enabled(known, egui::Checkbox::new(&mut self.sync, "Share my spot with Audible"))
@@ -1524,16 +1594,39 @@ impl Player {
         let Some(t) = &self.track else { return };
         let current = t.chapter_at(t.file, self.position());
         let rows: Vec<(String, f64)> = t.chapters.iter().map(|c| (c.title.clone(), c.end - c.start)).collect();
+        let visible = matching_chapters(&t.chapters, &self.chapter_filter);
+        ui.horizontal(|ui| {
+            let clear = !self.chapter_filter.is_empty();
+            let width = if clear {
+                ui.available_width() - 32.0
+            } else {
+                f32::INFINITY
+            };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.chapter_filter)
+                    .hint_text("Filter chapters...")
+                    .margin(6)
+                    .desired_width(width),
+            );
+            if clear && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                self.chapter_filter.clear();
+            }
+        });
+        if visible.is_empty() {
+            ui.colored_label(MUTED, "No matching chapters.");
+            return;
+        }
         let mut clicked = None;
         let mut scroll = egui::ScrollArea::vertical().id_salt("chapters").auto_shrink(false);
         if std::mem::take(&mut self.find_current)
-            && let Some(i) = current
+            && let Some(pos) = current.and_then(|cur| visible.iter().position(|&idx| idx == cur))
         {
             // Rows are about 30 points tall; land the current one near the top.
-            scroll = scroll.vertical_scroll_offset((i.saturating_sub(1) as f32) * 30.0);
+            scroll = scroll.vertical_scroll_offset((pos.saturating_sub(1) as f32) * 30.0);
         }
-        scroll.show_rows(ui, 30.0, rows.len(), |ui, range| {
-            for i in range {
+        scroll.show_rows(ui, 30.0, visible.len(), |ui, range| {
+            for pos in range {
+                let i = visible[pos];
                 let (title, length) = &rows[i];
                 let now = current == Some(i);
                 let size = egui::vec2(ui.available_width(), 26.0);
@@ -1562,7 +1655,8 @@ impl Player {
         let Some(key) = self.file_key() else { return };
         let asin = self.track.as_ref().and_then(|t| t.asin.clone());
         let pulling = self.notes_job.is_some();
-        ui.horizontal(|ui| {
+        let marks = self.bookmarks.get(&key).cloned().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     asin.is_some() && !pulling,
@@ -1585,10 +1679,27 @@ impl Player {
                 });
                 self.notes_job = Some(rx);
             }
+            if !marks.is_empty() {
+                let clear = !self.bookmark_filter.is_empty();
+                let width = (ui.available_width() - if clear { 32.0 } else { 4.0 }).max(140.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.bookmark_filter)
+                        .hint_text("Filter bookmarks or notes...")
+                        .margin(6)
+                        .desired_width(width),
+                );
+                if clear && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                    self.bookmark_filter.clear();
+                }
+            }
         });
-        let marks = self.bookmarks.get(&key).cloned().unwrap_or_default();
         if marks.is_empty() {
             ui.colored_label(MUTED, "No bookmarks yet. Hit Bookmark when something good happens.");
+            return;
+        }
+        let visible = matching_bookmarks(&marks, &self.bookmark_filter);
+        if visible.is_empty() {
+            ui.colored_label(MUTED, "No matching bookmarks.");
             return;
         }
         let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, None, false);
@@ -1596,7 +1707,8 @@ impl Player {
             .id_salt("marks")
             .auto_shrink(false)
             .show(ui, |ui| {
-                for (i, bm) in marks.iter().enumerate() {
+                for i in visible {
+                    let bm = &marks[i];
                     let is_editing = self
                         .editing_mark
                         .as_ref()
@@ -1792,28 +1904,11 @@ impl Drop for Player {
     }
 }
 
-/// Resolves the book's ASIN using `entry.asin` (which already checks `files.len() == 1`),
-/// or falls back to matching the title in the cached library list.
-fn entry_asin(entry_asin: Option<String>, name: &str, cache_path: &Path) -> Option<String> {
-    entry_asin.or_else(|| {
-        let text = fs::read_to_string(cache_path).ok()?;
-        let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-        let wanted = name.to_lowercase();
-        items.iter().find_map(|item| {
-            let title = clean(item["title"].as_str()?).to_lowercase();
-            (title == wanted)
-                .then(|| item["asin"].as_str().map(String::from))
-                .flatten()
-        })
-    })
-}
-
 fn probe_book(
     entry: usize,
     file: usize,
     start: Option<f64>,
     files: &[PathBuf],
-    name: &str,
     known_asin: Option<String>,
 ) -> Result<LoadedTrack, String> {
     let mut lengths = Vec::new();
@@ -1840,7 +1935,8 @@ fn probe_book(
         lengths.push(info.seconds);
     }
     let cover = files.first().and_then(|f| cover_image(f));
-    let asin = entry_asin(known_asin, name, &crate::library::cache_file());
+    // Only the ASIN the book itself carries; a title that matches proves nothing.
+    let asin = known_asin;
     Ok(LoadedTrack {
         entry,
         file,
@@ -1943,16 +2039,11 @@ fn clamp_volume(volume: f32) -> f32 {
     }
 }
 
-fn find_entry(entries: &[Entry], asin: &str, title: &str) -> Option<usize> {
-    if !asin.is_empty()
-        && let Some(i) = entries.iter().position(|e| e.asin.as_deref() == Some(asin))
-    {
-        return Some(i);
+fn find_entry(entries: &[Entry], asin: &str) -> Option<usize> {
+    if asin.is_empty() {
+        return None;
     }
-    let clean_title = clean(title).to_lowercase();
-    entries
-        .iter()
-        .position(|e| e.name.eq_ignore_ascii_case(title) || clean(&e.name).to_lowercase() == clean_title)
+    entries.iter().position(|e| e.asin.as_deref() == Some(asin))
 }
 
 fn atempo_filter(speed: f32) -> String {
@@ -1962,6 +2053,43 @@ fn atempo_filter(speed: f32) -> String {
     } else {
         format!("atempo=2.0,atempo={:.2}", s / 2.0)
     }
+}
+
+fn audio_filter(speed: f32, level_voices: bool) -> String {
+    let tempo = atempo_filter(speed);
+    if level_voices {
+        format!("dynaudnorm=f=150:g=7,{tempo}")
+    } else {
+        tempo
+    }
+}
+
+fn matching_chapters(chapters: &[Mark], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..chapters.len()).collect();
+    }
+    chapters
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| c.title.to_lowercase().contains(&q) || (i + 1).to_string() == q)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn matching_bookmarks(marks: &[Bookmark], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..marks.len()).collect();
+    }
+    marks
+        .iter()
+        .enumerate()
+        .filter(|(_, bm)| {
+            bm.label.to_lowercase().contains(&q) || bm.note.to_lowercase().contains(&q) || clock(bm.secs).contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn step_speed(speed: f32, delta: f32) -> f32 {
@@ -2040,32 +2168,24 @@ fn next_queued_entry(queue: &mut Vec<PathBuf>, entries: &[Entry]) -> Option<usiz
 }
 
 fn next_in_series(entries: &[Entry], current_idx: usize, cache_path: &Path) -> Option<usize> {
-    let current = entries.get(current_idx)?;
     let text = fs::read_to_string(cache_path).ok()?;
     let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-    let meta_for = |e: &Entry| -> Option<(String, f64)> {
-        let wanted = clean(&e.name).to_lowercase();
-        let item = items.iter().find(|item| {
-            e.asin.as_deref() == item["asin"].as_str()
-                || item["title"]
-                    .as_str()
-                    .is_some_and(|t| clean(t).to_lowercase() == wanted)
-        })?;
-        let series = item["series"].as_str()?.trim();
-        if series.is_empty() {
-            return None;
-        }
-        let seq: f64 = item["sequence"].as_str()?.trim().parse().ok()?;
-        Some((series.to_lowercase(), seq))
+    // (series ASIN, number in the series), found by the entry's own ASIN only.
+    let place = |e: &Entry| -> Option<(String, f64)> {
+        let asin = e.asin.as_deref()?;
+        let item = items.iter().find(|item| item["asin"].as_str() == Some(asin))?;
+        let series = item["series_asin"].as_str().filter(|s| !s.is_empty())?;
+        let number: f64 = item["series_sequence"].as_str()?.trim().parse().ok()?;
+        Some((series.to_owned(), number))
     };
-    let (cur_series, cur_seq) = meta_for(current)?;
+    let (series, number) = place(entries.get(current_idx)?)?;
     entries
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != current_idx)
         .filter_map(|(i, e)| {
-            let (s, seq) = meta_for(e)?;
-            (s == cur_series && seq > cur_seq).then_some((i, seq))
+            let (s, n) = place(e)?;
+            (s == series && n > number).then_some((i, n))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
@@ -2180,10 +2300,6 @@ mod tests {
         assert_eq!(entries.len(), 3);
         let one = entries.iter().find(|e| e.name == "One").unwrap();
         assert_eq!(one.asin, None);
-        assert_eq!(
-            entry_asin(one.asin.clone(), &one.name, &root.join("missing.json")),
-            None
-        );
         let book = entries.iter().find(|e| e.name == "Book").unwrap();
         assert_eq!(book.asin.as_deref(), Some("B000000002"));
         assert_eq!(book.author, "Real Author");
@@ -2225,8 +2341,13 @@ mod tests {
                 asin: None,
             },
         ];
-        assert_eq!(find_entry(&entries, "B001", "Other"), Some(0));
-        assert_eq!(find_entry(&entries, "B999", "What You Want:"), Some(1));
+        assert_eq!(find_entry(&entries, "B001"), Some(0));
+        assert_eq!(
+            find_entry(&entries, "B999"),
+            None,
+            "a title that looks alike is not the book"
+        );
+        assert_eq!(find_entry(&entries, ""), None);
     }
 
     #[test]
@@ -2240,6 +2361,46 @@ mod tests {
         assert_eq!(speed_label(1.5), "1.5x");
         assert_eq!(atempo_filter(1.5), "atempo=1.50");
         assert_eq!(atempo_filter(3.0), "atempo=2.0,atempo=1.50");
+        assert_eq!(audio_filter(1.5, false), "atempo=1.50");
+        assert_eq!(audio_filter(1.5, true), "dynaudnorm=f=150:g=7,atempo=1.50");
+        assert!(!audio_filter(1.5, true).contains("silenceremove"));
+    }
+
+    #[test]
+    fn chapter_and_bookmark_filters_match_titles_numbers_and_notes() {
+        let chapters = vec![
+            Mark {
+                title: "Prologue".into(),
+                file: 0,
+                start: 0.0,
+                end: 100.0,
+            },
+            Mark {
+                title: "The Red Dragon".into(),
+                file: 0,
+                start: 100.0,
+                end: 200.0,
+            },
+        ];
+        assert_eq!(matching_chapters(&chapters, ""), vec![0, 1]);
+        assert_eq!(matching_chapters(&chapters, "dragon"), vec![1]);
+        assert_eq!(matching_chapters(&chapters, "1"), vec![0]);
+
+        let marks = vec![
+            Bookmark {
+                secs: 65.0,
+                label: "Prologue".into(),
+                note: "Important clue".into(),
+            },
+            Bookmark {
+                secs: 185.0,
+                label: "Battle".into(),
+                note: String::new(),
+            },
+        ];
+        assert_eq!(matching_bookmarks(&marks, ""), vec![0, 1]);
+        assert_eq!(matching_bookmarks(&marks, "CLUE"), vec![0]);
+        assert_eq!(matching_bookmarks(&marks, "3:05"), vec![1]);
     }
 
     #[test]
@@ -2303,9 +2464,9 @@ mod tests {
         fs::write(
             &cache,
             r#"[
-                {"asin": "B1", "title": "First", "series": "Space", "sequence": "1"},
-                {"asin": "B2", "title": "Second", "series": "Space", "sequence": "2"},
-                {"asin": "B3", "title": "Other", "series": "Fantasy", "sequence": "1"}
+                {"asin": "B1", "title": "First", "series_title": "Space", "series_asin": "S1", "series_sequence": "1"},
+                {"asin": "B2", "title": "Second", "series_title": "Space", "series_asin": "S1", "series_sequence": "2"},
+                {"asin": "B3", "title": "Other", "series_title": "Space", "series_asin": "S9", "series_sequence": "1.5"}
             ]"#,
         )
         .unwrap();

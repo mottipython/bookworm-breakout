@@ -238,7 +238,7 @@ fn round(send: &Send, s: &settings::Settings) -> String {
             return msg;
         }
     };
-    library::refresh(&mut books, &s.source, &s.output, &s.template);
+    library::refresh(&mut books, &s.source, &s.output);
     let new = library::pick_new(&mut books);
     if new == 0 {
         return "Nothing new on the shelf.".into();

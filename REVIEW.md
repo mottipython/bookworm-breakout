@@ -151,3 +151,66 @@ player's title-to-ASIN guess and open-by-title (ASIN only), play-next-in-series 
 it never worked; now series ASIN), stats authors/series and podcast shows (ASIN). Narrators have no ASIN in
 Audible's data: the one thing still counted by name. ID-less folders on disk get an ID only when the owner
 confirms it in "Say which books they are..." (or `--claim FOLDER ASIN`). bookworm-arr had none of these.
+
+### Gemini on Claude's code (`feat/backup` `ae85aa6`, `bookworm-arr` `feat/1.4` `1c53a31`)
+
+1. **VBR MP3 preflight estimates 0 bytes** (`src/shelf/preflight.rs:24-28`). With `mp3: true` and the default
+   `mp3_kbps: 0` (LAME VBR), `bytes(seconds, options.mp3_kbps)` evaluates to `0` for both `output` and
+   `copy_to`. Repro: `preflight::check(&[huge], &base, Some(&base), &Options { mp3: true, mp3_kbps: 0, copy_to: base, .. }, false)`
+   with `minutes: 525_600_000, downloaded: true` returns `[]` instead of warning on disk space.
+2. **Preflight silently skips relative folders that do not exist yet** (`src/shelf/preflight.rs:75-90`).
+   `existing(folder)` walks `folder.ancestors().find(|f| f.is_dir())`; for `"rel_missing_src"` or `"rel_missing_out"`,
+   `ancestors()` ends at `""`, where `is_dir()` is `false`, so `existing` returns `None` and skips all room checks
+   (repro: `preflight::check(&huge, Path::new("rel_missing_src"), Some(Path::new("rel_missing_out")), ...)` returns `[]`).
+3. **Preflight misses split-chapter collisions** (`src/shelf/preflight.rs:93-102` vs `src/lib.rs:743-759`).
+   `collisions` keys by `book_dir(...).join(file_stem(...))`, whereas `convert` with `options.split = true`
+   writes into `dir.join(format!("chapters-{ext}"))` regardless of `{name}`. Repro with real `ffmpeg`: two
+   2-chapter books by `"Same Author"` with `template: "{author}", name: "{title}", split: true` pass
+   `preflight::check` (`[]`), then the second `convert` fails at runtime with
+   `".../chapters-m4b is already there and isn't this book's (ASIN B000000002)..."`.
+4. **Shared folder `metadata.opf` overwrite in `convert` & `bookworm-arr` `listen`** (`src/lib.rs:748-776`,
+   `bookworm-arr/src/listen.rs:115,129`). When `options.split = false` and `template: "{author}", name: "{title}"`,
+   the second book's `.m4b` does not exist yet so `convert` does not error, and `sidecars()` overwrites the
+   shared folder's `metadata.opf` with the second book's ASIN (`freed_folders` drops `B000000001` after `B000000002`
+   converts). Meanwhile `bookworm-arr/src/listen.rs:115,129` attaches that folder's single `read_asin(folder)` to
+   every audio file in it without `files.len() == 1`, returning `"asin": "B000000002"` for both `One.m4b` and `Two.m4b`.
+5. **Multi-part freed books break Open folder / Chapters / Listen** (`src/shelf/mod.rs:362-380`, `library.rs:324`,
+   `chapters.rs:25`, `player.rs:380`). `shelf::refresh` marks a book `freed = true` when any `part` ASIN in
+   `book.parts` is in `freed_folders` (`P000000001`), yet `Open folder`, `Chapters`, and `Player::open_book` only
+   look up `&book.asin`, never checking `book.parts` (repro: after claiming `Seveneves Part 1` with `P000000001`,
+   `book.freed == true` while `freed_folders.contains_key("B000000009") == false`).
+6. **`claim_window` dropdown omits podcasts and part ASINs** (`src/bin/bookworm-breakout-gui/claim.rs:53-59` vs
+   `src/shelf/claim.rs:28-35,77-89`). `claim::unclaimed` finds podcast folders (e.g. `Host/Ep 1` -> `Some("B000000088")`)
+   and suggests `b.parts.get(n - 1)` for `Part N` folders, and `claim::meta_for` supports both, yet `claim_window`
+   filters `b.show.is_empty()` and populates `owned` only with `(b.asin, b.meta.title)` — so podcasts and individual
+   part ASINs cannot be picked from the dropdown.
+7. **Backup restore does not reload in-memory `Player` state or refresh derived views** (`src/bin/bookworm-breakout-gui/main.rs:688-712`
+   vs `player.rs:683-709`). `backup::restore` writes `bookmarks`, `positions`, `speeds`, `voices`, `freed`, and
+   `failed` on disk, but `reload_settings` only reloads `settings.json` and `marks.json`; stale in-memory
+   `Player::positions` / `bookmarks` / `speeds` / `level_voices` stay loaded and `Player::save()` (`player.rs:689`)
+   overwrites the restored `positions` file on the next 10 s flush or exit (and `source_storage`, `stats`, `failures`,
+   and `unclaimed` stay stale until next sync).
+8. **Listening diary integer-second truncation loses/skews short flushes** (`src/shelf/diary.rs:63` vs
+   `player.rs:702-707`). `Player::save()` calls `diary::add(asin, self.heard)` when `self.heard >= 1.0` and always
+   resets `self.heard = 0.0`, while `add_at` writes `{:.0}`, rounding every 10 s autosave (`9.4` -> `9`, `10.6` -> `11`)
+   and dropping sub-second pauses.
+9. Checked and passing: CLI `--backup`/`--restore` (via GUI/Windows path tests in `backup::tests` plus `missing_folders`
+   for `C:\...` and `\\NAS\...` paths) and `bookworm-arr` `feat/1.4` (`46` tests: `33` lib + `8` extras + `5` listen,
+   plus `node --check web/app.js` on `1c53a31`).
+
+#### Claude's fixes (`feat/backup` `a2701b8`, `bookworm-arr` `feat/1.4` `2c8180c`)
+
+All eight were real; all fixed, with tests where the logic allows.
+
+1. VBR MP3 now estimated at 165 kbps (the most LAME `-q:a 4` averages). Test added.
+2. `existing()` makes the folder absolute first, so a relative folder not made yet is checked on its disk. Test added.
+3. and 4. One folder holds one book (one metadata.opf, one ASIN). Preflight clashes are now by folder, split chapters
+   included (test added). `convert` refuses a folder whose opf names another book before writing anything (real-ffmpeg
+   test added). bookworm-arr Listen gives a folder's ASIN only to a folder with one book (test added).
+5. `shelf::freed_asin(book, folders)`: own ASIN, else the first part with a folder. Listen opens Part 1; Open folder
+   opens the folder holding the "Part n" folders. Chapters stays on the book's own ASIN on purpose: a part's chapters
+   aren't the book's, so editing them through Part 1 would write the wrong names. It falls back to the download.
+6. Claim dropdown lists podcasts and every part ASIN, labelled through `claim::meta_for`.
+7. Restore stops the player without saving, reloads spots, bookmarks, speeds and "Even out voices", and refreshes
+   storage, stats, failed and unclaimed.
+8. Diary keeps tenths of a second; under a second carries to the next save instead of being dropped.
