@@ -144,7 +144,7 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 - [x] Clean up locked downloads (Gemini, merged ec019ba): trash the locked copy after a verified convert, per-book action, storage line with cleanup. Counts a download as freed only when its book is in the output folder.
 - [x] 1.2.0 cut 2026-12-06: box art and sticker say 1.2, fresh screenshots, README and site notes.
 
-## 13. 1.3 (in progress)
+## 13. 1.3 (released)
 
 - [x] Chapter names (Claude): "Chapter names..." in a book's pencil window lists its chapters from the freed copy or the download. Names are kept in marks with the book's other fixes, used whenever it breaks out, and written straight into a freed single M4B or MP3 by a lossless remux (audio and cover only, so the old chapter track isn't doubled). Split books get them on their next bust out.
 - [x] Locked-download cleanup in bookworm-arr (Claude, branch `feat/cleanup`): storage line and two-click delete on the shelf, "delete after freeing" in Gear up. Deletes for good (owner's choice 2026-12-06: a container has no trash). Core adds `Options::delete_locked`. Merge after the core release.
@@ -154,9 +154,12 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 ## 14. 1.4 (owner's pick 2026-12-06)
 
 - [x] Shelf stats card and PNG (Gemini, on master, Claude to review).
-- [ ] Settings backup and restore, listening diary (Claude, branch `feat/backup`).
-- [ ] Preflight: disk space and name collisions before a batch, warn not block (Claude core and CLI; Gemini window).
-- [ ] Retry failed: remember failed books, one-click retry (Claude core, CLI, bookworm-arr; Gemini window).
-- [ ] Even out voices: `dynaudnorm=f=150:g=7` toggle in the player (Gemini).
-- [ ] Chapter and bookmark search in the player (Gemini).
-- [ ] bookworm-arr: stats page, Retry failed, preflight warning (Claude).
+- [x] Settings backup and restore, listening diary (Claude, branch `feat/backup`).
+- [x] Preflight: disk space and name collisions before a batch, warn not block (Claude core and CLI; Gemini window).
+- [x] Retry failed: remember failed books, one-click retry (Claude core, CLI, bookworm-arr; Gemini window).
+- [x] Even out voices: `dynaudnorm=f=150:g=7` toggle in the player (Gemini).
+- [x] Chapter and bookmark search in the player (Gemini).
+- [x] bookworm-arr: stats page, Retry failed, preflight warning (Claude).
+- [x] Debug party: each reviewed the other's 1.4 code; all findings fixed (REVIEW.md "Debug party 1.4").
+- [x] IDs, always (owner, 2026-12-06): everything matched by ASIN or device ID; "Claim old folders" for ID-less freed folders.
+- [x] 1.4.0 cut 2026-12-06: box art says 1.4, README and site notes.

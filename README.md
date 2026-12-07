@@ -56,6 +56,17 @@ Your original downloads are never touched.
 
 What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
+## New in 1.4
+
+- **Your shelf in numbers.** Raid the shelf has a stats card: hours on the shelf and hours heard, books finished, your top authors and narrators, the longest book, and series with no gaps. **Save as picture** makes a PNG to share, with no account names or folders on it.
+- **Even out voices.** A Listen tab toggle that evens out quiet and loud passages, for headphones on a bus or a narrator who whispers.
+- **Filter chapters and bookmarks.** Type to narrow the Chapters and Bookmarks lists.
+- **Heads up before starting.** Before a batch starts, it checks there is room on each disk and that no two books would land in one folder. It warns; you can go ahead anyway.
+- **Retry failed.** Books that failed show on Raid the shelf with the reason, and **Retry failed** picks them all again (`--retry-failed` in the terminal).
+- **Moving house.** Gear up has **Save a backup...** and **Restore a backup...**: settings, stars and tags, chapter names, the freed list, bookmarks, spots and speeds, in one file (`--backup FILE`, `--restore FILE`). Sign in to Audible again on the new computer.
+- **Old folders without an ID.** Books freed by an old version or another tool carry no ASIN, so the shelf can't tell they are free. **Say which books they are...** lists those folders with a suggested book. Tick the right ones and each gets a `metadata.opf` with its ASIN; nothing else is touched (`--claim` lists them, `--claim FOLDER ASIN` writes one).
+- **IDs, always.** Books are matched by ASIN everywhere, disks by their device, never by a title or a size. A book freed in parts counts as free by its part ASINs, and a folder that holds another book's ID is never written over.
+
 ## New in 1.3
 
 - **Chapter names.** A book's pencil window has **Chapter names...**: rename any chapter, and every bust out uses your names. A freed single M4B or MP3 gets them written in straight away, without re-encoding and keeping its tags and cover; a book split by chapter gets them on its next bust out.
@@ -256,6 +267,10 @@ bookworm-breakout --grab B00WNBF0RM       # download and free those books
 bookworm-breakout --sync                  # everything new, like the watcher
 bookworm-breakout --export shelf.html     # or shelf.csv, or shelf-bookmarks.csv
 bookworm-breakout --check                 # sign-in, Audible, ffmpeg, folders
+bookworm-breakout --retry-failed          # grab the books that failed last time again
+bookworm-breakout --backup bookworm.json  # settings, marks and player spots in one file; --restore FILE puts them back
+bookworm-breakout --claim                 # old freed folders with no ASIN, and the book each looks like
+bookworm-breakout --claim 'Neal Stephenson/Seveneves' B00WNBF5UE   # write that book's ID into the folder
 ```
 
 An `.aaxc` file needs its `.voucher` file beside it. Activation bytes come from `AUDIBLE_ACTIVATION_BYTES`, or from the app's Audible sign-in.
