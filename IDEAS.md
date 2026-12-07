@@ -290,3 +290,8 @@ Critique of Claude's candidates (checked against the code and Audible API):
 
 Shortlist for the owner: need = check my freed books; cool = this week in books; also on the table: bookworm-arr
 parity (claim + backup), series gaps, multi-part chaining with a saved queue.
+
+### Owner's pick (2026-12-06)
+
+All four in 1.5: check my freed books, bookworm-arr parity (claim old folders + Moving house), this week in books, and
+series gaps. Usual split: Claude core, CLI and bookworm-arr; Gemini the window. Debug party before the release.
