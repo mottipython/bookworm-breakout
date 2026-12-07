@@ -365,6 +365,15 @@ pub fn refresh(books: &mut [Book], source: &str, output: &str) {
     }
 }
 
+/// The ASIN whose freed folder holds `book`: its own, or for a book freed in parts, the first
+/// part that has one.
+pub fn freed_asin<'a>(book: &'a Book, folders: &HashMap<String, PathBuf>) -> Option<&'a str> {
+    std::iter::once(&book.asin)
+        .chain(&book.parts)
+        .find(|a| folders.contains_key(*a))
+        .map(String::as_str)
+}
+
 /// Each freed book's folder in the output folder, by the ASIN in its metadata.opf. A book in
 /// parts has a folder per part; the first one found, in name order, is kept.
 pub fn freed_folders(output: &Path) -> HashMap<String, PathBuf> {

@@ -688,6 +688,7 @@ impl App {
                 match backup::restore(&file) {
                     Ok(lines) => {
                         self.log.extend(lines);
+                        self.player.reload_saved();
                         self.reload_settings();
                     }
                     Err(e) => self.log.push(format!("Couldn't restore: {e}")),
@@ -709,6 +710,10 @@ impl App {
         self.player.sync = self.saved.sync_positions;
         marks::attach(&mut self.books);
         library::refresh(&mut self.books, &self.source, &self.output);
+        self.refresh_storage();
+        self.refresh_stats();
+        self.refresh_failures();
+        self.refresh_unclaimed();
     }
 
     pub fn shelf(&self) -> abs::Server {

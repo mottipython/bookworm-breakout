@@ -1,7 +1,7 @@
 //! Checks a batch before it starts: is there room on each disk, and would two books land on the
 //! same file? It warns and never blocks: the sizes are estimates from each book's length.
 use super::Book;
-use crate::{Options, book_dir, file_stem};
+use crate::{Options, book_dir};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -9,6 +9,9 @@ use std::{
 
 /// Room left over on top of the estimate, as a download's real size varies with the book.
 const MARGIN: f64 = 1.1;
+
+/// What LAME's variable bit rate (`-q:a 4`, used when no MP3 bit rate is set) averages at most.
+const VBR_KBPS: u32 = 165;
 
 /// Warnings for the picked `books`: downloads go to `source`, and with `output` they are freed
 /// there (and copied to `options.copy_to`). Empty when all looks well.
@@ -22,7 +25,14 @@ pub fn check(books: &[Book], source: &Path, output: Option<&Path>, options: &Opt
         }
         if let Some(out) = output.filter(|_| !book.freed) {
             let freed = if options.mp3 {
-                bytes(seconds, options.mp3_kbps)
+                bytes(
+                    seconds,
+                    if options.mp3_kbps == 0 {
+                        VBR_KBPS
+                    } else {
+                        options.mp3_kbps
+                    },
+                )
             } else {
                 download
             };
@@ -47,7 +57,7 @@ fn bytes(seconds: f64, kbps: u32) -> u64 {
 fn room(need: &[(PathBuf, u64)]) -> Vec<String> {
     let mut disks: HashMap<String, (PathBuf, u64)> = HashMap::new();
     for (folder, bytes) in need {
-        let Some(id) = existing(folder).and_then(disk_id) else {
+        let Some(id) = existing(folder).and_then(|f| disk_id(&f)) else {
             continue;
         };
         disks.entry(id).or_insert_with(|| (folder.clone(), 0)).1 += bytes;
@@ -84,16 +94,20 @@ fn disk_id(folder: &Path) -> Option<String> {
     Some(root.as_os_str().to_string_lossy().to_lowercase())
 }
 
-/// The folder itself or its nearest parent that exists, as the book folders come later.
-fn existing(folder: &Path) -> Option<&Path> {
-    folder.ancestors().find(|f| f.is_dir())
+/// The folder itself or its nearest parent that exists, as the book folders come later. A
+/// relative folder counts from the current folder.
+fn existing(folder: &Path) -> Option<PathBuf> {
+    let full = std::path::absolute(folder).ok()?;
+    full.ancestors().find(|f| f.is_dir()).map(Path::to_path_buf)
 }
 
-/// One line for each file that two books, at least one of them picked, would both be freed to.
+/// One line for each folder that two books, at least one of them picked, would both be freed to.
+/// A folder holds one book: its metadata.opf names one ASIN, and split chapters always go to
+/// `chapters-m4b` or `chapters-mp3` whatever the file name pattern says.
 fn collisions(books: &[Book], out: &Path, options: &Options) -> Vec<String> {
     let mut places: HashMap<String, Vec<&Book>> = HashMap::new();
     for book in books.iter().filter(|b| !b.wished && (b.picked || b.freed)) {
-        let place = book_dir(out, &options.template, &book.meta).join(file_stem(options, &book.meta));
+        let place = book_dir(out, &options.template, &book.meta);
         // Windows and macOS see "Dune" and "dune" as one name.
         places
             .entry(place.to_string_lossy().to_lowercase())
@@ -106,7 +120,7 @@ fn collisions(books: &[Book], out: &Path, options: &Options) -> Vec<String> {
         .map(|same| {
             let titles: Vec<String> = same.iter().map(|b| format!("\"{}\"", b.meta.title)).collect();
             format!(
-                "{} would be freed to the same file. Add {{series}} or {{sequence}} to the folder or file name pattern on the Bust out tab.",
+                "{} would be freed to the same folder. Add {{title}}, {{series}} or {{sequence}} to the folder pattern on the Bust out tab.",
                 titles.join(" and ")
             )
         })
@@ -144,20 +158,46 @@ mod tests {
         assert_eq!(lines.len(), 1, "one disk, counted once: {lines:?}");
         assert!(lines[0].contains("free"));
         assert!(check(&[book("B000000002", "Short", 1)], &dir, Some(&dir), &options, false).is_empty());
-        let mut done = huge;
+        let mut done = huge.clone();
         done[0].downloaded = true;
         done[0].freed = true;
         assert!(
             check(&done, &dir, Some(&dir), &options, false).is_empty(),
             "nothing left to write"
         );
+        done[0].freed = false;
+        let mp3 = Options {
+            mp3: true,
+            ..Options::default()
+        };
+        assert_eq!(
+            check(&done, &dir, Some(&dir), &mp3, false).len(),
+            1,
+            "variable bit rate MP3 still has a size"
+        );
+        let missing = Path::new("bookworm-preflight-not-made-yet");
+        assert_eq!(
+            check(&huge, missing, Some(missing), &options, false).len(),
+            1,
+            "a relative folder not made yet is checked on its disk"
+        );
     }
 
     #[test]
-    fn finds_two_books_freed_to_one_file() {
+    fn one_folder_holds_one_book() {
         let options = Options {
             template: "{author}".into(),
-            name: "{title}".into(),
+            split: true,
+            ..Options::default()
+        };
+        let books = [book("B1", "Dune", 10), book("B2", "Emma", 10)];
+        assert_eq!(collisions(&books, Path::new("/out"), &options).len(), 1);
+    }
+
+    #[test]
+    fn finds_two_books_freed_to_one_folder() {
+        let options = Options {
+            template: "{author}/{title}".into(),
             ..Options::default()
         };
         let mut books = vec![book("B1", "Dune", 10), book("B2", "dune", 10), book("B3", "Emma", 10)];

@@ -314,15 +314,26 @@ impl App {
                 self.open_shows.insert(id);
             }
             if let Some(i) = listen {
-                let (asin, title) = (self.books[i].asin.clone(), self.books[i].meta.title.clone());
+                let folders = crate::library::freed_folders(Path::new(&self.output));
+                let book = &self.books[i];
+                let asin = bookworm_breakout::shelf::freed_asin(book, &folders)
+                    .unwrap_or(&book.asin)
+                    .to_owned();
+                let title = book.meta.title.clone();
                 self.tab = crate::Tab::Listen;
                 self.player
                     .open_book(ui.ctx(), &self.output, &asin, &title, &mut self.log);
             }
             if let Some(i) = open_folder_idx {
-                let asin = &self.books[i].asin;
-                match crate::library::freed_folders(Path::new(&self.output)).get(asin) {
-                    Some(dir) => platform::open_folder(dir),
+                let book = &self.books[i];
+                let folders = crate::library::freed_folders(Path::new(&self.output));
+                let asin = &book.asin;
+                match bookworm_breakout::shelf::freed_asin(book, &folders) {
+                    // A book freed in parts opens the folder holding its "Part n" folders.
+                    Some(found) if found != asin => {
+                        platform::open_folder(folders[found].parent().unwrap_or(&folders[found]))
+                    }
+                    Some(found) => platform::open_folder(&folders[found]),
                     None => self.log.push(format!(
                         "Can't find its folder: no metadata.opf with ASIN {asin} in {}.",
                         self.output

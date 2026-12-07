@@ -50,11 +50,13 @@ impl App {
             return;
         }
         let (mut open, mut write) = (true, false);
-        let mut owned: Vec<(&str, &str)> = self
+        // Books, podcast episodes and each part of a book in parts, as each can have its own folder.
+        let mut owned: Vec<(String, String)> = self
             .books
             .iter()
-            .filter(|b| !b.wished && b.show.is_empty())
-            .map(|b| (b.asin.as_str(), b.meta.title.as_str()))
+            .filter(|b| !b.wished)
+            .flat_map(|b| std::iter::once(&b.asin).chain(&b.parts))
+            .filter_map(|asin| claim::meta_for(&self.books, asin).map(|m| (m.asin, m.title)))
             .collect();
         owned.sort_by_key(|(_, title)| title.to_lowercase());
         let books = &self.books;
@@ -84,9 +86,9 @@ impl App {
                                 .width(280.0)
                                 .show_ui(ui, |ui| {
                                     for (asin, title) in &owned {
-                                        let picked = row.asin.as_deref() == Some(*asin);
+                                        let picked = row.asin.as_deref() == Some(asin.as_str());
                                         if ui.selectable_label(picked, format!("{title} ({asin})")).clicked() {
-                                            row.asin = Some((*asin).to_owned());
+                                            row.asin = Some(asin.clone());
                                         }
                                     }
                                 });

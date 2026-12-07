@@ -60,7 +60,7 @@ fn add_at(file: &Path, day: u64, asin: &str, seconds: f64) {
     }
     let text: String = entries
         .iter()
-        .map(|e| format!("{}\t{}\t{:.0}\n", e.day, e.asin, e.seconds))
+        .map(|e| format!("{}\t{}\t{:.1}\n", e.day, e.asin, e.seconds))
         .collect();
     let _ = crate::audible::write_private(file, text.as_bytes());
 }

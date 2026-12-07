@@ -434,6 +434,15 @@ fn format_bookmark_line(path: &str, bm: &Bookmark) -> String {
     }
 }
 
+fn load_positions() -> HashMap<String, f64> {
+    fs::read_to_string(positions_file())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(secs, path)| Some((path.to_owned(), secs.parse().ok()?)))
+        .collect()
+}
+
 fn load_bookmarks() -> HashMap<String, Vec<Bookmark>> {
     let mut marks: HashMap<String, Vec<Bookmark>> = HashMap::new();
     let text = fs::read_to_string(bookmarks_file()).unwrap_or_default();
@@ -464,12 +473,7 @@ fn round(ui: &mut egui::Ui, text: &str, tip: &str) -> bool {
 
 impl Player {
     pub fn new() -> Self {
-        let text = fs::read_to_string(positions_file()).unwrap_or_default();
-        let positions = text
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .filter_map(|(secs, path)| Some((path.to_owned(), secs.parse().ok()?)))
-            .collect();
+        let positions = load_positions();
         Self {
             entries: Vec::new(),
             scanned_from: None,
@@ -680,6 +684,18 @@ impl Player {
         self.device.as_ref().is_some_and(|(_, p)| !p.is_paused() && !p.empty())
     }
 
+    /// After a restore: stops playing without saving, so the restored spots aren't overwritten,
+    /// and reads spots, bookmarks, speeds and "Even out voices" from disk again.
+    pub fn reload_saved(&mut self) {
+        self.device = None;
+        self.track = None;
+        self.heard = 0.0;
+        self.positions = load_positions();
+        self.bookmarks = load_bookmarks();
+        self.speeds = load_speeds();
+        self.level_voices = load_level_voices();
+    }
+
     fn write_positions(&mut self) {
         let text: String = self
             .positions
@@ -703,8 +719,9 @@ impl Player {
             && self.heard >= 1.0
         {
             bookworm_breakout::shelf::diary::add(asin, self.heard);
+            // Less than a second waits for the next save rather than being lost.
+            self.heard = 0.0;
         }
-        self.heard = 0.0;
         self.write_positions();
     }
 
