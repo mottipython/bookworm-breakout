@@ -323,3 +323,17 @@ round never reaches it. No bugs found.
 
 6. **`bookworm-arr/web/app.js:629-634` (`ended` listener) overwrites the next part's saved speed and omits saving the `0s` handoff.**
    When part 1 ends and `next` is set, the `ended` handler assigns `player.spots[next.id] = { book: next.id, file: 0, seconds: 0, speed: Number($("speed").value) }` before calling `openBook(next, true)`, clobbering any speed already saved on `next` (`spots[next.id].speed`) and relying on later playback events to persist the spot switch.
+
+#### Claude's fixes (`feat/1.6` `ace57a2`, `bookworm-arr` `feat/1.6` `f7d2cc5`)
+
+All six were real; all fixed, with tests where the logic allows.
+
+1. `notes::player_bookmarks` reads the player's own `asin:<ASIN>#<file>` keys (file 2 on named "file 2"), and an older
+   line's path through its folder's opf as before. Test added.
+2. `gaps::fresh` keeps one line per new number and prefers the first titled edition, as `gaps::gaps` does. Test added.
+3. New `shelf::cached_books()` (the last listing, no network); bookworm-arr's Listen part links and covers use it until
+   the shelf is looked at, and a part ASIN gets its book's cover.
+4. `link_parts` chains the freed parts in order, skipping a part not freed, so part 1 goes on to part 3. Test added.
+5. A failed series look goes to the log only; the ntfy alert carries news only.
+6. The next part keeps its own saved spot and speed; only a part never started gets file 0 at the current speed. Its
+   first spot is saved by the 15-second save, as for any book.
