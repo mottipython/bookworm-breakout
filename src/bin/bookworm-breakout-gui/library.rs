@@ -266,7 +266,7 @@ impl App {
         let auto_expand = !self.filter.trim().is_empty();
         let items = build_shelf_items(&self.books, &shown, &self.open_shows, auto_expand);
         card(ui, ORANGE, |ui| {
-            ui.set_min_height(ui.available_height() - 44.0);
+            ui.set_min_height((ui.available_height() - 44.0).max(0.0));
             if items.is_empty() {
                 ui.colored_label(MUTED, "Nothing matches. Loosen up the filters a little.");
             }
@@ -689,7 +689,7 @@ impl App {
 
     fn empty_shelf(&self, ui: &mut egui::Ui) {
         card(ui, ORANGE, |ui| {
-            ui.set_min_height(ui.available_height() - 44.0);
+            ui.set_min_height((ui.available_height() - 44.0).max(0.0));
             ui.vertical_centered(|ui| {
                 ui.add_space(20.0);
                 if let Some(art) = &self.art {

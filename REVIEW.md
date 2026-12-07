@@ -214,3 +214,27 @@ All eight were real; all fixed, with tests where the logic allows.
 7. Restore stops the player without saving, reloads spots, bookmarks, speeds and "Even out voices", and refreshes
    storage, stats, failed and unclaimed.
 8. Diary keeps tenths of a second; under a second carries to the next save instead of being dropped.
+
+## Debug party 1.5
+
+### Claude on Gemini's code (`fix/gui` `585e825`, merged into `feat/1.5`)
+
+Run, not just read: `BOOKWORM_SHOTS` in a 900x1100 virtual KWin, on the owner's real shelf (13 books).
+
+1. **The window panicked on Raid the shelf** (`library.rs:269`, older line, triggered by the new card):
+   `ui.set_min_height(ui.available_height() - 44.0)` went to -44 once the stats strip, the new "Check my freed
+   books" card, the unclaimed line and the toolbar filled the panel; egui panics with "Negative height makes no
+   sense, but got: -44". Claude clamped it with `.max(0.0)` on `feat/1.5` so the app runs.
+2. **The book list has no room left** (same screen, after the clamp): at 900x1100 the shelf list is squeezed to
+   zero rows; only its top border shows under the search box. Suggest: "Check freed books" as a button in the
+   toolbar row (next to Look again / Export), and the card only after a run that found something; or put
+   everything above the list in one collapsible header. Keep the list at least ~300 px.
+3. **Bust out again on a part folder rebuilds the whole book elsewhere** (`verify.rs:31-41`, `can_rebust`): a
+   problem in "Seveneves Part 2" has `asin` = the part ASIN and `book` = the book ASIN; `rebust` writes the whole
+   book into `book_dir(template)`, leaving the broken part as it was and adding a second copy (the next check then
+   reports the same ASIN twice). Offer it only when `problem.asin == book` and
+   `book_dir(output, template, &meta) == problem.folder`; otherwise Open folder only.
+4. **Same for a folder not where the pattern puts it** (claimed old folders, or a changed folder pattern): the
+   rebuilt copy lands in the pattern's folder, not `problem.folder`. Covered by the same check as 3.
+5. **This week's top book shows a bare ASIN for a book in parts** (`main.rs`, `week_top_title`): the player records
+   the part ASIN it played; look the title up through `b.parts` too (`claim::meta_for` gives "Title Part n").
