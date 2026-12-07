@@ -25,17 +25,26 @@ rodio = { version = "0.23", default-features = false, features = ["playback"], o
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"], optional = true }
 fs4 = "1"
+# The sign-in window's helper only: a web view that catches Amazon's landing page.
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", default-features = false, features = ["rwh_06", "x11"], optional = true }
 jiff = "1"
 
 [features]
-default = ["gui", "keyring"]
+default = ["gui", "keyring", "signin"]
 gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni", "dep:souvlaki", "dep:raw-window-handle", "dep:tray-icon", "dep:windows-sys", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 # Seal the sign-in with a key from the system keyring; without it the sign-in stays a mode-600 file.
 keyring = ["dep:keyring"]
+# The sign-in window (bookworm-breakout-signin). Builds against WebKitGTK 4.1 on Linux.
+signin = ["dep:wry", "dep:tao"]
 
 [[bin]]
 name = "bookworm-breakout-gui"
 required-features = ["gui"]
+
+[[bin]]
+name = "bookworm-breakout-signin"
+required-features = ["signin"]
 
 [profile.release]
 lto = true
