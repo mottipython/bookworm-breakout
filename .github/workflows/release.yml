@@ -68,10 +68,37 @@ jobs:
       - run: packaging/fetch-ffmpeg.sh windows target/ffmpeg
         shell: bash
       - run: cargo build --release
+      # Code signing through SignPath (see the README's code signing policy). Skipped until the project's
+      # SignPath organization is set as the SIGNPATH_ORGANIZATION_ID repository variable. Each release waits
+      # for an approver to approve it in SignPath.
+      - name: Gather our own executables
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          New-Item -ItemType Directory dist/unsigned
+          Copy-Item target/release/bookworm-breakout.exe, target/release/bookworm-breakout-gui.exe, target/release/bookworm-breakout-signin.exe dist/unsigned
+        shell: pwsh
+      - id: unsigned-exes
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-exes
+          path: dist/unsigned/*.exe
+      - name: Sign the executables
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: bookworm-breakout
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: executables
+          github-artifact-id: ${{ steps.unsigned-exes.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 21600
+          output-artifact-directory: target/release
       - name: Stage
         run: |
           New-Item -ItemType Directory dist/stage
-          Copy-Item target/release/bookworm-breakout.exe, target/release/bookworm-breakout-gui.exe, target/release/bookworm-breakout-signin.exe, target/ffmpeg/*, README.md, LICENSE dist/stage
+          Copy-Item target/release/bookworm-breakout.exe, target/release/bookworm-breakout-gui.exe, target/release/bookworm-breakout-signin.exe, target/ffmpeg/*, README.md, LICENSE, PRIVACY.md dist/stage
         shell: pwsh
       - name: Zip
         run: Compress-Archive dist/stage/* dist/bookworm-breakout-windows-x86_64.zip
@@ -85,6 +112,25 @@ jobs:
           & $iscc "/DAppVersion=$version" "/DStageDir=$PWD\dist\stage" packaging/windows/bookworm-breakout.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
         shell: pwsh
+      - id: unsigned-installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/bookworm-breakout-setup-x86_64.exe
+          archive: false
+      - name: Sign the installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: bookworm-breakout
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          skip-decompress: true
+          wait-for-completion-timeout-in-seconds: 21600
+          output-artifact-directory: dist
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -134,6 +180,6 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --repo "$GITHUB_REPOSITORY"
+      - run: 'gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --repo "$GITHUB_REPOSITORY" --notes "Code signing policy: https://github.com/mottipython/bookworm-breakout#code-signing-policy"'
         env:
           GH_TOKEN: ${{ github.token }}
