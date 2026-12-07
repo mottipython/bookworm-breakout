@@ -24,6 +24,8 @@ const USAGE: &str =
        bookworm-breakout --retry-failed            try again the books that failed last time
        bookworm-breakout --verify                  check every freed book: readable, full length, cover, ID
        bookworm-breakout --gaps                    numbered books missing from the series you own
+       bookworm-breakout --news                    numbered books new in your series since the last look
+       bookworm-breakout --notes FOLDER            bookmarks, clips and notes, one Markdown file per book
        bookworm-breakout --backup FILE             save settings, marks and player spots in one file
        bookworm-breakout --restore FILE            put a backup's files back (the Audible sign-in isn't in it)
 The shelf commands use the folders and format saved by the window.
@@ -173,9 +175,26 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
             }
             return Ok(Some(problems.is_empty()));
         }
+        "--news" => {
+            let books = shelf_now(&s)?;
+            let news = shelf::gaps::news(&books)?;
+            if news.is_empty() {
+                println!("Nothing new in your series.");
+            }
+            for n in news {
+                println!("{}  {}: {}  {}", n.asin, n.series, n.number, n.title);
+            }
+        }
+        "--notes" => {
+            let [folder] = rest else { return Err(USAGE.into()) };
+            let books = shelf_now(&s)?;
+            let found = shelf::notes::collect(&Console, &books.iter().collect::<Vec<_>>()).ok_or("cancelled")?;
+            let count = shelf::notes::write_all(Path::new(folder), &found)?;
+            println!("Wrote the notes of {count} books to {folder}");
+        }
         "--gaps" => {
             let books = shelf_now(&s)?;
-            let found = shelf::gaps::find(&audible::Client::stored()?, &books)?;
+            let found = shelf::gaps::find(&books)?;
             if found.is_empty() {
                 println!("No gaps in the series you own.");
             }

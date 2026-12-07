@@ -1,13 +1,13 @@
 //! One file that carries what you set up and marked to another computer: settings, stars, tags,
-//! fixes and chapter names, the freed and grabbed ledgers, and the player's bookmarks, spots and
-//! speeds. The Audible sign-in stays behind, as it is sealed to this computer's keyring: sign in
-//! again after restoring.
+//! fixes and chapter names, the freed and grabbed ledgers, the player's bookmarks, spots, speeds and
+//! queue, and which series books have been seen. The Audible sign-in stays behind, as it is sealed
+//! to this computer's keyring: sign in again after restoring.
 use crate::{Result, audible::write_private, platform};
 use serde_json::{Map, Value, json};
 use std::{fs, path::Path};
 
 /// The files in the config folder that travel. Anything else there is this computer's own.
-const FILES: [&str; 11] = [
+const FILES: [&str; 13] = [
     "settings.json",
     "marks.json",
     "freed",
@@ -19,6 +19,8 @@ const FILES: [&str; 11] = [
     "speeds",
     "voices",
     "diary",
+    "queue",
+    "series-seen",
 ];
 
 const KIND: &str = "bookworm-breakout backup";
