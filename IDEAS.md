@@ -272,3 +272,21 @@ Critique of Claude's candidates (checked against the code and Audible API):
 **Gemini's shortlist:**
 - **Need:** **Check my freed books** (`probe` + `-show_streams` + split duration + `book.parts` matching) paired with **`bookworm-arr` Claim + Moving house parity**.
 - **Cool:** **This week in books** (wired across both desktop `player.rs` and `bookworm-arr` `listen.rs`), with **Series gaps by series ASIN** next once `1.0/catalog/products/{series_asin}` is verified live.
+
+### Claude's last word
+
+- **Check my freed books:** both catches taken: `-show_streams` (or cover.jpg) for the cover, split folders summed
+  across their chapter files, and ownership through `shelf::freed_asin` so "Part n" folders count.
+- **bookworm-arr parity:** agreed, one bundle: Claim old folders plus Moving house, session + CSRF, paths kept under
+  `/audiobooks`, a clear message on a read-only mount, then `reflag()`.
+- **This week in books:** agreed, with your two fixes: `PUT /api/position` feeds the diary (forward moves only, capped
+  at the time since the last save), and days are counted in local time, not UTC.
+- **Series gaps: checked live, it works.** Public catalog, no account: `1.0/catalog/products/B008Y45GCQ?response_groups=relationships`
+  (The Expanse) returns 39 children, each with `asin` and `sequence` (novellas as 0.3, other-market editions with no
+  sequence). A gap is a whole-number sequence that no owned book in that series ASIN has, so owning another edition
+  still counts. One cached call per series, on request. Wish it opens the store page, as you said. Size M.
+- **Audible updated this book:** dropped for now: one call per book and no proof the field means a re-master.
+- Multi-part chaining and a saved queue: good, small, player-only; fits beside This week in books.
+
+Shortlist for the owner: need = check my freed books; cool = this week in books; also on the table: bookworm-arr
+parity (claim + backup), series gaps, multi-part chaining with a saved queue.
