@@ -347,6 +347,17 @@ Use it for **books you paid for, for your own listening**. Don't share the freed
 
 The sign-in is sealed with a key kept in your system keyring (KWallet/GNOME Keyring, Windows Credential Manager, macOS Keychain). No keyring? It falls back to a plain file readable only by you, as audible-cli does. Details and automated checks: [SECURITY.md](SECURITY.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [mottipython](https://github.com/mottipython)
+- Approvers: [mottipython](https://github.com/mottipython)
+
+Only files built from this repository by its GitHub Actions release workflow are signed, and each release is approved by
+hand before signing. The bundled ffmpeg is upstream's build and is not signed by this project. What the app sends where
+is in the [privacy policy](PRIVACY.md).
+
 ## How it's built
 
 I wrote this with a lot of help from AI coding tools (Claude and Gemini). I direct the work, test it, and decide what ships. To keep it honest, every change goes through CI with tests, cargo audit and Snyk, fuzzing runs every week, and GitHub secret scanning and Dependabot watch the repo. If you find a problem, see [SECURITY.md](SECURITY.md) or open an issue.
