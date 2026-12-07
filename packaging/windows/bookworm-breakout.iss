@@ -18,6 +18,7 @@ DefaultGroupName=Bookworm Breakout
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 LicenseFile=..\..\LICENSE
+InfoBeforeFile=..\..\PRIVACY.md
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\bookworm-breakout-gui.exe
 OutputDir=..\..\dist
