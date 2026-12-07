@@ -332,7 +332,8 @@ main > section { margin: 0 0 5rem; scroll-margin-top: 1rem; }
 .tabs button:nth-child(1) { background: #ffc58c; }
 .tabs button:nth-child(2) { background: #9be8e0; }
 .tabs button:nth-child(3) { background: #ffadbc; }
-.tabs button:nth-child(4) { background: #cdbfe6; }
+.tabs button:nth-child(4) { background: #b9e2a0; }
+.tabs button:nth-child(5) { background: #cdbfe6; }
 .tabs button[aria-selected="true"] { transform: none; padding-bottom: .8rem; }
 .js .panel { border: 2px solid var(--paper-ink); padding: 1.1rem 1.1rem .4rem; background: #fbf6ec; }
 .panel { margin-bottom: 1.4rem; }

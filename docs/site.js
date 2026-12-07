@@ -22,7 +22,7 @@ function detect(ua, platform, arch, touch) {
   if (/android|iphone|ipod/i.test(ua) || p === 'android' || p === 'ios') return { os: 'mobile' };
   if (/ipad/i.test(ua) || (/macintosh/i.test(ua) && touch > 1)) return { os: 'mobile' };
   if (p === 'windows' || /windows/i.test(ua)) return { os: 'windows' };
-  if (p === 'chrome os' || p === 'chromeos' || /cros/i.test(ua)) return { os: 'other' };
+  if (p === 'chrome os' || p === 'chromeos' || /cros/i.test(ua)) return { os: 'chromebook' };
   if (p === 'macos' || /mac os x|macintosh/i.test(ua)) {
     // Safari and Firefox report Intel on every Mac, so only a hint of "x86" counts as Intel.
     return { os: 'mac', arm: arch !== 'x86' };
@@ -59,7 +59,7 @@ if (typeof document !== 'undefined') {
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const $ = (s) => document.querySelector(s);
   const links = {};
-  let version = '1.5.0';
+  let version = '1.5.1';
   const fileName = (key) => FILES[key].replace('{v}', version);
   const urlFor = (key) => links[key] || `https://github.com/${REPO}/releases/download/v${version}/${fileName(key)}`;
 
@@ -120,13 +120,13 @@ if (typeof document !== 'undefined') {
     const d = detect(navigator.userAgent, uad && uad.platform, arch, navigator.maxTouchPoints || 0);
     choice = pick(d);
     if (d.os === 'mobile') $('#dl-note').textContent = "It's a desktop app: grab it on your Windows, Mac or Linux computer.";
-    select(document.getElementById('tab-' + ({ mac: 'mac', linux: 'linux' }[d.os] || 'windows')));
+    select(document.getElementById('tab-' + ({ mac: 'mac', linux: 'linux', chromebook: 'chromebook' }[d.os] || 'windows')));
     if (choice) paintButton();
     else $('#dl-main').href = '#install';
   }
   setup();
 
-  // Newest release, if GitHub answers; the 1.5.0 links stay otherwise.
+  // Newest release, if GitHub answers; the 1.5.1 links stay otherwise.
   fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } })
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
     .then((rel) => {

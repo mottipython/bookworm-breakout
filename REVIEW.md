@@ -284,3 +284,15 @@ All seven were real.
 6. (b) The web player saves its spot before moving to another file of the same book. (a) A backward seek
    already re-bases on the new spot, so only the seek itself is lost; left as is.
 7. `/api/week` returns the server's `today` day number and the bars are labelled from it.
+
+## Debug party 1.6
+
+### Claude on Gemini's code (`fix/gui` `b594afc`, `ee0e8ef`)
+
+Checked against the core: `Book::from_json` carries `parts` from the cache, `shelf::all_freed` keys by the opf ASIN the
+player's entries use, and the watcher's news call sits after the sign-in and shelf checks, so an offline or signed-out
+round never reaches it. No bugs found.
+
+- Nit, `library.rs` `export_notes`: with the shelf not looked at yet, `self.books` is empty and the export says "No notes
+  or bookmarks found." even when the player has bookmarks. Disable the button until the shelf is loaded, as with the
+  other shelf exports, or say "Look at your shelf first."

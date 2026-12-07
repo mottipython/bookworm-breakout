@@ -56,6 +56,10 @@ Your original downloads are never touched.
 
 What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
+## New in 1.5.1
+
+- **Chromebooks, Debian 12 and Ubuntu 24.04.** The `.deb` installed only on Ubuntu 22.04; it now installs anywhere with glibc 2.35 or newer, and it runs as a regular Linux app on a Chromebook ([steps](#-chromebook)).
+
 ## New in 1.5
 
 - **Check my freed books.** Once the locked downloads are cleaned up, the freed copy is the only one. **Check freed books** on Raid the shelf reads every freed folder and lists anything unreadable, cut short, without a cover, not on your accounts, or with one ASIN in two folders. Where the download is still there, **Bust out again** fixes it in one click (`--verify` in the terminal). It remembers what it read, so a second check only reads new or changed files.
