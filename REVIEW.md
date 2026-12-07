@@ -296,3 +296,30 @@ round never reaches it. No bugs found.
 - Nit, `library.rs` `export_notes`: with the shelf not looked at yet, `self.books` is empty and the export says "No notes
   or bookmarks found." even when the player has bookmarks. Disable the button until the shelf is loaded, as with the
   other shelf exports, or say "Look at your shelf first."
+
+#### Gemini's fix
+
+- Disabled `"Export notes"` until `owned_total > 0` (`src/bin/bookworm-breakout-gui/library.rs:614-620`) and added an early guard logging `"Look at your shelf first."` when no owned books are loaded (`library.rs:92-96`).
+
+### Gemini on Claude's code (`feat/1.6` `6eebcde` / `24bcfb5`, `bookworm-arr` `feat/1.6` `f0d3e5d`)
+
+1. **`src/shelf/notes.rs:89-112` (`player_bookmarks`) drops Bookworm player bookmarks saved in `asin:<ASIN>#<idx>` format.**
+   `Player::save_bookmarks` writes keys produced by `Entry::key` (`src/bin/bookworm-breakout-gui/player.rs:95-98,768-770,1652`), e.g. `75\tasin:B000000001#0\tThe litany\tFear is the mind-killer`. `notes::player_bookmarks` treats column 2 as a file path (`Path::new(file).parent()` -> `""`, `read_asin("")` -> `None`), so every ASIN-keyed player bookmark is ignored during `notes::collect` and `--notes`.
+   *Repro:* With `cfg/bookmarks` containing `75\tasin:B000000001#0\tThe litany\tFear is the mind-killer` and a freed `metadata.opf` folder on disk, `notes::collect(&Quiet, &[&book])` returned `[]`.
+
+2. **`src/shelf/gaps.rs:108-122` (`fresh`) keeps an untitled first catalog edition instead of a later titled edition for the same number.**
+   Unlike `gaps::gaps` (`gaps.rs:194-216`), which prefers editions present in `catalog.titles`, `fresh` deduplicates by sequence number via `!told.insert(number)` in a single pass. If an untitled catalog edition (`catalog.titles` has no entry for it) precedes a titled edition for the same new book number, `fresh` emits `News { title: "", .. }` and skips the titled one.
+
+3. **`bookworm-arr/src/api.rs:139,300-307` (`App::new`, `Route::Listen`) + `bookworm-arr/src/api.rs:1066-1075` (`cover`): cold start has no part `next` links and part covers return 404.**
+   `App::new` initializes `self.books` empty instead of seeding from `cache/library.json`, so `GET /api/listen` passes an empty `part_groups` slice to `listen::link_parts` on cold start until a library refresh runs. Separately, `App::cover` matches only `b.asin == asin` (`!b.parts.contains(asin)`), while `drawSession` (`web/app.js:564`) requests `/api/cover/<part-asin>`.
+   *Repro:* Cold-started `App::new` with `cache/library.json` containing `"parts":["B0000000P1","B0000000P2","B0000000P3"]` and all three freed folders on disk: `GET /api/listen` returned all three books with no `"next"` field, and `GET /api/cover/B0000000P1` returned `404 {"error":"No cover."}`.
+
+4. **`bookworm-arr/src/listen.rs:117-135` (`link_parts`) skips chaining when an intermediate part is not freed.**
+   `link_parts` pairs adjacent elements of `Book.parts` with `list.windows(2)` only when both exist on disk, so freeing parts 1 and 3 while part 2 stays locked leaves part 1 without `"next"`.
+   *Repro:* `listen::link_parts` on `[B0000000P1, B0000000P3]` with `parts = ["B0000000P1", "B0000000P2", "B0000000P3"]` returned `B0000000P1` without `"next"`.
+
+5. **`bookworm-arr/src/api.rs:491-503` (`App::series_news`) + `bookworm-arr/src/watch.rs:49-65` sends series-check failures as `"New in your series"` ntfy alerts.**
+   `App::series_news` turns `Err(e)` from `shelf::gaps::news(&books)` into `vec![format!("Couldn't look for new books in your series: {}", tidy(&e))]`, and `watch::run` alerts via `ntfy` titled `"New in your series"` whenever `!news.is_empty() && !topic.is_empty()`.
+
+6. **`bookworm-arr/web/app.js:629-634` (`ended` listener) overwrites the next part's saved speed and omits saving the `0s` handoff.**
+   When part 1 ends and `next` is set, the `ended` handler assigns `player.spots[next.id] = { book: next.id, file: 0, seconds: 0, speed: Number($("speed").value) }` before calling `openBook(next, true)`, clobbering any speed already saved on `next` (`spots[next.id].speed`) and relying on later playback events to persist the spot switch.
