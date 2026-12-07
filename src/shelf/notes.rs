@@ -2,7 +2,7 @@
 //! Bookworm's own player, as one Markdown file per book. A player bookmark belongs to the book
 //! whose metadata.opf ASIN is in its file's folder; one in a folder with no ID is left out.
 use super::{Book, Report, client_for};
-use crate::{Result, clean, platform, read_asin};
+use crate::{Result, audible::Annotation, clean, platform, read_asin};
 use std::{
     collections::HashMap,
     fs,
@@ -19,6 +19,8 @@ pub struct Note {
     pub title: String,
     pub text: String,
     pub file: Option<String>,
+    /// When it was made, as Audible gives it; empty for the player's own.
+    pub created: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +57,7 @@ pub fn collect(send: &dyn Report, books: &[&Book]) -> Option<Vec<BookNotes>> {
                     title: a.title,
                     text: a.note,
                     file: None,
+                    created: a.created,
                 })
                 .collect(),
             Err(e) => {
@@ -103,6 +106,7 @@ fn player_bookmarks(text: &str) -> HashMap<String, Vec<Note>> {
             title: label.to_owned(),
             text: parts.next().unwrap_or_default().to_owned(),
             file: file.file_name().map(|n| n.to_string_lossy().into_owned()),
+            created: String::new(),
         });
     }
     found
@@ -169,6 +173,31 @@ pub fn markdown_all(books: &[BookNotes]) -> String {
     books.iter().map(markdown).collect::<Vec<_>>().join("\n---\n\n")
 }
 
+/// The Audible notes as rows for [`super::export::bookmarks_csv`], so one collection serves both.
+pub fn csv_rows(books: &[BookNotes]) -> Vec<(String, String, Annotation)> {
+    let kind = |k: &str| match k {
+        "clip" => "clip",
+        "note" => "note",
+        _ => "bookmark",
+    };
+    books
+        .iter()
+        .flat_map(|b| {
+            b.audible.iter().map(|n| {
+                let a = Annotation {
+                    kind: kind(&n.kind),
+                    start: n.at,
+                    end: n.until,
+                    created: n.created.clone(),
+                    title: n.title.clone(),
+                    note: n.text.clone(),
+                };
+                (b.title.clone(), b.author.clone(), a)
+            })
+        })
+        .collect()
+}
+
 /// The file a book's notes go in: its title and ASIN, so two books never share one.
 pub fn file_name(book: &BookNotes) -> String {
     format!("{} ({}).md", clean(&book.title), book.asin)
@@ -223,6 +252,7 @@ mod tests {
                 title: String::new(),
                 text: "# not a heading".into(),
                 file: None,
+                created: String::new(),
             }],
             player,
         };
@@ -241,6 +271,9 @@ mod tests {
             "{md}"
         );
         assert_eq!(file_name(&notes), "Dune Book 1 (B000000001).md");
+        let rows = csv_rows(std::slice::from_ref(&notes));
+        assert_eq!(rows.len(), 1, "only Audible's notes go in the spreadsheet");
+        assert_eq!((rows[0].2.kind, rows[0].2.end), ("clip", Some(20.0)));
         assert_eq!(write_all(&dir.join("out"), &[notes]).unwrap(), 1);
         assert!(dir.join("out/Dune Book 1 (B000000001).md").exists());
         fs::remove_dir_all(&dir).unwrap();
