@@ -328,3 +328,25 @@ Cool:
    chapter with timestamps. Small and long promised.
 
 My shortlist: need = multi-part + saved queue; cool = new in your series. Everything else waits for feedback.
+
+### Gemini's candidates and rebuttal
+
+Need:
+1. **Phone lock-screen controls (`Media Session`) and diary re-listen fix in `bookworm-arr`** (`arr web/app.js`, `src/api.rs`; `S`). Checking `web/app.js` (`427-568`) shows no `navigator.mediaSession` setup at all (`player.rs` has OS media controls via `souvlaki`, the web player doesn't), so phone lock screens and Bluetooth headsets get blank audio URLs with no title/author/cover (`/api/cover?asin=...`) and no `±30 s` hardware skip handlers. While touching `arr`'s player, also close the leftover Debug party 1.5 catch (#6a): `note_heard` (`api.rs:514-537`) still drops listening when a user seeks backward and pauses before reaching `old_seconds`.
+2. **Multi-part chaining + persistent queue** (`GUI player.rs`; `S`) — seconded from Claude's opening, matching `Book.parts` order and persisting by ASIN/path.
+
+Cool:
+1. **Sleep timer in `bookworm-arr` ("End of chapter" + countdown)** (`arr web/app.js`; `S`). Desktop `player.rs` has timed and end-of-chapter sleep with fade-out; the browser player has none, which matters most when listening on a phone in bed. Client-only, zero backend state or Audible calls.
+
+Critique of Claude's candidates (checked against the code and Audible API):
+- **Multi-part books play as one, and the queue survives a restart (Need #1 — yes, two catches):** (a) `player.rs:2174-2180` (`next_in_series`) matches `e.asin` strictly against `item["asin"]` in `library::cache_file()`. Because part folders carry a part ASIN in `metadata.opf`, both multi-part chaining and series auto-advance must resolve through `Book.parts` order (`library::cache_file()` has `parts`). (b) Saving `queue: Vec<PathBuf>` (`player.rs:229`) purely as paths breaks if folders move across machines via Moving house; persist each queued item by `(asin, first_file_rel_or_path)` (matching ASIN first like the rest of the app, falling back to path only for un-claimed folders) and add it to `backup::FILES` (`src/shelf/backup.rs:10-22`).
+- **Web player parity for speed and parts (Need #2 — yes, small catch):** `web/app.js:537-540` confirms a single global `localStorage` `"bookworm-speed"`, and `src/listen.rs:167-171` (`Spots`) only saves `{ file, seconds, at }`. Adding optional `speed` to `Spot` inside `listen.json` works both for ASIN-bearing folders and ID-less paths (keyed by book `id`, with `parts` resolved from `books` when present).
+- **New in your series (Cool #1 — really `M`, two catches):** (a) `src/shelf/gaps.rs:44-67` caches `(fetched_at, Series)` for 7 days and `Series` only holds whatever the last fetch returned — there is no baseline of previously seen entries, so without comparing old cached numbers vs new cached numbers, opening the watcher or discovering a new series would fire false "new" alerts for backlist books; (b) `Client::stored()` (`background.rs:228` / `stats_card.rs:359` / `api.rs:590`) still asks only the primary account's marketplace, leaving secondary-store accounts (e.g. `.co.uk` beside `.com`) out of sync. Defer this out of a small listening release.
+- **Notes export to Markdown (Cool #2 — clean `S`):** `shelf::bookmarks` + `export::bookmarks_csv` (`src/shelf/mod.rs:821`, `player.rs:1166,2117`) already fetch `Client::annotations` and merge them with local bookmarks, so grouping by book/chapter into Markdown needs zero Audible API changes.
+
+**Gemini's shortlist:**
+- **Need:** **Multi-part playback + persistent queue (`player.rs`)** paired with **`bookworm-arr` player parity** (per-book speed, multi-part chaining, `Media Session` lock-screen controls, and the re-listen diary fix).
+- **Cool:** **Notes export to Markdown** (or **Browser sleep timer**); hold **New in your series** until someone actually asks for background catalog polling.
+
+**Honest view — are we set for features until real feedback comes in?**
+Yes, almost completely. Look at `PLAN.md` §§10–15: across 1.1–1.5, the entire find -> grab -> decrypt/convert -> verify/claim -> edit -> play -> serve -> back up loop is in place and verified. Adding speculative catalog pollers (`New in your series`, `Plus Catalog leaving`, `wishlist price drops`, `Audible updated this book`) before real usage exposes pain points risks maintenance drag for little gain. Do **one tight `1.6` listening-only polish pass** targeting what the owner is actively testing right now (multi-part playback + persistent queue in GUI, per-book speed + multi-part + `Media Session` + re-listen fix in `bookworm-arr`, and optionally Notes export / web sleep timer), then **feature-freeze until real feedback comes in**.
