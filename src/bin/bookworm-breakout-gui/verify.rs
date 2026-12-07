@@ -2,7 +2,7 @@
 //! and offers one-click fixes (re-convert from stash when present, or inspect the folder).
 use crate::{App, library, theme::*};
 use bookworm_breakout::{
-    Meta, platform,
+    Meta, book_dir, platform,
     shelf::{
         Book,
         verify::{Problem, Trouble},
@@ -28,19 +28,22 @@ fn find_book<'a>(books: &'a [Book], problem: &Problem) -> Option<&'a Book> {
         .find(|b| !b.wished && (b.asin == problem.asin || b.parts.contains(&problem.asin)))
 }
 
-fn can_rebust(problem: &Problem, source: &Path) -> bool {
+fn can_rebust(problem: &Problem, book: Option<&Book>, source: &Path, output: &Path, template: &str) -> bool {
     let re_convertible = matches!(
         problem.trouble,
         Trouble::NoAudio | Trouble::Unreadable(..) | Trouble::Short { .. } | Trouble::NoCover
     );
+    let Some(book) = book else {
+        return false;
+    };
     re_convertible
-        && problem
-            .book
-            .as_ref()
-            .is_some_and(|asin| !library::grabbed_files(source, asin).is_empty())
+        && problem.book.as_deref() == Some(book.asin.as_str())
+        && problem.asin == book.asin
+        && book_dir(output, template, &book.meta) == problem.folder
+        && !library::grabbed_files(source, &book.asin).is_empty()
 }
 
-pub fn build_rows(problems: Vec<Problem>, books: &[Book], source: &Path, output: &Path) -> Vec<Row> {
+pub fn build_rows(problems: Vec<Problem>, books: &[Book], source: &Path, output: &Path, template: &str) -> Vec<Row> {
     problems
         .into_iter()
         .map(|problem| {
@@ -52,7 +55,7 @@ pub fn build_rows(problems: Vec<Problem>, books: &[Book], source: &Path, output:
                     format!("{} ({})", rel.display(), problem.asin)
                 }
             };
-            let has_download = can_rebust(&problem, source);
+            let has_download = can_rebust(&problem, book, source, output, template);
             Row {
                 problem,
                 label,
@@ -75,8 +78,11 @@ pub fn summary_line(ran: bool, rows: &[Row]) -> (String, egui::Color32) {
 impl App {
     pub fn refresh_verify_downloads(&mut self) {
         let source = Path::new(&self.source);
+        let output = Path::new(&self.output);
+        let template = &self.options.template;
         for row in &mut self.verify_rows {
-            row.has_download = can_rebust(&row.problem, source);
+            let book = find_book(&self.books, &row.problem);
+            row.has_download = can_rebust(&row.problem, book, source, output, template);
         }
     }
 
@@ -99,10 +105,13 @@ impl App {
     }
 
     pub fn verify_card(&mut self, ui: &mut egui::Ui) {
+        let has_rows = !self.verify_rows.is_empty();
+        if !self.verify_ran || (!has_rows && !self.show_verify) {
+            return;
+        }
         let busy = self.busy;
         let has_output = !self.output.trim().is_empty();
         let (summary, summary_color) = summary_line(self.verify_ran, &self.verify_rows);
-        let has_rows = !self.verify_rows.is_empty();
         let mut run_check = false;
         let mut toggle = false;
         let mut rebust: Option<(String, Meta)> = None;
@@ -112,17 +121,19 @@ impl App {
                 ui.label(egui::RichText::new("Check my freed books").color(ORANGE).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!busy && has_output, egui::Button::new("Check freed books"))
+                        .add_enabled(!busy && has_output, egui::Button::new("Check again"))
                         .on_hover_text("Checks every freed folder with ffprobe (cached by path, size and change time)")
                         .clicked()
                     {
                         run_check = true;
                     }
-                    if has_rows {
-                        let label = if self.show_verify { "Hide list" } else { "Show list" };
-                        if ui.button(label).clicked() {
-                            toggle = true;
-                        }
+                    let label = if self.show_verify {
+                        if has_rows { "Hide list" } else { "Hide" }
+                    } else {
+                        "Show list"
+                    };
+                    if ui.button(label).clicked() {
+                        toggle = true;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(summary).color(summary_color)).truncate());
@@ -199,6 +210,7 @@ mod tests {
             meta: Meta {
                 asin: asin.into(),
                 title: title.into(),
+                author: "Frank Herbert".into(),
                 ..Meta::default()
             },
             parts: parts.iter().map(|s| (*s).into()).collect(),
@@ -218,14 +230,26 @@ mod tests {
         let books = [sample_book("B000000001", "Dune", &["P000000001"])];
         let problems = vec![
             Problem {
-                folder: output.join("Author/Dune"),
+                folder: output.join("Frank Herbert/Dune"),
                 asin: "B000000001".into(),
                 book: Some("B000000001".into()),
                 trouble: Trouble::NoCover,
             },
             Problem {
-                folder: output.join("Author/Dune Part 1"),
+                folder: output.join("Frank Herbert/Dune Part 1"),
                 asin: "P000000001".into(),
+                book: Some("B000000001".into()),
+                trouble: Trouble::NoCover,
+            },
+            Problem {
+                folder: output.join("Legacy/Dune"),
+                asin: "B000000001".into(),
+                book: Some("B000000001".into()),
+                trouble: Trouble::NoCover,
+            },
+            Problem {
+                folder: output.join("Frank Herbert/Dune"),
+                asin: "B000000001".into(),
                 book: Some("B000000001".into()),
                 trouble: Trouble::SameAsinAs(PathBuf::from("/dup")),
             },
@@ -237,20 +261,26 @@ mod tests {
             },
         ];
 
-        let rows = build_rows(problems, &books, &source, &output);
-        assert_eq!(rows.len(), 3);
+        let rows = build_rows(problems, &books, &source, &output, "{author}/{title}");
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].label, "Dune (B000000001)");
-        assert!(rows[0].has_download, "download exists and trouble is fixable by rebust");
+        assert!(rows[0].has_download, "pattern folder and full ASIN can rebust");
         assert_eq!(rows[1].label, "Dune (P000000001)");
+        assert!(!rows[1].has_download, "part ASIN must not rebust whole book");
+        assert_eq!(rows[2].label, "Dune (B000000001)");
         assert!(
-            !rows[1].has_download,
+            !rows[2].has_download,
+            "off-pattern folder must use Open folder so rebust doesn't duplicate"
+        );
+        assert!(
+            !rows[3].has_download,
             "duplicate ASIN must be fixed by inspecting folder"
         );
-        assert_eq!(rows[2].label, "Unknown/Ghost (B999999999)");
-        assert!(!rows[2].has_download);
+        assert_eq!(rows[4].label, "Unknown/Ghost (B999999999)");
+        assert!(!rows[4].has_download);
         assert!(summary_line(false, &[]).0.contains("Checks"));
         assert_eq!(summary_line(true, &[]).0, "Every freed book looks whole.");
-        assert_eq!(summary_line(true, &rows).0, "3 problem(s) found");
+        assert_eq!(summary_line(true, &rows).0, "5 problem(s) found");
 
         fs::remove_dir_all(&dir).unwrap();
     }

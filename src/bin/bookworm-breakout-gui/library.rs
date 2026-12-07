@@ -588,6 +588,16 @@ impl App {
             {
                 self.export_bookmarks(ui.ctx());
             }
+            if ui
+                .add_enabled(
+                    !self.busy && !self.output.trim().is_empty(),
+                    egui::Button::new("Check freed books"),
+                )
+                .on_hover_text("Checks every freed folder with ffprobe (cached by path, size and change time)")
+                .clicked()
+            {
+                self.verify_books(ui.ctx());
+            }
         });
         ui.horizontal_wrapped(|ui| {
             let before = self.sort;

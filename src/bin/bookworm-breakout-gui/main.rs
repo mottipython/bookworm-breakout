@@ -356,12 +356,7 @@ impl App {
     pub(crate) fn refresh_stats(&mut self) {
         self.stats = bookworm_breakout::shelf::stats(&self.books);
         self.week = bookworm_breakout::shelf::diary::week();
-        self.week_top_title = self.week.top.as_ref().map(|(asin, _)| {
-            self.books
-                .iter()
-                .find(|b| b.asin == *asin)
-                .map_or_else(|| asin.clone(), |b| b.meta.title.clone())
-        });
+        self.week_top_title = week_top_title(&self.books, self.week.top.as_ref());
     }
 
     pub(crate) fn refresh_failures(&mut self) {
@@ -475,8 +470,13 @@ impl App {
                 Msg::Chapters(edit) => self.chapter_edit = Some(edit),
                 Msg::Verified(problems) => {
                     self.verify_ran = true;
-                    self.verify_rows =
-                        verify::build_rows(problems, &self.books, Path::new(&self.source), Path::new(&self.output));
+                    self.verify_rows = verify::build_rows(
+                        problems,
+                        &self.books,
+                        Path::new(&self.source),
+                        Path::new(&self.output),
+                        &self.options.template,
+                    );
                 }
                 Msg::Gaps(found) => self.gaps = Some(found),
                 Msg::Books(books) => {
@@ -490,8 +490,13 @@ impl App {
                     self.refresh_unclaimed();
                     if self.verify_ran {
                         let problems: Vec<_> = self.verify_rows.drain(..).map(|r| r.problem).collect();
-                        self.verify_rows =
-                            verify::build_rows(problems, &self.books, Path::new(&self.source), Path::new(&self.output));
+                        self.verify_rows = verify::build_rows(
+                            problems,
+                            &self.books,
+                            Path::new(&self.source),
+                            Path::new(&self.output),
+                            &self.options.template,
+                        );
                     }
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
@@ -1386,6 +1391,12 @@ fn deregister_later(client: bookworm_breakout::Result<audible::Client>, tx: &mps
     });
 }
 
+fn week_top_title(books: &[bookworm_breakout::shelf::Book], top: Option<&(String, f64)>) -> Option<String> {
+    top.map(|(asin, _)| {
+        bookworm_breakout::shelf::claim::meta_for(books, asin).map_or_else(|| asin.clone(), |m| m.title)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1447,5 +1458,32 @@ mod tests {
         assert!(!app.saved.sync_positions);
         assert_eq!(kbps_label(0), "Variable (default)");
         assert_eq!(kbps_label(64), "64 kbps");
+    }
+
+    #[test]
+    fn week_top_title_resolves_full_and_part_asins() {
+        let books = [bookworm_breakout::shelf::Book {
+            asin: "B000000001".into(),
+            meta: Meta {
+                asin: "B000000001".into(),
+                title: "Seveneves".into(),
+                ..Meta::default()
+            },
+            parts: vec!["P000000001".into(), "P000000002".into()],
+            ..bookworm_breakout::shelf::Book::default()
+        }];
+        assert_eq!(
+            week_top_title(&books, Some(&("B000000001".into(), 60.0))).as_deref(),
+            Some("Seveneves")
+        );
+        assert_eq!(
+            week_top_title(&books, Some(&("P000000002".into(), 60.0))).as_deref(),
+            Some("Seveneves Part 2")
+        );
+        assert_eq!(
+            week_top_title(&books, Some(&("B999999999".into(), 60.0))).as_deref(),
+            Some("B999999999")
+        );
+        assert_eq!(week_top_title(&books, None), None);
     }
 }
