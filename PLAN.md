@@ -166,8 +166,9 @@ Picked by the owner on 2026-12-06 from IDEAS.md; chapter titles and Gemini's oth
 
 ## 15. 1.5 (owner's pick 2026-12-06, IDEAS round 4)
 
-- [ ] Check my freed books: core `shelf::verify` + `--verify` (Claude); window card with Fix buttons (Gemini).
-- [ ] This week in books: diary days in local time, `diary::week()`, bookworm-arr `PUT /api/position` feeds the diary (Claude); strip on the stats card (Gemini).
-- [ ] Series gaps by series ASIN: catalog call, `shelf::series_gaps` + `--gaps` (Claude); window list with Wish it links (Gemini).
-- [ ] bookworm-arr parity: claim old folders and Moving house (Claude).
-- [ ] Debug party, then 1.5.0 on the owner's word.
+- [x] Check my freed books: core `shelf::verify` + `--verify` (Claude); window card with Fix buttons (Gemini).
+- [x] This week in books: diary days in local time, `diary::week()`, bookworm-arr `PUT /api/position` feeds the diary (Claude); strip on the stats card (Gemini).
+- [x] Series gaps by series ASIN: catalog call, `shelf::series_gaps` + `--gaps` (Claude); window list with Wish it links (Gemini).
+- [x] bookworm-arr parity: claim old folders and Moving house (Claude).
+- [ ] Gemini's window half (HANDOFF), then debug party, then 1.5.0 on the owner's word.
+- [x] bookworm-arr 1.4.0's page was blank (app.js used `job` before its const); fixed on `feat/1.5` with tests/web_smoke.mjs in CI. Owner chose no 1.4.1.
