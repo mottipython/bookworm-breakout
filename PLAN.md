@@ -272,6 +272,6 @@ The helper runs incognito (wry `with_incognito`) instead of a throwaway folder: 
 Catch on both the navigation handler and page-load start. Hosts are matched against the store list (`LOCALES`), so
 `www.amazon.com.evil.example` is no Amazon. Only the helper links WebKitGTK (checked with `ldd`). The release's Debian
 check runs the helper with no display and expects exit 2, and checks it finds `libwebkit2gtk-4.1.so.0`.
-- [ ] Owner hand-test: a real sign-in in the window on Linux (registers a device; check it then sign out or keep).
+- [x] Owner hand-test 2026-12-07: real sign-in in the window on Linux (Nobara, KDE Wayland): smooth, the window closed on its own.
 - [ ] Windows and macOS: window opens in the VMs.
 - [ ] 1.7.0 cut (ask the owner first).
