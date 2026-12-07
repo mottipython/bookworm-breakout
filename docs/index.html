@@ -120,8 +120,8 @@
     <div class="next" id="next" aria-labelledby="next-h">
       <h3 class="label" id="next-h">New in 1.6</h3>
       <ul class="ticks">
-        <li><b>Parts play straight through.</b> Multi-part books carry on to the next part automatically, and your <b>Up next</b> queue stays saved between sessions.</li>
-        <li><b>Notes as Markdown.</b> <b>Export notes</b> saves your Audible notes and Bookworm bookmarks together, one neat Markdown file per book.</li>
+        <li><b>Parts play straight through.</b> Books in parts carry on to the next part by themselves, and your <b>Up next</b> queue stays saved between sessions.</li>
+        <li><b>Notes as Markdown.</b> <b>Export notes</b> saves your Audible notes and Bookworm bookmarks together, one Markdown file per book.</li>
         <li><b>New in your series.</b> Keep watch checks weekly for new releases in the series you own and pings you when a new book arrives.</li>
         <li><b>Web player upgrades.</b> The browser player remembers speed per book, plays parts in a row, answers lock-screen and headset buttons, and adds a sleep timer.</li>
       </ul>
@@ -187,7 +187,7 @@
           <li>Your sign-in is sealed (AES-256-GCM) with a key in your system keyring: KWallet, GNOME Keyring, Windows Credential Manager or macOS Keychain.</li>
           <li>It talks to Audible directly, the way Audible's own app does. No server in between, no accounts, no tracking.</li>
           <li>Open source under the AGPL: read every line.</li>
-          <li>Every change is built, tested and linted; dependencies are audited, the code is scanned and fuzzed, and a daily canary checks Audible still behaves.</li>
+          <li>Every change is built, tested and linted, its dependencies audited and its code scanned. Fuzzing runs every week, and a daily canary checks Audible still behaves.</li>
         </ul>
         <p><a href="https://github.com/mottipython/bookworm-breakout/blob/master/SECURITY.md">The full security notes</a></p>
       </div>
@@ -409,6 +409,9 @@ chmod +x Bookworm_Breakout-*.AppImage          # anything else, then run it</cod
   <p>Built on <a href="https://ffmpeg.org/">ffmpeg</a> (bundled under the LGPL) and <a href="https://github.com/emilk/egui">egui</a>.
     <a href="https://github.com/mkb79/audible-cli">audible-cli</a> mapped the road to Audible first.
     Hat tip to <a href="https://github.com/rmcrackan/Libation">Libation</a> and <a href="https://openaudible.org/">OpenAudible</a>, who broke out first.</p>
+  <p>How it's built: I wrote this with a lot of help from AI coding tools (Claude and Gemini). I direct the work, test it, and decide what ships.
+    To keep it honest, every change goes through CI with tests, cargo audit and Snyk, fuzzing runs every week, and GitHub secret scanning and Dependabot watch the repo.
+    If you find a problem, see <a href="https://github.com/mottipython/bookworm-breakout/blob/master/SECURITY.md">SECURITY.md</a> or <a href="https://github.com/mottipython/bookworm-breakout/issues">open an issue</a>.</p>
   <p>Set in Red Hat Display and Comfortaa, both under the SIL Open Font License (<a href="fonts/RedHatDisplay-LICENSE.txt">Red Hat</a>, <a href="fonts/Comfortaa-LICENSE.txt">Comfortaa</a>). Code &copy; 2026 Motti Schleider. No cookies, no trackers, nothing to accept. Contents may settle during shipping.</p>
 </footer>
 </body>
