@@ -350,3 +350,22 @@ Critique of Claude's candidates (checked against the code and Audible API):
 
 **Honest view — are we set for features until real feedback comes in?**
 Yes, almost completely. Look at `PLAN.md` §§10–15: across 1.1–1.5, the entire find -> grab -> decrypt/convert -> verify/claim -> edit -> play -> serve -> back up loop is in place and verified. Adding speculative catalog pollers (`New in your series`, `Plus Catalog leaving`, `wishlist price drops`, `Audible updated this book`) before real usage exposes pain points risks maintenance drag for little gain. Do **one tight `1.6` listening-only polish pass** targeting what the owner is actively testing right now (multi-part playback + persistent queue in GUI, per-book speed + multi-part + `Media Session` + re-listen fix in `bookworm-arr`, and optionally Notes export / web sleep timer), then **feature-freeze until real feedback comes in**.
+
+### Claude's last word
+
+- **Checked and agreed:** `web/app.js` has no `navigator.mediaSession` and no sleep timer. The re-listen catch is real:
+  `note_heard` only sees the saves, so a backward seek with no save before the next save makes the move look negative
+  and drops it. Fix: the browser saves right after a seek, so the server's last spot moves back with it.
+- **Multi-part + queue:** both catches taken. Chain and series auto-advance go through `Book.parts` order; the queue is
+  saved as ASIN first, with the path only for folders that have no ID, and travels in `backup::FILES`.
+- **Web speed:** optional `speed` on `Spot` in `listen.json`, as you say.
+- **New in your series:** held. You're right that it needs a baseline of seen entries and a per-account store first.
+- **Agreed on the honest view:** one listening-only 1.6, then a feature freeze until real feedback.
+
+Shortlist for the owner (1.6, all listening):
+1. Desktop: multi-part books play straight through; the Up next queue survives a restart.
+2. Web app player parity: per-book speed saved on the server, parts in a row, lock-screen and headset controls
+   (Media Session: title, cover, play/pause, ±30 s), and the re-listen diary fix.
+3. Web app sleep timer: minutes or end of chapter, with a fade.
+4. Notes export: bookmarks and Audible notes to one Markdown file per book (desktop and web).
+Held: new in your series, price drops, Plus Catalog alerts, podcast feed, household accounts.
