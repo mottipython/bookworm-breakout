@@ -192,6 +192,45 @@ enum List {
     Shelf,
 }
 
+/// Queued upcoming book: keyed by ASIN when known, falling back to first file path only for ID-less folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QueueItem {
+    asin: Option<String>,
+    path: Option<PathBuf>,
+}
+
+impl QueueItem {
+    fn from_entry(entry: &Entry) -> Option<Self> {
+        if let Some(asin) = &entry.asin {
+            Some(Self {
+                asin: Some(asin.clone()),
+                path: None,
+            })
+        } else {
+            entry.files.first().map(|p| Self {
+                asin: None,
+                path: Some(p.clone()),
+            })
+        }
+    }
+
+    fn matches(&self, entry: &Entry) -> bool {
+        if let Some(asin) = &self.asin {
+            return entry.asin.as_deref() == Some(asin.as_str());
+        }
+        self.path.as_ref().is_some_and(|p| entry.files.first() == Some(p))
+    }
+
+    fn display_label(&self, entries: &[Entry]) -> String {
+        entries
+            .iter()
+            .find(|e| self.matches(e))
+            .map(|e| e.name.clone())
+            .or_else(|| self.asin.clone())
+            .unwrap_or_else(|| name_of(self.path.as_deref()))
+    }
+}
+
 type NotesRx = mpsc::Receiver<(String, Result<Vec<audible::Annotation>, String>)>;
 
 pub struct Player {
@@ -225,8 +264,8 @@ pub struct Player {
     notes_job: Option<NotesRx>,
     /// Per-book preferred speed.
     speeds: HashMap<String, f32>,
-    /// Queued upcoming books (by first audio file path).
-    queue: Vec<PathBuf>,
+    /// Queued upcoming books (ASIN first, falling back to path only for ID-less folders).
+    queue: Vec<QueueItem>,
     /// Automatically play the next book in the same series when a book ends.
     auto_next: bool,
     list: List,
@@ -258,6 +297,10 @@ fn positions_file() -> PathBuf {
 
 fn speeds_file() -> PathBuf {
     crate::config_dir().join("speeds")
+}
+
+fn queue_file() -> PathBuf {
+    crate::config_dir().join("queue")
 }
 
 fn voices_file() -> PathBuf {
@@ -462,6 +505,62 @@ fn load_speeds() -> HashMap<String, f32> {
         .collect()
 }
 
+fn load_queue_from(file: &Path) -> Vec<QueueItem> {
+    fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (asin_raw, path_raw) = line.split_once('\t')?;
+            let asin = asin_raw.trim();
+            if !asin.is_empty() {
+                return Some(QueueItem {
+                    asin: Some(asin.to_owned()),
+                    path: None,
+                });
+            }
+            let path = path_raw.trim();
+            (!path.is_empty()).then(|| QueueItem {
+                asin: None,
+                path: Some(PathBuf::from(path)),
+            })
+        })
+        .collect()
+}
+
+fn save_queue_to(file: &Path, queue: &[QueueItem]) {
+    let mut text = String::new();
+    for item in queue {
+        if let Some(asin) = &item.asin {
+            let clean = asin.trim();
+            if !clean.is_empty() && !clean.contains(['\t', '\n', '\r']) {
+                text.push_str(&format!("{clean}\t\n"));
+            }
+        } else if let Some(path) = &item.path {
+            let clean = path.to_string_lossy();
+            if !clean.trim().is_empty() && !clean.contains(['\t', '\n', '\r']) {
+                text.push_str(&format!("\t{clean}\n"));
+            }
+        }
+    }
+    write_atomic(file, &text);
+}
+
+fn prune_queue_items(queue: &mut Vec<QueueItem>, output: &Path) -> bool {
+    if queue.is_empty() || !output.is_dir() {
+        return false;
+    }
+    let freed: std::collections::HashSet<String> = bookworm_breakout::shelf::all_freed(output)
+        .into_iter()
+        .map(|(asin, _)| asin)
+        .collect();
+    let before = queue.len();
+    queue.retain(|item| match &item.asin {
+        Some(asin) => freed.contains(asin),
+        None => item.path.as_ref().is_some_and(|p| p.is_file()),
+    });
+    queue.len() != before
+}
+
 /// A big round control button.
 fn round(ui: &mut egui::Ui, text: &str, tip: &str) -> bool {
     let text = egui::RichText::new(text).size(20.0);
@@ -497,7 +596,7 @@ impl Player {
             editing_mark: None,
             notes_job: None,
             speeds: load_speeds(),
-            queue: Vec::new(),
+            queue: load_queue_from(&queue_file()),
             auto_next: false,
             list: List::Shelf,
             find_current: false,
@@ -603,6 +702,7 @@ impl Player {
             }
         }
         self.adopt_keys();
+        self.prune_queue(root);
         if let Some(m) = &mut self.media {
             m.mark_dirty();
         }
@@ -638,16 +738,26 @@ impl Player {
         (t.file < entry.files.len()).then(|| entry.key(t.file))
     }
 
-    /// Moves spots, bookmarks and speeds saved under a file's path to its ASIN key, once per book.
+    /// Moves spots, bookmarks, speeds and queue items saved under a file's path to its ASIN key.
     fn adopt_keys(&mut self) {
         let mut moved = false;
         let mut speed_moved = false;
+        let mut queue_moved = false;
         for entry in self.entries.iter().filter(|e| e.asin.is_some()) {
-            if let Some(first) = entry.files.first()
-                && let Some(speed) = self.speeds.remove(&first.to_string_lossy().into_owned())
-            {
-                self.speeds.entry(entry.book_key()).or_insert(speed);
-                speed_moved = true;
+            if let Some(first) = entry.files.first() {
+                if let Some(speed) = self.speeds.remove(&first.to_string_lossy().into_owned()) {
+                    self.speeds.entry(entry.book_key()).or_insert(speed);
+                    speed_moved = true;
+                }
+                if let Some(asin) = &entry.asin {
+                    for q in &mut self.queue {
+                        if q.asin.is_none() && q.path.as_ref() == Some(first) {
+                            q.asin = Some(asin.clone());
+                            q.path = None;
+                            queue_moved = true;
+                        }
+                    }
+                }
             }
             for (i, file) in entry.files.iter().enumerate() {
                 let path = file.to_string_lossy().into_owned();
@@ -668,6 +778,9 @@ impl Player {
         if speed_moved {
             self.save_speeds();
         }
+        if queue_moved {
+            self.save_queue();
+        }
     }
 
     /// Seconds into the current file.
@@ -684,8 +797,19 @@ impl Player {
         self.device.as_ref().is_some_and(|(_, p)| !p.is_paused() && !p.empty())
     }
 
+    /// Drops queued items whose ASIN has no freed folder under `output` now.
+    pub fn prune_queue(&mut self, output: &Path) {
+        if prune_queue_items(&mut self.queue, output) {
+            self.save_queue();
+        }
+    }
+
+    fn save_queue(&self) {
+        save_queue_to(&queue_file(), &self.queue);
+    }
+
     /// After a restore: stops playing without saving, so the restored spots aren't overwritten,
-    /// and reads spots, bookmarks, speeds and "Even out voices" from disk again.
+    /// and reads spots, bookmarks, speeds, queue and "Even out voices" from disk again.
     pub fn reload_saved(&mut self) {
         self.device = None;
         self.track = None;
@@ -693,6 +817,7 @@ impl Player {
         self.positions = load_positions();
         self.bookmarks = load_bookmarks();
         self.speeds = load_speeds();
+        self.queue = load_queue_from(&queue_file());
         self.level_voices = load_level_voices();
     }
 
@@ -1064,10 +1189,17 @@ impl Player {
                     self.positions.remove(&entry_ref.key(f));
                 }
             }
-            let upcoming = next_queued_entry(&mut self.queue, &self.entries).or_else(|| {
-                self.auto_next
-                    .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
-                    .flatten()
+            let upcoming = next_part_entry(&self.entries, entry, &library::cache_file()).or_else(|| {
+                let q_before = self.queue.len();
+                let picked = next_queued_entry(&mut self.queue, &self.entries);
+                if self.queue.len() != q_before {
+                    self.save_queue();
+                }
+                picked.or_else(|| {
+                    self.auto_next
+                        .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
+                        .flatten()
+                })
             });
             if let Some(t) = &mut self.track {
                 t.active = false;
@@ -1795,12 +1927,8 @@ impl Player {
             let mut clear_q = false;
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(TEAL, format!("Up next ({}):", self.queue.len()));
-                for (q_idx, path) in self.queue.iter().enumerate() {
-                    let name = self
-                        .entries
-                        .iter()
-                        .find(|e| e.files.first() == Some(path))
-                        .map_or_else(|| name_of(Some(path)), |e| e.name.clone());
+                for (q_idx, item) in self.queue.iter().enumerate() {
+                    let name = item.display_label(&self.entries);
                     ui.colored_label(ORANGE, format!("{}. {name}", q_idx + 1));
                     if q_idx > 0 && ui.small_button("↑").clicked() {
                         move_up = Some(q_idx);
@@ -1813,14 +1941,21 @@ impl Player {
                     clear_q = true;
                 }
             });
+            let mut queue_changed = false;
             if let Some(q_idx) = move_up {
                 self.queue.swap(q_idx, q_idx - 1);
+                queue_changed = true;
             }
             if let Some(q_idx) = drop_q {
                 self.queue.remove(q_idx);
+                queue_changed = true;
             }
             if clear_q {
                 self.queue.clear();
+                queue_changed = true;
+            }
+            if queue_changed {
+                self.save_queue();
             }
         }
         if self.entries.is_empty() {
@@ -1844,17 +1979,17 @@ impl Player {
                     }
                     let now = self.track.as_ref().is_some_and(|t| t.entry == i);
                     let saved = entry_saved_spot(&self.positions, entry);
-                    let first_path = entry.files.first().cloned();
-                    let queued = first_path.as_ref().is_some_and(|p| self.queue.contains(p));
+                    let item = QueueItem::from_entry(entry);
+                    let queued = item.as_ref().is_some_and(|q| self.queue.contains(q));
                     ui.horizontal(|ui| {
-                        if let Some(path) = first_path {
+                        if let Some(q) = item {
                             let label = if queued {
                                 egui::RichText::new("Queued").color(TEAL)
                             } else {
                                 egui::RichText::new("+ Next")
                             };
                             if ui.small_button(label).clicked() {
-                                toggle_queue = Some(path);
+                                toggle_queue = Some(q);
                             }
                         }
                         let mut title = egui::RichText::new(&entry.name);
@@ -1876,12 +2011,13 @@ impl Player {
                     });
                 }
             });
-        if let Some(path) = toggle_queue {
-            if let Some(pos) = self.queue.iter().position(|p| p == &path) {
+        if let Some(item) = toggle_queue {
+            if let Some(pos) = self.queue.iter().position(|q| q == &item) {
                 self.queue.remove(pos);
             } else {
-                self.queue.push(path);
+                self.queue.push(item);
             }
+            self.save_queue();
         }
         if let Some(i) = clicked {
             // For chapter files, carry on in the last one you were in.
@@ -2157,10 +2293,47 @@ fn merge_annotations(
     added
 }
 
-fn next_queued_entry(queue: &mut Vec<PathBuf>, entries: &[Entry]) -> Option<usize> {
+fn load_cached_books(cache_path: &Path) -> Option<Vec<bookworm_breakout::shelf::Book>> {
+    let text = fs::read_to_string(cache_path).ok()?;
+    let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+    Some(items.iter().map(bookworm_breakout::shelf::Book::from_json).collect())
+}
+
+fn book_for_asin<'a>(
+    books: &'a [bookworm_breakout::shelf::Book],
+    asin: &str,
+) -> Option<(&'a bookworm_breakout::shelf::Book, usize)> {
+    books.iter().find_map(|b| {
+        if b.asin == asin {
+            Some((b, 0))
+        } else {
+            b.parts.iter().position(|p| p == asin).map(|pos| (b, pos))
+        }
+    })
+}
+
+fn next_part_entry(entries: &[Entry], current_idx: usize, cache_path: &Path) -> Option<usize> {
+    let asin = entries.get(current_idx)?.asin.as_deref()?;
+    let books = load_cached_books(cache_path)?;
+    for book in &books {
+        if let Some(pos) = book.parts.iter().position(|p| p == asin) {
+            for next_asin in &book.parts[pos + 1..] {
+                if let Some(idx) = find_entry(entries, next_asin)
+                    && idx != current_idx
+                {
+                    return Some(idx);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn next_queued_entry(queue: &mut Vec<QueueItem>, entries: &[Entry]) -> Option<usize> {
     while !queue.is_empty() {
-        let path = queue.remove(0);
-        if let Some(i) = entries.iter().position(|e| e.files.first() == Some(&path)) {
+        let item = queue.remove(0);
+        if let Some(i) = entries.iter().position(|e| item.matches(e)) {
             return Some(i);
         }
     }
@@ -2168,27 +2341,29 @@ fn next_queued_entry(queue: &mut Vec<PathBuf>, entries: &[Entry]) -> Option<usiz
 }
 
 fn next_in_series(entries: &[Entry], current_idx: usize, cache_path: &Path) -> Option<usize> {
-    let text = fs::read_to_string(cache_path).ok()?;
-    let items: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-    // (series ASIN, number in the series), found by the entry's own ASIN only.
-    let place = |e: &Entry| -> Option<(String, f64)> {
-        let asin = e.asin.as_deref()?;
-        let item = items.iter().find(|item| item["asin"].as_str() == Some(asin))?;
-        let series = item["series_asin"].as_str().filter(|s| !s.is_empty())?;
-        let number: f64 = item["series_sequence"].as_str()?.trim().parse().ok()?;
-        Some((series.to_owned(), number))
-    };
-    let (series, number) = place(entries.get(current_idx)?)?;
+    let books = load_cached_books(cache_path)?;
+    let current_asin = entries.get(current_idx)?.asin.as_deref()?;
+    let (current_book, _) = book_for_asin(&books, current_asin)?;
+    let series = current_book.series_asin.as_str();
+    if series.is_empty() {
+        return None;
+    }
+    let current_seq: f64 = current_book.meta.sequence.trim().parse().ok()?;
     entries
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != current_idx)
         .filter_map(|(i, e)| {
-            let (s, n) = place(e)?;
-            (s == series && n > number).then_some((i, n))
+            let asin = e.asin.as_deref()?;
+            let (book, part_rank) = book_for_asin(&books, asin)?;
+            if book.asin == current_book.asin || book.series_asin != series {
+                return None;
+            }
+            let seq: f64 = book.meta.sequence.trim().parse().ok()?;
+            (seq > current_seq).then_some((i, seq, part_rank))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))
+        .map(|(i, _, _)| i)
 }
 
 #[cfg(test)]
@@ -2456,7 +2631,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_and_series_advance_picks_next_entry() {
+    fn queue_and_series_advance_picks_next_entry_and_chains_parts() {
         let dir = std::env::temp_dir().join(format!("bookworm-series-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -2464,18 +2639,18 @@ mod tests {
         fs::write(
             &cache,
             r#"[
-                {"asin": "B1", "title": "First", "series_title": "Space", "series_asin": "S1", "series_sequence": "1"},
-                {"asin": "B2", "title": "Second", "series_title": "Space", "series_asin": "S1", "series_sequence": "2"},
+                {"asin": "B1", "title": "First", "series_title": "Space", "series_asin": "S1", "series_sequence": "1", "parts": ["P1A", "P1B"]},
+                {"asin": "B2", "title": "Second", "series_title": "Space", "series_asin": "S1", "series_sequence": "2", "parts": ["P2A", "P2B"]},
                 {"asin": "B3", "title": "Other", "series_title": "Space", "series_asin": "S9", "series_sequence": "1.5"}
             ]"#,
         )
         .unwrap();
         let entries = vec![
             Entry {
-                name: "First".into(),
+                name: "First Part 1".into(),
                 author: "A".into(),
-                files: vec![PathBuf::from("1.m4b")],
-                asin: Some("B1".into()),
+                files: vec![PathBuf::from("1a.m4b")],
+                asin: Some("P1A".into()),
             },
             Entry {
                 name: "Other".into(),
@@ -2484,16 +2659,109 @@ mod tests {
                 asin: Some("B3".into()),
             },
             Entry {
-                name: "Second".into(),
+                name: "Second Part 2".into(),
                 author: "A".into(),
-                files: vec![PathBuf::from("2.m4b")],
-                asin: Some("B2".into()),
+                files: vec![PathBuf::from("2b.m4b")],
+                asin: Some("P2B".into()),
+            },
+            Entry {
+                name: "Second Part 1".into(),
+                author: "A".into(),
+                files: vec![PathBuf::from("2a.m4b")],
+                asin: Some("P2A".into()),
+            },
+            Entry {
+                name: "First Part 2".into(),
+                author: "A".into(),
+                files: vec![PathBuf::from("1b.m4b")],
+                asin: Some("P1B".into()),
             },
         ];
-        assert_eq!(next_in_series(&entries, 0, &cache), Some(2));
-        let mut q = vec![PathBuf::from("missing.m4b"), PathBuf::from("other.m4b")];
+        // Parts chain in Book.parts order, not folder order or alphabetical position.
+        assert_eq!(next_part_entry(&entries, 0, &cache), Some(4));
+        assert_eq!(next_part_entry(&entries, 4, &cache), None);
+        // After the last part finishes, auto-next resolves the book's series and picks Part 1 of #2.
+        assert_eq!(next_in_series(&entries, 4, &cache), Some(3));
+
+        let mut q = vec![
+            QueueItem {
+                asin: Some("MISSING".into()),
+                path: None,
+            },
+            QueueItem {
+                asin: Some("B3".into()),
+                path: None,
+            },
+        ];
         assert_eq!(next_queued_entry(&mut q, &entries), Some(1));
         assert!(q.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queue_round_trips_and_prunes_unfreed_asins() {
+        let dir = std::env::temp_dir().join(format!("bookworm-queue-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let out = dir.join("out");
+        let freed_dir = out.join("Author/Freed");
+        let loose_dir = out.join("Legacy/Book");
+        fs::create_dir_all(&freed_dir).unwrap();
+        fs::create_dir_all(&loose_dir).unwrap();
+        fs::write(
+            freed_dir.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000001</dc:identifier>"#,
+        )
+        .unwrap();
+        let loose_file = loose_dir.join("Legacy.m4b");
+        fs::write(&loose_file, b"audio").unwrap();
+
+        let qfile = dir.join("queue");
+        let items = vec![
+            QueueItem {
+                asin: Some("B000000001".into()),
+                path: Some(PathBuf::from("/ignored/path.m4b")),
+            },
+            QueueItem {
+                asin: Some("GONE_ASIN".into()),
+                path: None,
+            },
+            QueueItem {
+                asin: None,
+                path: Some(loose_file.clone()),
+            },
+            QueueItem {
+                asin: None,
+                path: Some(dir.join("missing.m4b")),
+            },
+        ];
+        save_queue_to(&qfile, &items);
+        let text = fs::read_to_string(&qfile).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "B000000001\t\nGONE_ASIN\t\n\t{}\n\t{}\n",
+                loose_file.display(),
+                dir.join("missing.m4b").display()
+            )
+        );
+
+        let mut loaded = load_queue_from(&qfile);
+        assert_eq!(loaded.len(), 4);
+        assert_eq!(loaded[0].path, None, "ASIN items keep only ASIN");
+        assert!(prune_queue_items(&mut loaded, &out));
+        assert_eq!(
+            loaded,
+            vec![
+                QueueItem {
+                    asin: Some("B000000001".into()),
+                    path: None,
+                },
+                QueueItem {
+                    asin: None,
+                    path: Some(loose_file),
+                },
+            ]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

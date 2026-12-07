@@ -215,6 +215,7 @@ impl App {
         let saved = settings::load();
         let options = saved.options();
         let mut player = player::Player::new();
+        player.prune_queue(Path::new(&saved.output));
         player.set_audio(saved.speed, saved.volume);
         player.sync = saved.sync_positions;
         Self {
@@ -755,6 +756,7 @@ impl App {
         );
         self.player.set_audio(self.saved.speed, self.saved.volume);
         self.player.sync = self.saved.sync_positions;
+        self.player.prune_queue(Path::new(&self.output));
         marks::attach(&mut self.books);
         library::refresh(&mut self.books, &self.source, &self.output);
         self.refresh_storage();
