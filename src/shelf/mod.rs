@@ -7,6 +7,7 @@ pub mod diary;
 pub mod export;
 pub mod gaps;
 pub mod marks;
+pub mod notes;
 pub mod preflight;
 pub mod settings;
 pub mod stats;
