@@ -148,7 +148,14 @@ ffmpeg comes included in every download, so there is nothing else to install. On
 
 ### Linux
 
-Grab the `.rpm` or `.deb` from the [latest release](https://github.com/mottipython/bookworm-breakout/releases/latest):
+**Fedora, Nobara and other dnf distros:** add the repo once, and `dnf upgrade` brings every new version after that:
+
+```bash
+sudo curl -fsSLo /etc/yum.repos.d/bookworm-breakout.repo https://mottipython.github.io/bookworm-breakout/rpm/bookworm-breakout.repo
+sudo dnf install bookworm-breakout
+```
+
+Or grab the `.rpm` or `.deb` from the [latest release](https://github.com/mottipython/bookworm-breakout/releases/latest):
 
 ```bash
 sudo dnf install ./bookworm-breakout-*.rpm     # Fedora, Nobara
