@@ -12,9 +12,9 @@
 ![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS-2bd4c4)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-ff5c7a)](LICENSE)
 
-Your audiobooks are sitting in a little locked cage. This is the worm with the key. 🔑
+Your audiobooks are sitting in a little locked cage. This is the worm with the key.
 
-[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [New in 1.1](#new-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways)
+[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [New in 1.1](#new-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways) · [How it's built](#how-its-built)
 
 </div>
 
@@ -22,35 +22,35 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 
 <a href="https://mottipython.github.io/bookworm-breakout/"><img src="docs/tour.gif" width="720" alt="A 65-second tour: gear up, raid the shelf, break out, have a listen"></a>
 
-🤖 **[Watch the tour with sound](https://mottipython.github.io/bookworm-breakout/)**, narrated by a robot who takes its job very seriously.
+**[Watch the tour with sound](https://mottipython.github.io/bookworm-breakout/)**, narrated by a robot who takes its job very seriously.
 
 </div>
 
 ## What it does
 
-- 📚 **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*, plus your **wishlist** (🛒 opens the book on Audible).
-- 📤 **Exports your library** as a spreadsheet (CSV) or a cheeky web page with covers.
-- 🔖 **Exports your bookmarks and clips** from the Audible app, notes included, as a spreadsheet.
-- 📎 **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
+- **Shows your whole Audible shelf**, with covers, narrators, series, running time, how far you've listened and the publisher's blurb (hover the details). Sort, search, and filter: *still locked up*, *haven't started*, *halfway through*, *finished*, plus your **wishlist** (🛒 opens the book on Audible).
+- **Exports your library** as a spreadsheet (CSV) or a cheeky web page with covers.
+- **Exports your bookmarks and clips** from the Audible app, notes included, as a spreadsheet.
+- **Brings the PDFs** that come with some books, as `companion.pdf` next to the audio.
 - ⬇️ **Grabs books** as `.aax` or `.aaxc`, whichever Audible will hand over, in best sound (128 kbps) or pocket size (32 kbps, a quarter of the space).
-- 🔓 **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
-- 🔖 **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
-- ✂️ **Chops them by chapter** if your player likes small bites.
-- 🧩 **Glues books together**: a whole series in one file, every chapter kept as "Book: Chapter", no re-encoding.
-- ⚡ **One button does both**: tick books, hit *Grab & bust out*, go make tea.
-- 🔁 **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.
-- 🎙️ **Podcasts too**: episodes in your library show up and break out like books.
-- 📡 **Pokes Audiobookshelf** to rescan the moment a book breaks out, so it appears right away.
-- 🔄 **Shares your spot with Audible**: pause here, carry on in the Audible app, and the other way round.
-- 🏷️ **Remembers what's done**: *grabbed* and *FREE!* badges, and where you stopped in each book, even after you move, rename or delete the files.
-- ✏️ **Make it yours**: star books, tag them (`#re-read` shows up in search), hide the ones you never want to see, and fix Audible's title, author, narrator, series or year before it breaks out. All kept on your computer.
-- 🗂️ **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
-- 🖼️ **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
-- 🎧 **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 3× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
-- 🐔 **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
+- **Busts them out** to M4B (a perfect copy, no re-encoding) or MP3.
+- **Uses Audible's real chapter names** ("Part One: The Storm") instead of "Chapter 1", in the file and in the chopped names.
+- **Chops them by chapter** if your player likes small bites.
+- **Glues books together**: a whole series in one file, every chapter kept as "Book: Chapter", no re-encoding.
+- **One button does both**: tick books, hit *Grab & bust out*, go make tea.
+- **Grabs the new stuff** with one button, by itself every time you open the app, or on a schedule from the **tray** with the window shut.
+- **Podcasts too**: episodes in your library show up and break out like books.
+- **Pokes Audiobookshelf** to rescan the moment a book breaks out, so it appears right away.
+- **Shares your spot with Audible**: pause here, carry on in the Audible app, and the other way round.
+- **Remembers what's done**: *grabbed* and *FREE!* badges, and where you stopped in each book, even after you move, rename or delete the files.
+- **Make it yours**: star books, tag them (`#re-read` shows up in search), hide the ones you never want to see, and fix Audible's title, author, narrator, series or year before it breaks out. All kept on your computer.
+- **Files them your way**: `Author/Title/` by default, or any pattern like `{author}/{series}/{title}`.
+- **Brings the extras**: cover art (even on chapter files), narrator, year, plus `cover.jpg`, `metadata.opf`, `desc.txt` and `reader.txt` that [Audiobookshelf](https://www.audiobookshelf.org/) picks up, series included.
+- **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 3× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
+- **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
 - 🆕 **Tells you when a new version is out** (one question to GitHub at start; switch it off under *Gear up*).
-- 🧙 **Walks you through sign-in** in your own browser. No terminal required.
-- 👯 **Several accounts at once**: add a partner's account or another country's store and every shelf shows up together; each book downloads through the account that owns it.
+- **Walks you through sign-in** in your own browser. No terminal required.
+- **Several accounts at once**: add a partner's account or another country's store and every shelf shows up together; each book downloads through the account that owns it.
 
 Your original downloads are never touched.
 
@@ -65,7 +65,7 @@ What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
 ## New in 1.5.1
 
-- **Chromebooks, Debian 12 and Ubuntu 24.04.** The `.deb` installed only on Ubuntu 22.04; it now installs anywhere with glibc 2.35 or newer, and it runs as a regular Linux app on a Chromebook ([steps](#-chromebook)).
+- **Chromebooks, Debian 12 and Ubuntu 24.04.** The `.deb` installed only on Ubuntu 22.04; it now installs anywhere with glibc 2.35 or newer, and it runs as a regular Linux app on a Chromebook ([steps](#chromebook)).
 
 ## New in 1.5
 
@@ -141,7 +141,7 @@ What changed in 1.1 is listed under [New in 1.1](#new-in-11).
 
 ffmpeg comes included in every download, so there is nothing else to install. Only `cargo install` users need their own ffmpeg; the app tells you if it is missing.
 
-### 🐧 Linux
+### Linux
 
 Grab the `.rpm` or `.deb` from the [latest release](https://github.com/mottipython/bookworm-breakout/releases/latest):
 
@@ -163,7 +163,7 @@ On a Raspberry Pi or other 64-bit ARM Linux, take the `aarch64` (or `arm64`) fil
 
 It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and takes the graphics, audio and D-Bus libraries from your system. No FUSE is needed.
 
-### 💻 Chromebook
+### Chromebook
 
 Bookworm Breakout runs as a regular Linux app in ChromeOS's built-in Linux (Debian 12).
 
@@ -186,13 +186,13 @@ the freed books right-click a folder in **Files → Share with Linux**: it shows
 that as the output folder and the books are in Files too. Sign-in opens in Chrome; sound plays through the Chromebook.
 ChromeOS has no tray for Linux apps, so the tray icon doesn't show there.
 
-### 🪟 Windows
+### Windows
 
 1. Download `bookworm-breakout-setup-x86_64.exe` and run it. No admin needed; it installs for you alone and adds a Start menu entry. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
 
 Prefer portable? Unzip `bookworm-breakout-windows-x86_64.zip` anywhere and run `bookworm-breakout-gui.exe`.
 
-### 🍎 macOS
+### macOS
 
 1. Download the DMG for your Mac: `aarch64` for Apple silicon, `x86_64` for Intel.
 2. Open it and drag **Bookworm Breakout** onto Applications. It is not notarised, so the first time open **System Settings → Privacy & Security → Open Anyway**. macOS may stop the bundled ffmpeg the same way the first time you free a book; allow it there too.
@@ -201,7 +201,7 @@ Prefer a zip? `bookworm-breakout-macos-<arch>.zip` holds the same app.
 
 > **Fresh paint:** Linux is where this gets used. The Windows installer and the Intel macOS DMG were tried by hand on clean virtual machines; Apple silicon has only passed CI. [Tell us what breaks.](https://github.com/mottipython/bookworm-breakout/issues)
 
-### 🦀 From source
+### From source
 
 ```bash
 cargo install --git https://github.com/mottipython/bookworm-breakout
@@ -251,7 +251,7 @@ Already used audible-cli's `audible quickstart`? Bookworm reads the same sign-in
 
 Pick the format, whether to chop by chapter, and the folder pattern (the preview shows where a book will land). **Bust 'em all out!** converts everything in the *Locked up* folder, including files you downloaded some other way. Already-freed books are skipped.
 
-Tokens: `{author}` `{title}` `{series}` `{sequence}` `{narrator}` `{year}`. A token with nothing in it, such as `{series}` for a stand-alone book, simply drops out.
+Tokens: `{author}` `{title}` `{series}` `{sequence}` `{narrator}` `{year}`. A token with nothing in it, such as `{series}` for a stand-alone book, drops out.
 
 ### 4. Have a listen
 
@@ -346,6 +346,10 @@ Use it for **books you paid for, for your own listening**. Don't share the freed
 ## Safety
 
 The sign-in is sealed with a key kept in your system keyring (KWallet/GNOME Keyring, Windows Credential Manager, macOS Keychain). No keyring? It falls back to a plain file readable only by you, as audible-cli does. Details and automated checks: [SECURITY.md](SECURITY.md).
+
+## How it's built
+
+I wrote this with a lot of help from AI coding tools (Claude and Gemini). I direct the work, test it, and decide what ships. To keep it honest, every change goes through CI with tests, cargo audit and Snyk, fuzzing runs every week, and GitHub secret scanning and Dependabot watch the repo. If you find a problem, see [SECURITY.md](SECURITY.md) or open an issue.
 
 ## Friends and credits
 
