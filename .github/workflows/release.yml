@@ -24,6 +24,15 @@ jobs:
       - run: cargo build --release
       - run: cargo deb --no-build --no-strip --output dist/
       - run: cargo generate-rpm --output dist/
+      - name: The .deb installs and starts on Debian 12 (as on a Chromebook)
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:bookworm bash -c '
+            set -e
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /dist/*.deb xvfb xauth >/dev/null
+            bookworm-breakout 2>&1 | grep -q usage
+            /usr/lib/bookworm-breakout/ffprobe -version >/dev/null
+            export HOME=/tmp
+            timeout 10 xvfb-run -a bookworm-breakout-gui || [ $? = 124 ]'
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.runner }}
