@@ -49,12 +49,17 @@ Your audiobooks are sitting in a little locked cage. This is the worm with the k
 - **Plays them too**: a proper audiobook player with cover art, a clickable chapter list, chapter and whole-book progress with time left, ±30 s, speed up to 3× without chipmunk voices, a sleep timer, bookmarks, and it remembers where you left off in every book.
 - **Chicken out** of any download or conversion halfway; the half-done file is tidied away.
 - 🆕 **Tells you when a new version is out** (one question to GitHub at start; switch it off under *Gear up*).
-- **Walks you through sign-in** in your own browser. No terminal required.
+- **Signs you in in its own window**, the way the Audible app does, with no addresses to copy. No terminal required.
 - **Several accounts at once**: add a partner's account or another country's store and every shelf shows up together; each book downloads through the account that owns it.
 
 Your original downloads are never touched.
 
 What changed in 1.1 is listed under [New in 1.1](#new-in-11).
+
+## New in 1.7
+
+- **Sign in without the copy and paste.** Amazon's sign-in opens in a window of the app's own, which catches the last page itself, as the Audible app does. **Use browser instead** keeps the old way for passkeys and the AppImage. `--sign-in` uses the window too when there's a screen.
+- **Docker edition:** **Paste and finish** reads the error page's address from the clipboard (on HTTPS or `localhost`).
 
 ## New in 1.6
 
@@ -228,8 +233,8 @@ Got a home server with Sonarr, Radarr or Audiobookshelf? **[Bookworm, the newest
 
 ![The setup tab](docs/setup.png)
 
-1. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. Your browser opens Amazon's sign-in page.
-2. After signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
+1. Pick your **store** (`us`, `uk`, `de`, …) and hit **Sign me in**. A window opens with Amazon's sign-in page. Sign in there, two-step code and all, and the window closes by itself once you're in.
+2. No window? The AppImage has none, and a passkey may need your own browser: press **Use browser instead**. Your browser opens Amazon's sign-in page, and after signing in you land on an **error page. That is supposed to happen.** Copy its whole address, paste it into the app, and hit **Done, let me in**.
 
 Already used audible-cli's `audible quickstart`? Bookworm reads the same sign-in, so you're in; skip ahead.
 
@@ -327,7 +332,7 @@ Exit codes: `0` all good, `1` some books failed, `2` could not start.
 | --- | --- |
 | A chapter is missing, and the one before runs long | Books freed by 1.0.0 could lose a chapter that starts exactly where the last one ends. With 1.0.1 or later, delete that book's file under *Set free to* and press **Bust 'em all out!** again; the download in *Locked up* is reused. |
 | "you're missing ffmpeg" | Only happens with `cargo install`. Run the command the app shows, then reopen it. |
-| Sign-in failed | Press **Sign me in** again and paste the *entire* address of the error page. |
+| Sign-in failed | Press **Sign me in** again. Signing in through the browser? Paste the *entire* address of the error page. |
 | `no activation bytes` | Finish step 1 first. |
 | Several accounts | **Gear up → Add another account.** *Sign this one out* sets an added one aside; *Switch account* signs out of all of them. Sign-ins are kept as backups, never deleted. An `.aax`-only book from an added account needs that account's activation bytes in `AUDIBLE_ACTIVATION_BYTES`. |
 | "The window could not open" | No working graphics driver was found (OpenGL or DirectX/Vulkan/Metal). Update your graphics driver; the `bookworm-breakout` command line works meanwhile. |

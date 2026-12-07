@@ -1132,6 +1132,7 @@ fn best_codec(item: &Value) -> Option<String> {
 }
 
 /// The start of a sign-in: the page to open, plus what finishing it needs.
+#[derive(Clone)]
 pub struct Pending {
     pub url: String,
     pub verifier: String,
@@ -1212,6 +1213,84 @@ pub fn code_from(address: &str) -> Result<String> {
                 "that address has no sign-in code in it; copy the whole address of the error page",
             )
         })
+}
+
+/// The host and path of an `https://` address, or `None` for anything else.
+fn host_and_path(address: &str) -> Option<(&str, &str)> {
+    let rest = address.strip_prefix("https://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, tail) = rest.split_at(end);
+    let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+    Some((host, path))
+}
+
+/// One of the Audible stores' own Amazon hosts, such as `www.amazon.co.uk`.
+fn is_amazon(host: &str) -> bool {
+    host.strip_prefix("www.amazon.")
+        .is_some_and(|domain| LOCALES.iter().any(|l| l.domain == domain))
+}
+
+/// Whether `address` is the start of a sign-in made by [`start_sign_in`]: Amazon's sign-in page.
+pub fn is_sign_in_page(address: &str) -> bool {
+    host_and_path(address).is_some_and(|(host, path)| is_amazon(host) && path == "/ap/signin")
+}
+
+/// Whether `address` is the page a finished sign-in lands on, with its code. Matched on the host
+/// and path: the sign-in page's own address names that page in its query.
+pub fn is_landing(address: &str) -> bool {
+    host_and_path(address).is_some_and(|(host, path)| is_amazon(host) && path == "/ap/maplanding")
+        && code_from(address).is_ok()
+}
+
+/// How a sign-in window ended.
+#[derive(Debug, PartialEq)]
+pub enum SignInWindow {
+    /// The address it landed on, for [`finish_sign_in`].
+    Landed(String),
+    Closed,
+    /// No window here (no helper, no display, no web view): sign in in the browser instead.
+    Unavailable,
+}
+
+/// The helper program that shows Amazon's sign-in in a window of its own.
+pub const SIGN_IN_HELPER: &str = "bookworm-breakout-signin";
+
+/// Signs in in a window of the app's own, which catches the landing page itself. `cancel` is
+/// asked a few times a second; when it says yes the window is closed.
+pub fn sign_in_window(pending: &Pending, cancel: &dyn Fn() -> bool) -> SignInWindow {
+    let Some(helper) = crate::platform::bundled(SIGN_IN_HELPER) else {
+        return SignInWindow::Unavailable;
+    };
+    let child = crate::platform::command(helper)
+        .arg(&pending.url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else {
+        return SignInWindow::Unavailable;
+    };
+    let status = loop {
+        if cancel() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return SignInWindow::Closed;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(150)),
+            Err(_) => return SignInWindow::Unavailable,
+        }
+    };
+    // The address holds a one-time code: it is never logged.
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    match status.code() {
+        Some(0) if is_landing(out.trim()) => SignInWindow::Landed(out.trim().to_owned()),
+        Some(1) => SignInWindow::Closed,
+        _ => SignInWindow::Unavailable,
+    }
 }
 
 /// Finishes a sign-in: registers this computer as a device and returns the new sign-in.
@@ -1611,6 +1690,31 @@ mod tests {
             "ANxyz-123"
         );
         assert!(code_from("https://x/?openid.oa2.authorization_code=a\"b").is_err());
+    }
+
+    #[test]
+    fn the_window_catches_only_the_real_landing_page() {
+        let pending = start_sign_in("uk").unwrap();
+        assert!(is_sign_in_page(&pending.url));
+        assert!(
+            !is_landing(&pending.url),
+            "the sign-in page names maplanding in its query; that is no landing"
+        );
+        assert!(is_landing(
+            "https://www.amazon.co.uk/ap/maplanding?openid.oa2.authorization_code=ANxyz&x=1"
+        ));
+        for not in [
+            "https://www.amazon.com/ap/maplanding?x=1",
+            "http://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=ANxyz",
+            "https://www.amazon.com.evil.example/ap/maplanding?openid.oa2.authorization_code=ANxyz",
+            "https://evil.example/www.amazon.com/ap/maplanding?openid.oa2.authorization_code=ANxyz",
+            "https://www.amazon.com/ap/maplanding/x?openid.oa2.authorization_code=ANxyz",
+            "https://www.amazon./ap/maplanding?openid.oa2.authorization_code=ANxyz",
+        ] {
+            assert!(!is_landing(not), "{not}");
+        }
+        assert!(!is_sign_in_page("https://www.amazon.com.evil.example/ap/signin?x"));
+        assert!(!is_sign_in_page("file:///etc/passwd"));
     }
 
     #[test]

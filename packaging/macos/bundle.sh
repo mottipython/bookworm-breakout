@@ -8,7 +8,7 @@ for size in 16 32 128 256 512; do
     sips -z $size $size assets/icon-512.png --out "dist/icon.iconset/icon_${size}x${size}.png" >/dev/null
 done
 iconutil -c icns dist/icon.iconset -o "$app/Resources/icon.icns"
-cp "target/$1/release/bookworm-breakout-gui" "target/$1/release/bookworm-breakout" "$app/MacOS/"
+cp "target/$1/release/bookworm-breakout-gui" "target/$1/release/bookworm-breakout" "target/$1/release/bookworm-breakout-signin" "$app/MacOS/"
 cp ffmpeg-build/out/"${1%%-*}"/{ffmpeg,ffprobe,LICENSE-ffmpeg.txt,FFMPEG-SOURCE.txt} "$app/MacOS/"
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

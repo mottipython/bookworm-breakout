@@ -87,14 +87,23 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
         "--sign-in" => {
             let country = rest.first().map_or("us", String::as_str);
             let pending = audible::start_sign_in(country)?;
-            println!(
-                "Open this address, sign in, then paste the address of the page you land on (it may say \"page not found\"):\n\n{}\n",
-                pending.url
-            );
-            print!("Address: ");
-            io::stdout().flush().map_err(|e| e.to_string())?;
-            let mut reply = String::new();
-            io::stdin().lock().read_line(&mut reply).map_err(|e| e.to_string())?;
+            println!("Sign in to Amazon in the window that opens.");
+            let reply = match audible::sign_in_window(&pending, &|| false) {
+                audible::SignInWindow::Landed(address) => address,
+                audible::SignInWindow::Closed => return Err("the sign-in window was closed".into()),
+                audible::SignInWindow::Unavailable => {
+                    println!(
+                        "No window here, so use a browser. Open this address and sign in. Amazon then shows an error page: \
+                         that's normal. Copy its whole address and paste it here.\n\n{}\n",
+                        pending.url
+                    );
+                    print!("Address: ");
+                    io::stdout().flush().map_err(|e| e.to_string())?;
+                    let mut reply = String::new();
+                    io::stdin().lock().read_line(&mut reply).map_err(|e| e.to_string())?;
+                    reply
+                }
+            };
             audible::finish_sign_in(&pending, reply.trim())?.store()?;
             audible::saved_activation_bytes()?;
             println!("Signed in.");

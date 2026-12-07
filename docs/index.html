@@ -79,8 +79,8 @@
     <ol class="collage" aria-label="Screenshots: the great escape in three steps, plus a bonus">
       <li class="shot">
         <img src="art/setup.webp" width="720" height="900" loading="lazy" decoding="async" alt="The Gear up tab: signed in to Audible, with Audiobookshelf and Keep watch below">
-        <p><b>1. Sign in.</b> Pick your store (<code>us</code>, <code>uk</code>, <code>de</code>...) and hit <strong>Sign me in</strong>. Amazon's own sign-in page opens in your browser.
-          You'll end up on an <strong>error page. That's supposed to happen.</strong> Copy its address, paste it into the app, and you're in.
+        <p><b>1. Sign in.</b> Pick your store (<code>us</code>, <code>uk</code>, <code>de</code>...) and hit <strong>Sign me in</strong>. Amazon's own sign-in page opens in a window of its own.
+          Sign in there and the window closes by itself once you're in. No window, as in the AppImage? It uses your browser instead, and you end up on an <strong>error page. That's supposed to happen.</strong> Copy its address, paste it into the app, and you're in.
           Already use audible-cli? Bookworm reads the same sign-in, so skip ahead.</p>
       </li>
       <li class="shot">
@@ -380,7 +380,7 @@ chmod +x Bookworm_Breakout-*.AppImage          # anything else, then run it</cod
       <ol class="plain-steps">
         <li><code>docker compose up -d</code>, then open <code>http://&lt;your host&gt;:8484</code>.</li>
         <li>Pick a password (10 characters or more). There's no default one, so do this before anyone else finds the page.</li>
-        <li><strong>Library card</strong>: pick your store, <strong>Sign me in</strong>, and paste back the address of the error page Amazon sends you to, like the desktop app.</li>
+        <li><strong>Library card</strong>: pick your store, <strong>Sign me in</strong>, sign in, then copy the address of the error page Amazon sends you to and press <strong>Paste and finish</strong> (or paste it into the box).</li>
         <li><strong>Shelf</strong>: <strong>Show me my books!</strong>, tick a few, <strong>Bust 'em all out!</strong></li>
         <li><strong>Gear up</strong>: point it at Audiobookshelf with an API token, and switch on the watcher if you like.</li>
       </ol>

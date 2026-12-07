@@ -52,7 +52,18 @@ pub enum Msg {
     Verified(Vec<bookworm_breakout::shelf::verify::Problem>),
     /// Missing series books found by `shelf::gaps::find`.
     Gaps(Vec<bookworm_breakout::shelf::gaps::Gap>),
+    /// The sign-in window has shut.
+    SignInWindow(WindowEnd),
     Idle,
+}
+
+/// How the sign-in window ended, for the window's own state.
+pub enum WindowEnd {
+    /// Signed in, or tried to: the log says which.
+    Done,
+    Closed,
+    /// No sign-in window here, or the user asked for the browser.
+    Browser,
 }
 
 /// How background threads talk to the window.
@@ -115,6 +126,10 @@ pub struct App {
     country: &'static str,
     login: Option<audible::Pending>,
     reply: String,
+    /// The sign-in window is open.
+    in_window: bool,
+    /// Cancelling the sign-in window should carry on in the browser.
+    to_browser: bool,
     pub books: Vec<Book>,
     pub filter: String,
     pub sort: Sort,
@@ -223,6 +238,8 @@ impl App {
             country: "us",
             login: None,
             reply: String::new(),
+            in_window: false,
+            to_browser: false,
             books: Vec::new(),
             filter: String::new(),
             sort: Sort::default(),
@@ -480,6 +497,25 @@ impl App {
                     );
                 }
                 Msg::Gaps(found) => self.gaps = Some(found),
+                Msg::SignInWindow(end) => {
+                    self.in_window = false;
+                    match end {
+                        WindowEnd::Done => {
+                            (self.login, self.adding) = (None, false);
+                            self.accounts.clear();
+                        }
+                        WindowEnd::Closed if !self.to_browser => {
+                            self.login = None;
+                            self.log.push("The sign-in window was closed.".into());
+                        }
+                        _ => {
+                            if let Some(pending) = &self.login {
+                                platform::open_url(&pending.url);
+                            }
+                        }
+                    }
+                    self.to_browser = false;
+                }
                 Msg::Books(books) => {
                     self.log.push(format!("{} titles.", books.len()));
                     self.books = books;
@@ -543,19 +579,23 @@ impl App {
         let reply = std::mem::take(&mut self.reply);
         let adding = std::mem::take(&mut self.adding);
         self.accounts.clear();
+        self.job(ctx, move |send| store_sign_in(&pending, reply.trim(), adding, send));
+    }
+
+    /// Signs in in the app's own window, which catches Amazon's last page by itself.
+    fn window_sign_in(&mut self, ctx: &egui::Context, pending: audible::Pending) {
+        (self.in_window, self.to_browser) = (true, false);
+        let adding = self.adding;
         self.job(ctx, move |send| {
-            let auth = audible::finish_sign_in(&pending, reply.trim());
-            let signed = if adding {
-                auth.and_then(|a| a.store_extra()).map(|_| ())
-            } else {
-                auth.and_then(|a| a.store())
-                    .and_then(|()| audible::saved_activation_bytes().map(|_| ()))
+            let end = match audible::sign_in_window(&pending, &|| send.cancelled()) {
+                audible::SignInWindow::Landed(address) => {
+                    store_sign_in(&pending, &address, adding, send);
+                    WindowEnd::Done
+                }
+                audible::SignInWindow::Closed => WindowEnd::Closed,
+                audible::SignInWindow::Unavailable => WindowEnd::Browser,
             };
-            match signed {
-                Ok(()) if adding => send.log("Another account joined the party. Look again on the shelf."),
-                Ok(()) => send.log("Signed in. Go raid your shelf."),
-                Err(e) => send.log(e),
-            }
+            send.send(Msg::SignInWindow(end));
         });
     }
 
@@ -989,6 +1029,23 @@ impl App {
     }
 
     fn sign_in(&mut self, ui: &mut egui::Ui) {
+        if self.in_window {
+            ui.label("Finish signing in in the Amazon window.");
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Use browser instead")
+                    .on_hover_text("For a passkey, or if the window stays blank")
+                    .clicked()
+                {
+                    self.to_browser = true;
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+            });
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label("Store");
             egui::ComboBox::from_id_salt("store")
@@ -1001,7 +1058,12 @@ impl App {
             if primary(ui, "Sign me in") {
                 match audible::start_sign_in(self.country) {
                     Ok(pending) => {
-                        platform::open_url(&pending.url);
+                        self.reply.clear();
+                        if platform::bundled(audible::SIGN_IN_HELPER).is_some() {
+                            self.window_sign_in(ui.ctx(), pending.clone());
+                        } else {
+                            platform::open_url(&pending.url);
+                        }
                         self.login = Some(pending);
                     }
                     Err(e) => self.log.push(e),
@@ -1011,8 +1073,8 @@ impl App {
         if self.login.is_none() {
             return;
         }
-        ui.label("Sign in to Amazon in the browser. You will land on an error page: that is expected.");
-        ui.label("Copy that page's full address and paste it here.");
+        ui.label("Sign in to Amazon in the browser. Amazon then shows an error page: that's normal.");
+        ui.label("Copy its whole address and paste it here.");
         ui.add(
             egui::TextEdit::singleline(&mut self.reply)
                 .password(true)
@@ -1377,6 +1439,22 @@ fn kbps_label(kbps: u32) -> String {
         "Variable (default)".into()
     } else {
         format!("{kbps} kbps")
+    }
+}
+
+/// Finishes a sign-in with the address Amazon landed on and keeps it, as the main account or another.
+fn store_sign_in(pending: &audible::Pending, address: &str, adding: bool, send: &Send) {
+    let auth = audible::finish_sign_in(pending, address);
+    let signed = if adding {
+        auth.and_then(|a| a.store_extra()).map(|_| ())
+    } else {
+        auth.and_then(|a| a.store())
+            .and_then(|()| audible::saved_activation_bytes().map(|_| ()))
+    };
+    match signed {
+        Ok(()) if adding => send.log("Another account joined the party. Look again on the shelf."),
+        Ok(()) => send.log("Signed in. Go raid your shelf."),
+        Err(e) => send.log(e),
     }
 }
 

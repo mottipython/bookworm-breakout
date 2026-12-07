@@ -193,23 +193,23 @@ its own web view before it shows. Today the user copies that error page's addres
 Amazon's and fixed (we can't point it at localhost), so the smooth way is to catch it as the iPhone app does.
 
 Desktop: a sign-in window.
-- [ ] New binary `bookworm-breakout-signin` (Claude): `bookworm-breakout-signin <url>` opens Amazon's sign-in in a `wry`
+- [x] New binary `bookworm-breakout-signin` (Claude): `bookworm-breakout-signin <url>` opens Amazon's sign-in in a `wry`
   web view in a `tao` window (WebKitGTK 4.1 on Linux, WebView2 on Windows, WKWebView on macOS), with a throwaway data
   folder deleted on exit. Its navigation handler blocks the move to `/ap/maplanding`, prints that address on stdout and
   exits 0; closing the window exits 1; a web view that can't start exits 2. A separate binary, so the window and CLI
   never link WebKitGTK and still start without it.
-- [ ] Packaging (Claude): the .deb recommends `libwebkit2gtk-4.1-0` (rpm: `webkit2gtk4.1`), both ship the helper; the
+- [x] Packaging (Claude): the .deb recommends `libwebkit2gtk-4.1-0` (rpm: `webkit2gtk4.1`), both ship the helper; the
   Windows zip and installer and the macOS app carry it; the AppImage leaves it out (no bundled WebKit), so it falls back.
-- [ ] Window (Gemini): Sign in starts `start_sign_in`, runs the helper with `pending.url`, shows "Finish signing in in the
+- [x] Window (Claude; Gemini out of quota 2026-12-07): Sign in starts `start_sign_in`, runs the helper with `pending.url`, shows "Finish signing in in the
   Amazon window..." with a Cancel, and on exit 0 calls `finish_sign_in` with the printed address. On exit 2 or a
   missing helper it falls back to today's browser + paste box, with clearer words ("Amazon then shows an error page:
   that's normal. Copy its address and paste it here.").
-- [ ] Core (Claude): `audible::sign_in_window(&pending) -> Result<Option<String>>` (the helper's path next to the running
+- [x] Core (Claude): `audible::sign_in_window(&pending) -> Result<Option<String>>` (the helper's path next to the running
   exe, its exit code mapped: address, cancelled, unavailable), so the window and `--sign-in` share it; `--sign-in` uses
   the window when it can and the paste prompt otherwise.
 
 Web app (bookworm-arr, Claude): Paste and finish.
-- [ ] A **Paste and finish** button beside the box: `navigator.clipboard.readText()`, then the same finish call. Shown
+- [x] A **Paste and finish** button beside the box: `navigator.clipboard.readText()`, then the same finish call. Shown
   only where the browser allows it (`window.isSecureContext`: HTTPS or localhost); elsewhere the box as now. Clearer
   words, the same as the window's fallback.
 
@@ -265,3 +265,13 @@ All six taken into the build:
 6. Fixed now in bookworm-arr 1.6 (`07f6fba`, test added): a wrong paste is refused before the sign-in in progress is
    used up. Paste and finish checks `navigator.clipboard.readText` as well as `isSecureContext`, checks the code in the
    browser first, and on a refused clipboard read focuses the box with a hint.
+
+### Built (2026-12-07, Claude alone)
+
+The helper runs incognito (wry `with_incognito`) instead of a throwaway folder: nothing on disk, so nothing to sweep.
+Catch on both the navigation handler and page-load start. Hosts are matched against the store list (`LOCALES`), so
+`www.amazon.com.evil.example` is no Amazon. Only the helper links WebKitGTK (checked with `ldd`). The release's Debian
+check runs the helper with no display and expects exit 2, and checks it finds `libwebkit2gtk-4.1.so.0`.
+- [x] Owner hand-test 2026-12-07: real sign-in in the window on Linux (Nobara, KDE Wayland): smooth, the window closed on its own.
+- [ ] Windows and macOS: window opens in the VMs.
+- [ ] 1.7.0 cut (ask the owner first).

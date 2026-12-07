@@ -19,6 +19,7 @@ if ! echo "$tool_sha256  $tool" | sha256sum -c --quiet 2>/dev/null; then
 fi
 rm -rf "$app"
 mkdir -p "$app/usr/bin" "$app/usr/share/icons/hicolor/scalable/apps"
+# The sign-in window stays out: it needs the system WebKitGTK, so here sign-in uses the browser.
 cp target/release/bookworm-breakout target/release/bookworm-breakout-gui "$app/usr/bin/"
 if [ -n "${1:-}" ]; then
     cp "$1/ffmpeg" "$1/ffprobe" "$app/usr/bin/"

@@ -25,17 +25,26 @@ rodio = { version = "0.23", default-features = false, features = ["playback"], o
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"], optional = true }
 fs4 = "1"
+# The sign-in window's helper only: a web view that catches Amazon's landing page.
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", default-features = false, features = ["rwh_06", "x11"], optional = true }
 jiff = "1"
 
 [features]
-default = ["gui", "keyring"]
+default = ["gui", "keyring", "signin"]
 gui = ["dep:eframe", "dep:rfd", "dep:rodio", "dep:image", "dep:ksni", "dep:souvlaki", "dep:raw-window-handle", "dep:tray-icon", "dep:windows-sys", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 # Seal the sign-in with a key from the system keyring; without it the sign-in stays a mode-600 file.
 keyring = ["dep:keyring"]
+# The sign-in window (bookworm-breakout-signin). Builds against WebKitGTK 4.1 on Linux.
+signin = ["dep:wry", "dep:tao"]
 
 [[bin]]
 name = "bookworm-breakout-gui"
 required-features = ["gui"]
+
+[[bin]]
+name = "bookworm-breakout-signin"
+required-features = ["signin"]
 
 [profile.release]
 lto = true
@@ -46,10 +55,12 @@ strip = true
 # to the build machine's exact glibc. The window loads the X, Wayland and GL libraries at run time.
 depends = "libc6 (>= 2.35), libasound2 (>= 1.1.0), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libegl1, libgl1, libxcursor1, libxrandr2, libxi6, xdg-utils"
 # The folder picker falls back to zenity where there is no desktop portal, as on a Chromebook.
-recommends = "zenity"
+# The sign-in window needs WebKitGTK; without it, sign-in goes through the browser.
+recommends = "zenity, libwebkit2gtk-4.1-0"
 assets = [
   ["target/release/bookworm-breakout", "usr/bin/bookworm-breakout", "755"],
   ["target/release/bookworm-breakout-gui", "usr/bin/bookworm-breakout-gui", "755"],
+  ["target/release/bookworm-breakout-signin", "usr/lib/bookworm-breakout/bookworm-breakout-signin", "755"],
   ["assets/bookworm-breakout.desktop", "usr/share/applications/io.github.mottipython.BookwormBreakout.desktop", "644"],
   ["assets/bookworm-breakout.svg", "usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg", "644"],
   ["target/ffmpeg/ffmpeg", "usr/lib/bookworm-breakout/ffmpeg", "755"],
@@ -62,6 +73,7 @@ assets = [
 assets = [
   { source = "target/release/bookworm-breakout", dest = "/usr/bin/bookworm-breakout", mode = "755" },
   { source = "target/release/bookworm-breakout-gui", dest = "/usr/bin/bookworm-breakout-gui", mode = "755" },
+  { source = "target/release/bookworm-breakout-signin", dest = "/usr/lib/bookworm-breakout/bookworm-breakout-signin", mode = "755" },
   { source = "assets/bookworm-breakout.desktop", dest = "/usr/share/applications/io.github.mottipython.BookwormBreakout.desktop", mode = "644" },
   { source = "assets/bookworm-breakout.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.mottipython.BookwormBreakout.svg", mode = "644" },
   { source = "target/ffmpeg/ffmpeg", dest = "/usr/lib/bookworm-breakout/ffmpeg", mode = "755" },
@@ -72,6 +84,10 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 xdg-utils = "*"
+
+# Weak: the sign-in window uses it when there, and openSUSE names it differently.
+[package.metadata.generate-rpm.recommends]
+webkit2gtk4.1 = "*"
 
 [build-dependencies]
 winresource = "0.1"
