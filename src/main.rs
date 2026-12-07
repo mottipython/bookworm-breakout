@@ -19,6 +19,8 @@ const USAGE: &str =
        bookworm-breakout --sync                    download and free everything new, as the watcher does
        bookworm-breakout --export FILE.csv|FILE.html|FILE-bookmarks.csv
        bookworm-breakout --check                   test the sign-in, Audible, ffmpeg and folders
+       bookworm-breakout --claim                   list folders that hold a book but no ID, with a guess
+       bookworm-breakout --claim FOLDER ASIN       say which book a folder holds (writes its metadata.opf)
        bookworm-breakout --retry-failed            try again the books that failed last time
        bookworm-breakout --backup FILE             save settings, marks and player spots in one file
        bookworm-breakout --restore FILE            put a backup's files back (the Audible sign-in isn't in it)
@@ -52,7 +54,7 @@ impl Report for Console {
 /// The shelf as the window sees it: Audible's list with what's on disk marked.
 fn shelf_now(s: &settings::Settings) -> Result<Vec<Book>> {
     let mut books = shelf::fetch_list()?;
-    shelf::refresh(&mut books, &s.source, &s.output, &s.template);
+    shelf::refresh(&mut books, &s.source, &s.output);
     Ok(books)
 }
 
@@ -129,6 +131,31 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
                 return Ok(Some(true));
             }
             return Ok(Some(grab(&s, &books)));
+        }
+        "--claim" => {
+            let books = shelf_now(&s)?;
+            match rest {
+                [] => {
+                    let found = shelf::claim::unclaimed(&books, Path::new(&s.output), &s.template);
+                    if found.is_empty() {
+                        println!("Every folder with a book in it has its ID.");
+                    }
+                    for u in found {
+                        let guess = u
+                            .suggested
+                            .and_then(|a| shelf::claim::meta_for(&books, &a))
+                            .map_or("no guess".into(), |m| format!("looks like {} ({})", m.title, m.asin));
+                        println!("{}\t{guess}", u.folder.display());
+                    }
+                }
+                [folder, asin] => {
+                    let meta = shelf::claim::meta_for(&books, asin)
+                        .ok_or("that ASIN isn't a book or part on your shelf; --claim shows guesses")?;
+                    shelf::claim::claim(Path::new(folder), &meta)?;
+                    println!("{folder} is {} now.", meta.title);
+                }
+                _ => return Err(USAGE.into()),
+            }
         }
         "--retry-failed" => {
             let mut books = shelf_now(&s)?;

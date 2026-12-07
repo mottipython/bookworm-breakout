@@ -50,9 +50,11 @@ pub struct Stats {
 /// podcast episodes (`!book.show.is_empty()`) are tallied separately from books.
 pub fn stats(books: &[Book]) -> Stats {
     let mut out = Stats::default();
-    let mut authors: HashMap<String, (f64, usize)> = HashMap::new();
+    // Authors and series by Audible ASIN, with a name to show. Narrators have no ASIN in
+    // Audible's data, so they are the one thing counted by name.
+    let mut authors: HashMap<String, (String, f64, usize)> = HashMap::new();
     let mut narrators: HashMap<String, (f64, usize)> = HashMap::new();
-    let mut series_nums: HashMap<String, HashSet<u32>> = HashMap::new();
+    let mut series_nums: HashMap<String, (String, HashSet<u32>)> = HashMap::new();
     let mut shows: HashSet<String> = HashSet::new();
     let mut longest: Option<(u64, LongestBook)> = None;
 
@@ -70,9 +72,8 @@ pub fn stats(books: &[Book]) -> Stats {
         };
         let heard = hours * fraction;
 
-        let show = book.show.trim();
-        if !show.is_empty() {
-            shows.insert(show.to_owned());
+        if !book.show.trim().is_empty() {
+            shows.insert(book.show_asin.clone());
             out.podcasts.episodes += 1;
             if book.finished {
                 out.podcasts.finished += 1;
@@ -106,25 +107,33 @@ pub fn stats(books: &[Book]) -> Stats {
             }
         }
 
-        tally_names(&mut authors, &book.meta.author, hours);
+        for (asin, name) in book.authors.iter().filter(|(asin, _)| !asin.is_empty()) {
+            let entry = authors.entry(asin.clone()).or_insert_with(|| (name.clone(), 0.0, 0));
+            entry.1 += hours;
+            entry.2 += 1;
+        }
         tally_names(&mut narrators, &book.meta.narrator, hours);
 
-        let series = book.meta.series.trim();
-        if !series.is_empty() {
-            let entry = series_nums.entry(series.to_owned()).or_default();
-            for n in parse_sequence(&book.meta.sequence) {
-                entry.insert(n);
-            }
+        if !book.series_asin.is_empty() {
+            let entry = series_nums
+                .entry(book.series_asin.clone())
+                .or_insert_with(|| (book.meta.series.trim().to_owned(), HashSet::new()));
+            entry.1.extend(parse_sequence(&book.meta.sequence));
         }
     }
 
     out.podcasts.shows = shows.len();
     out.longest = longest.map(|(_, b)| b);
-    out.top_authors = top_five(authors);
+    out.top_authors = top_five(
+        authors
+            .into_values()
+            .map(|(name, hours, count)| (name, (hours, count)))
+            .collect(),
+    );
     out.top_narrators = top_five(narrators);
 
     let mut complete: Vec<CompleteSeries> = series_nums
-        .into_iter()
+        .into_values()
         .filter_map(|(name, nums)| {
             let max = nums.iter().copied().max()?;
             (max >= 2 && (1..=max).all(|n| nums.contains(&n))).then_some(CompleteSeries {
@@ -214,7 +223,12 @@ mod tests {
             freed: false,
             wished: false,
             store: "com".into(),
-            show: String::new(),
+            authors: author
+                .split(", ")
+                .filter(|n| !n.is_empty())
+                .map(|n| (format!("ID-{n}"), n.to_owned()))
+                .collect(),
+            ..Book::default()
         }
     }
 
@@ -235,8 +249,10 @@ mod tests {
 
         let mut pod1 = make_book("Ep 1", "Host", "Host", 60, 100.0, true);
         pod1.show = "The Pod".into();
+        pod1.show_asin = "POD1".into();
         let mut pod2 = make_book("Ep 2", "Host", "Host", 30, 50.0, false);
         pod2.show = "The Pod".into();
+        pod2.show_asin = "POD1".into();
 
         let s = stats(&[b1, b2, b3, b4, b5, b6, b7, wished, pod1, pod2]);
         assert_eq!(s.books, 7);
@@ -274,6 +290,7 @@ mod tests {
         let with_series = |title: &str, series: &str, seq: &str| {
             let mut b = make_book(title, "A", "N", 60, 0.0, false);
             b.meta.series = series.into();
+            b.series_asin = format!("SER-{series}");
             b.meta.sequence = seq.into();
             b
         };

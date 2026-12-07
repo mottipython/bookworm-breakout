@@ -43,33 +43,45 @@ fn bytes(seconds: f64, kbps: u32) -> u64 {
     (seconds * f64::from(kbps) * 1000.0 / 8.0 * MARGIN) as u64
 }
 
-/// One line for each disk that the batch would fill. Folders on one disk are added up, told
-/// apart by the disk's size and free space, which works the same on every system.
+/// One line for each disk that the batch would fill, with the folders on one disk added up.
 fn room(need: &[(PathBuf, u64)]) -> Vec<String> {
-    let mut disks: HashMap<(u64, u64), (PathBuf, u64)> = HashMap::new();
+    let mut disks: HashMap<String, (PathBuf, u64)> = HashMap::new();
     for (folder, bytes) in need {
-        let Some(stats) = existing(folder).and_then(|f| fs4::statvfs(f).ok()) else {
+        let Some(id) = existing(folder).and_then(disk_id) else {
             continue;
         };
-        let disk = disks
-            .entry((stats.total_space(), stats.available_space()))
-            .or_insert_with(|| (folder.clone(), 0));
-        disk.1 += bytes;
+        disks.entry(id).or_insert_with(|| (folder.clone(), 0)).1 += bytes;
     }
     let mut lines: Vec<String> = disks
-        .into_iter()
-        .filter(|((_, free), (_, needed))| needed > free)
-        .map(|((_, free), (folder, needed))| {
-            format!(
-                "This needs about {} on the disk with {}, and it has {} free. The batch will stop when it fills up.",
-                super::format_bytes(needed),
-                folder.display(),
-                super::format_bytes(free)
-            )
+        .into_values()
+        .filter_map(|(folder, needed)| {
+            let free = fs4::available_space(existing(&folder)?).ok()?;
+            (needed > free).then(|| {
+                format!(
+                    "This needs about {} on the disk with {}, and it has {} free. The batch will stop when it fills up.",
+                    super::format_bytes(needed),
+                    folder.display(),
+                    super::format_bytes(free)
+                )
+            })
         })
         .collect();
     lines.sort();
     lines
+}
+
+/// Which disk a folder is on: the device number on Unix, the drive or share on Windows.
+#[cfg(unix)]
+fn disk_id(folder: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(std::fs::metadata(folder).ok()?.dev().to_string())
+}
+
+#[cfg(not(unix))]
+fn disk_id(folder: &Path) -> Option<String> {
+    let full = std::fs::canonicalize(folder).ok()?;
+    let root = full.components().next()?;
+    Some(root.as_os_str().to_string_lossy().to_lowercase())
 }
 
 /// The folder itself or its nearest parent that exists, as the book folders come later.
@@ -129,7 +141,7 @@ mod tests {
         // A thousand years of audio fits on no disk.
         let huge = [book("B000000001", "Long", 525_600_000)];
         let lines = check(&huge, &dir, Some(&dir), &options, false);
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 1, "one disk, counted once: {lines:?}");
         assert!(lines[0].contains("free"));
         assert!(check(&[book("B000000002", "Short", 1)], &dir, Some(&dir), &options, false).is_empty());
         let mut done = huge;

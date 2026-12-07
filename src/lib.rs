@@ -746,6 +746,14 @@ pub fn convert(
         dir.join(format!("{title}.{ext}"))
     };
     if target.exists() {
+        // Only this book's own earlier copy counts as done; a different book with the same name doesn't.
+        if meta.asin.is_empty() || read_asin(&dir).as_deref() != Some(meta.asin.as_str()) {
+            return Err(format!(
+                "{} is already there and isn't this book's (ASIN {}). Add {{series}} or {{sequence}} to the folder or file name pattern.",
+                target.display(),
+                if meta.asin.is_empty() { "unknown" } else { &meta.asin }
+            ));
+        }
         let line = format!("skip  {} (exists)", target.display());
         return Ok(with_copy(line, &dir, out, options));
     }

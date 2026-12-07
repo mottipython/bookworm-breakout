@@ -2,6 +2,7 @@
 //! already grabbed or freed, downloading and converting, plus settings, marks and exports.
 pub mod abs;
 pub mod backup;
+pub mod claim;
 pub mod diary;
 pub mod export;
 pub mod marks;
@@ -12,8 +13,8 @@ pub mod stats;
 pub use stats::{CompleteSeries, LongestBook, PodcastStats, Rank, Stats, stats};
 
 use crate::{
-    CANCELLED, Meta, Options, Result, asin_of, audible, book_dir, convert, has_extension, is_book, is_locked,
-    locked_sidecars, strip_html, trash_locked,
+    CANCELLED, Meta, Options, Result, asin_of, audible, convert, has_extension, is_book, is_locked, locked_sidecars,
+    strip_html, trash_locked,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -57,6 +58,15 @@ pub struct Book {
     pub store: String,
     /// For a podcast episode, the show it belongs to; empty for books.
     pub show: String,
+    /// The show's ASIN, which tells two shows with one name apart.
+    pub show_asin: String,
+    /// The series' ASIN, empty for a book in no series.
+    pub series_asin: String,
+    /// Each author as (ASIN, name); Audible leaves the ASIN empty for some.
+    pub authors: Vec<(String, String)>,
+    /// For a book Audible sells in parts, each part's ASIN in order; a freed part folder
+    /// carries its part's ASIN.
+    pub parts: Vec<String>,
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -105,15 +115,16 @@ impl Show {
     }
 }
 
-/// Podcast episodes by show, as (show, indexes into `books`), shows by name, episodes newest first.
-pub fn by_show(books: &[Book]) -> Vec<(String, Vec<usize>)> {
-    let mut shows: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+/// Podcast episodes by show, as (show name, show ASIN, indexes into `books`), shows by name,
+/// episodes newest first. Shows are told apart by ASIN, so two shows with one name stay two.
+pub fn by_show(books: &[Book]) -> Vec<(String, String, Vec<usize>)> {
+    let mut shows: std::collections::BTreeMap<(&str, &str), Vec<usize>> = Default::default();
     for (i, book) in books.iter().enumerate().filter(|(_, b)| !b.show.is_empty()) {
-        shows.entry(&book.show).or_default().push(i);
+        shows.entry((&book.show, &book.show_asin)).or_default().push(i);
     }
     shows
         .into_iter()
-        .map(|(show, mut episodes)| {
+        .map(|((show, id), mut episodes)| {
             episodes.sort_by(|&a, &b| {
                 books[b]
                     .meta
@@ -121,7 +132,7 @@ pub fn by_show(books: &[Book]) -> Vec<(String, Vec<usize>)> {
                     .cmp(&books[a].meta.year)
                     .then(books[b].added.cmp(&books[a].added))
             });
-            (show.to_owned(), episodes)
+            (show.to_owned(), id.to_owned(), episodes)
         })
         .collect()
 }
@@ -178,6 +189,23 @@ impl Book {
                 .unwrap_or("com")
                 .to_owned(),
             show: text("show"),
+            show_asin: text("show_asin"),
+            series_asin: text("series_asin"),
+            parts: v["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect(),
+            authors: v["author_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let field = |k: &str| a[k].as_str().unwrap_or_default().to_owned();
+                    (field("asin"), field("name"))
+                })
+                .collect(),
         }
     }
 
@@ -321,43 +349,48 @@ pub fn pick_failed(books: &mut [Book]) -> usize {
     count
 }
 
-/// Marks which books are already on disk.
-pub fn refresh(books: &mut [Book], source: &str, output: &str, template: &str) {
+/// Marks which books are already on disk, by ASIN only: the freed and grabbed ledgers, the
+/// ASIN in each freed book's metadata.opf, and the ASIN that starts each download's file name.
+/// A folder that merely has a book's name proves nothing: two books can share one.
+pub fn refresh(books: &mut [Book], source: &str, output: &str) {
     let files = downloaded_files(Path::new(source));
     let (freed, grabbed) = (ledger("freed"), ledger("grabbed"));
-    let known = freed_asins(Path::new(output), 4);
+    let known = freed_folders(Path::new(output));
     for book in books {
         let prefix = format!("{}_", book.asin);
         book.downloaded = grabbed.contains(&book.asin) || files.iter().any(|name| name.starts_with(&prefix));
-        let dir = book_dir(Path::new(output), template, &book.meta);
-        book.freed = freed.contains(&book.asin) || known.contains(&book.asin) || dir.is_dir() || has_parts(&dir);
+        book.freed = std::iter::once(&book.asin)
+            .chain(&book.parts)
+            .any(|asin| freed.contains(asin) || known.contains_key(asin));
     }
 }
 
-/// ASINs recorded in the metadata.opf of books already in the output folder.
-fn freed_asins(dir: &Path, depth: usize) -> HashSet<String> {
-    let mut found: HashSet<String> = crate::read_asin(dir).into_iter().collect();
-    if depth > 0 {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                found.extend(freed_asins(&entry.path(), depth - 1));
-            }
-        }
-    }
+/// Each freed book's folder in the output folder, by the ASIN in its metadata.opf. A book in
+/// parts has a folder per part; the first one found, in name order, is kept.
+pub fn freed_folders(output: &Path) -> HashMap<String, PathBuf> {
+    let mut found = HashMap::new();
+    collect_freed(output, 4, &mut found);
     found
 }
 
-/// Books Audible splits into parts land in folders like "Anathem Part 2".
-fn has_parts(dir: &Path) -> bool {
-    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
-        return false;
-    };
-    let prefix = format!("{} Part ", name.to_string_lossy());
-    fs::read_dir(parent)
+fn collect_freed(dir: &Path, depth: usize, found: &mut HashMap<String, PathBuf>) {
+    if let Some(asin) = crate::read_asin(dir) {
+        found.entry(asin).or_insert_with(|| dir.to_path_buf());
+    }
+    if depth == 0 {
+        return;
+    }
+    let mut dirs: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    for sub in dirs {
+        collect_freed(&sub, depth - 1, found);
+    }
 }
 
 /// Downloads books, given as (ASIN, title), and converts them if told where to.
@@ -835,7 +868,7 @@ impl SourceStorage {
 /// splitting out locked downloads whose book is in `output` right now. The "freed" ledger is
 /// not enough: a book deleted from `output` since would lose its only copy.
 pub fn source_storage(source: &Path, output: &Path) -> SourceStorage {
-    source_storage_from(source, &freed_asins(output, 4))
+    source_storage_from(source, &freed_folders(output).into_keys().collect())
 }
 
 fn source_storage_from(source: &Path, freed_asins: &HashSet<String>) -> SourceStorage {
@@ -982,14 +1015,13 @@ mod tests {
             ..Meta::default()
         };
         fs::write(renamed.join("metadata.opf"), crate::opf(&meta)).unwrap();
-        assert!(freed_asins(&out, 4).contains("B00IIS32NI"));
-        assert!(has_parts(&out.join("Neal Stephenson/Anathem")));
-        assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
-        assert!(!has_parts(&out.join("Neal Stephenson/Anath")));
-        fs::create_dir_all(out.join("Isaac Asimov/Foundation and Empire")).unwrap();
-        fs::write(out.join("Neal Stephenson/Seveneves Part 1.txt"), "").unwrap();
-        assert!(!has_parts(&out.join("Isaac Asimov/Foundation")));
-        assert!(!has_parts(&out.join("Neal Stephenson/Seveneves")));
+        let folders = freed_folders(&out);
+        assert_eq!(
+            folders.get("B00IIS32NI"),
+            Some(&renamed),
+            "found by the ASIN in its opf"
+        );
+        assert_eq!(folders.len(), 1, "a folder without an opf names no book: {folders:?}");
         fs::remove_dir_all(&out).unwrap();
     }
 
@@ -1050,18 +1082,27 @@ mod tests {
 
     #[test]
     fn podcasts_group_by_show_and_filter_apart() {
-        let item = |asin: &str, show: &str, added: &str| {
-            Book::from_json(&serde_json::json!({"asin": asin, "title": asin, "show": show, "purchase_date": added}))
+        let item = |asin: &str, show: &str, show_asin: &str, added: &str| {
+            Book::from_json(&serde_json::json!({
+                "asin": asin, "title": asin, "show": show, "show_asin": show_asin, "purchase_date": added
+            }))
         };
         let books = [
-            item("B000000001", "", "2024"),
-            item("B000000002", "Show B", "2023"),
-            item("B000000003", "Show A", "2022"),
-            item("B000000004", "Show B", "2025"),
+            item("B000000001", "", "", "2024"),
+            item("B000000002", "Show B", "S2", "2023"),
+            item("B000000003", "Show A", "S1", "2022"),
+            item("B000000004", "Show B", "S2", "2025"),
+            item("B000000005", "Show B", "S3", "2025"),
         ];
+        let s = |n: &str, id: &str, eps: Vec<usize>| (n.to_string(), id.to_string(), eps);
         assert_eq!(
             by_show(&books),
-            [("Show A".to_string(), vec![2]), ("Show B".to_string(), vec![3, 1])]
+            [
+                s("Show A", "S1", vec![2]),
+                s("Show B", "S2", vec![3, 1]),
+                s("Show B", "S3", vec![4])
+            ],
+            "two shows called Show B stay two"
         );
         assert!(Show::Books.wants(&books[0]) && !Show::Books.wants(&books[1]));
         assert!(Show::Podcasts.wants(&books[1]) && !Show::Podcasts.wants(&books[0]));
