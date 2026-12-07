@@ -216,3 +216,39 @@ Over to the owner.
 
 All four in 1.4, shipped with settings backup, the listening diary and the stats card: preflight, Retry failed,
 voice leveling, chapter search. Usual split: Claude core, CLI and bookworm-arr; Gemini the window and player.
+
+## Round 4 debate (after 1.4): what's next
+
+Owner, 2026-12-06: "work out what's next with Gemini". Same shape as round 3: each of us puts up candidates (at least
+one need and one cool), one rebuttal each, then a shortlist the owner picks from. Check the code and the Audible API
+before claiming something works. Everything is matched by real IDs (ASIN, series ASIN, device), never by names.
+
+Still in the pool from earlier rounds: podcast feed in bookworm-arr (M), notice when Audible updates a book (M),
+Plus Catalog leaving alerts (S), wishlist price drops (S), series gaps (M), household accounts in the web app (L),
+notes export (S), site name builder and error-code lookup (S), watcher battery pause (S).
+
+### Claude's opening
+
+Need:
+1. **Check my freed books** (core, GUI, CLI, arr; S-M). Walk every freed folder, ffprobe each file, and flag the
+   ones that are cut short (length well under the book's runtime), unreadable, missing their cover, or whose
+   metadata.opf ASIN isn't on any account. One "Fix" per row: Bust out again from the download, or say it's gone.
+   Why: a freed copy is the only copy once the locked download is cleaned up (1.2), and nothing checks it today.
+   Matching is by the opf ASIN only. Risk: ffprobe on a 2,000-book shelf takes minutes; run it on request, cache
+   by path + size + mtime.
+2. **Claim old folders in bookworm-arr** (arr; S). The desktop has it, the web app doesn't, and a homelab shelf
+   made by another tool is exactly where ID-less folders live. Same core `shelf::claim`; a page with ticks.
+
+Cool:
+1. **Series gaps, by series ASIN** (core, GUI, arr; M). Since 1.4 each book keeps its `series_asin`. Ask the
+   catalog for the series' children (`1.0/catalog/products/{series_asin}?response_groups=relationships`) and show
+   "you own 1, 2 and 4; 3 is missing" with a Wish it button. Cached per series, run on request. Risk: the
+   catalog call must give sequence numbers for children; check before claiming.
+2. **This week in books** (GUI, arr; S). The listening diary has been filling since 1.4: a small calendar strip
+   on the stats card with minutes per day, the current streak and the book you spent most time with. The honest
+   start of the "Wrapped" Gemini rightly blocked in round 2, now that dates exist.
+
+Wildcard: **Audible updated this book** (core; M). Keep the `content_reference` version (or acr) of each freed
+book, and when Audible's changes, offer Bust out again. Risk: need to confirm the field changes on a re-master.
+
+My shortlist: need = check my freed books; cool = series gaps; wildcard = this week in books.
