@@ -295,3 +295,36 @@ parity (claim + backup), series gaps, multi-part chaining with a saved queue.
 
 All four in 1.5: check my freed books, bookworm-arr parity (claim old folders + Moving house), this week in books, and
 series gaps. Usual split: Claude core, CLI and bookworm-arr; Gemini the window. Debug party before the release.
+
+## Round 5 (after 1.5): more features, or are we set?
+
+Owner, 2026-12-07: "see if you and Gemini have any ideas of what we can do or if we are set for features". 1.5 is
+installed on the owner's machine and they are testing playback now (speed changes confirmed fine). Same shape:
+candidates, one rebuttal each, then a shortlist. Also answer the honest question: is the app done until real feedback
+comes in? Real IDs only (ASIN, series ASIN, path), never names.
+
+Still in the pool: podcast feed in bookworm-arr (M), Plus Catalog leaving alerts (S), wishlist price drops (S),
+household accounts in the web app (L), notes export (S), site name builder and error-code lookup (S), watcher battery
+pause (S), Audible updated this book (dropped in round 4: one call per book, unproven field).
+
+### Claude's opening
+
+My view: the shelf side (find, free, check, claim, back up) is complete. What is left is the player, which is what
+the owner is using right now, so a small 1.6 aimed at listening is worth it, and after that we wait for feedback.
+
+Need:
+1. **Multi-part books play as one, and the queue survives a restart** (GUI player; S). Still open from round 4:
+   `player.rs:229` keeps `queue` in memory only, and a book freed in parts plays Part 1 then stops. Chain by
+   `Book.parts` order (ASIN), save the queue as paths in `config_dir/queue`, add it to `backup::FILES`.
+2. **Web player parity for speed and parts** (arr; S). The web app keeps one speed for every book in
+   `localStorage` (`app.js:540`), the desktop keeps one per ASIN (`speeds`). Save speed per ASIN on the server next
+   to the spot in `listen.json`, so phone and browser agree, and chain parts the same way.
+
+Cool:
+1. **New in your series** (core, GUI watcher, arr; S). 1.5 caches each series' children by series ASIN. When Keep
+   watch runs (or on the weekly cache refresh), compare against the last list and notify once for a new
+   whole-number entry: "Dungeon Crawler Carl 8 is out". Uses the same public catalog call, one per series per week.
+2. **Notes export** (GUI, arr; S). Bookmarks plus Audible annotations to Markdown, one file per book, grouped by
+   chapter with timestamps. Small and long promised.
+
+My shortlist: need = multi-part + saved queue; cool = new in your series. Everything else waits for feedback.
