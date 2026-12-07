@@ -29,16 +29,27 @@ pub fn save(path: &Path) -> Result<usize> {
     save_from(&platform::config_dir(), path)
 }
 
-fn save_from(config: &Path, path: &Path) -> Result<usize> {
+/// The backup as text, for a server to hand out. `extra` names more files in the config folder
+/// to carry, such as a server's own player spots.
+pub fn pack(extra: &[&str]) -> Result<String> {
+    Ok(pack_from(&platform::config_dir(), extra)?.0)
+}
+
+fn pack_from(config: &Path, extra: &[&str]) -> Result<(String, usize)> {
     let mut files = Map::new();
-    for name in FILES {
+    for name in FILES.iter().chain(extra) {
         if let Ok(text) = fs::read_to_string(config.join(name)) {
-            files.insert(name.into(), text.into());
+            files.insert((*name).into(), text.into());
         }
     }
     let count = files.len();
     let backup = json!({"kind": KIND, "version": env!("CARGO_PKG_VERSION"), "files": files});
     let text = serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())?;
+    Ok((text, count))
+}
+
+fn save_from(config: &Path, path: &Path) -> Result<usize> {
+    let (text, count) = pack_from(config, &[])?;
     write_private(path, text.as_bytes())?;
     Ok(count)
 }
@@ -51,15 +62,25 @@ pub fn restore(path: &Path) -> Result<Vec<String>> {
 
 fn restore_into(config: &Path, path: &Path) -> Result<Vec<String>> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let backup: Value = serde_json::from_str(&text).map_err(|_| "that isn't a Bookworm Breakout backup")?;
+    unpack_into(config, &text, &[])
+}
+
+/// [`restore`] from text, for a server given the file. `extra` as in [`pack`].
+pub fn unpack(text: &str, extra: &[&str]) -> Result<Vec<String>> {
+    unpack_into(&platform::config_dir(), text, extra)
+}
+
+fn unpack_into(config: &Path, text: &str, extra: &[&str]) -> Result<Vec<String>> {
+    let backup: Value = serde_json::from_str(text).map_err(|_| "that isn't a Bookworm Breakout backup")?;
     let files = match (backup["kind"].as_str(), backup["files"].as_object()) {
         (Some(KIND), Some(files)) => files,
         _ => return Err("that isn't a Bookworm Breakout backup".into()),
     };
-    save_from(config, &config.join("before-restore.json"))?;
+    let (before, _) = pack_from(config, extra)?;
+    write_private(&config.join("before-restore.json"), before.as_bytes())?;
     let mut lines = Vec::new();
-    for name in FILES {
-        if let Some(text) = files.get(name).and_then(Value::as_str) {
+    for name in FILES.iter().chain(extra) {
+        if let Some(text) = files.get(*name).and_then(Value::as_str) {
             write_private(&config.join(name), text.as_bytes())?;
             lines.push(format!("Restored {name}."));
         }
@@ -134,6 +155,14 @@ mod tests {
         assert!(
             lines.iter().any(|l| l.contains("/nowhere/books")),
             "a missing folder is pointed out"
+        );
+
+        fs::write(old.join("listen.json"), "{}").unwrap();
+        let (text, _) = pack_from(&old, &["listen.json"]).unwrap();
+        unpack_into(&new, &text, &["listen.json"]).unwrap();
+        assert!(
+            new.join("listen.json").exists(),
+            "a server's extra file travels when named"
         );
 
         fs::write(dir.join("other.json"), r#"{"files": {}}"#).unwrap();

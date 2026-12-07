@@ -15,6 +15,7 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -501,6 +502,45 @@ impl Client {
             }));
         }
         Ok(items)
+    }
+
+    /// The books of a series from the catalog, as (ASIN, sequence) in the catalog's order. The
+    /// sequence is Audible's text: "3", "0.5" for a novella, or empty for another market's edition.
+    pub fn series_books(&self, series_asin: &str) -> Result<Vec<(String, String)>> {
+        check_asin(series_asin)?;
+        let reply = self.get(
+            &format!("1.0/catalog/products/{series_asin}"),
+            &[("response_groups", "relationships")],
+        )?;
+        let list = reply["product"]["relationships"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter(|r| r["relationship_to_product"] == "child" && r["relationship_type"] == "series")
+            .filter_map(|r| {
+                let asin = r["asin"].as_str().filter(|a| !a.is_empty())?;
+                Some((asin.to_owned(), r["sequence"].as_str().unwrap_or_default().to_owned()))
+            })
+            .collect())
+    }
+
+    /// Catalog titles by ASIN, fifty a call.
+    pub fn titles(&self, asins: &[String]) -> Result<HashMap<String, String>> {
+        let mut found = HashMap::new();
+        for chunk in asins.chunks(50) {
+            let reply = self.get(
+                "1.0/catalog/products",
+                &[("asins", &chunk.join(",")), ("response_groups", "product_desc")],
+            )?;
+            for p in reply["products"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                if let (Some(asin), Some(title)) = (p["asin"].as_str(), p["title"].as_str()) {
+                    found.insert(asin.to_owned(), title.to_owned());
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn wishlist(&self) -> Result<Vec<Value>> {

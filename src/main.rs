@@ -22,6 +22,8 @@ const USAGE: &str =
        bookworm-breakout --claim                   list folders that hold a book but no ID, with a guess
        bookworm-breakout --claim FOLDER ASIN       say which book a folder holds (writes its metadata.opf)
        bookworm-breakout --retry-failed            try again the books that failed last time
+       bookworm-breakout --verify                  check every freed book: readable, full length, cover, ID
+       bookworm-breakout --gaps                    numbered books missing from the series you own
        bookworm-breakout --backup FILE             save settings, marks and player spots in one file
        bookworm-breakout --restore FILE            put a backup's files back (the Audible sign-in isn't in it)
 The shelf commands use the folders and format saved by the window.
@@ -155,6 +157,35 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
                     println!("{folder} is {} now.", meta.title);
                 }
                 _ => return Err(USAGE.into()),
+            }
+        }
+        "--verify" => {
+            let books = shelf_now(&s)?;
+            let problems = shelf::verify::verify(&books, Path::new(&s.output), &|done, total| {
+                eprint!("\rChecked {done} of {total}");
+            });
+            eprintln!();
+            if problems.is_empty() {
+                println!("Every freed book looks whole.");
+            }
+            for p in &problems {
+                println!("{}\t{}\t{}", p.asin, p.folder.display(), p.trouble.describe());
+            }
+            return Ok(Some(problems.is_empty()));
+        }
+        "--gaps" => {
+            let books = shelf_now(&s)?;
+            let found = shelf::gaps::find(&audible::Client::stored()?, &books)?;
+            if found.is_empty() {
+                println!("No gaps in the series you own.");
+            }
+            for gap in found {
+                let owned: Vec<String> = gap.owned.iter().map(u32::to_string).collect();
+                println!("{} (you own {}):", gap.series, owned.join(", "));
+                for m in gap.missing {
+                    let wished = if m.wished { "  (wished)" } else { "" };
+                    println!("  {:>3}  {}  {}{wished}", m.number, m.asin, m.title);
+                }
             }
         }
         "--retry-failed" => {

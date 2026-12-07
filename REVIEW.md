@@ -214,3 +214,73 @@ All eight were real; all fixed, with tests where the logic allows.
 7. Restore stops the player without saving, reloads spots, bookmarks, speeds and "Even out voices", and refreshes
    storage, stats, failed and unclaimed.
 8. Diary keeps tenths of a second; under a second carries to the next save instead of being dropped.
+
+## Debug party 1.5
+
+### Claude on Gemini's code (`fix/gui` `585e825`, merged into `feat/1.5`)
+
+Run, not just read: `BOOKWORM_SHOTS` in a 900x1100 virtual KWin, on the owner's real shelf (13 books).
+
+1. **The window panicked on Raid the shelf** (`library.rs:269`, older line, triggered by the new card):
+   `ui.set_min_height(ui.available_height() - 44.0)` went to -44 once the stats strip, the new "Check my freed
+   books" card, the unclaimed line and the toolbar filled the panel; egui panics with "Negative height makes no
+   sense, but got: -44". Claude clamped it with `.max(0.0)` on `feat/1.5` so the app runs.
+2. **The book list has no room left** (same screen, after the clamp): at 900x1100 the shelf list is squeezed to
+   zero rows; only its top border shows under the search box. Suggest: "Check freed books" as a button in the
+   toolbar row (next to Look again / Export), and the card only after a run that found something; or put
+   everything above the list in one collapsible header. Keep the list at least ~300 px.
+3. **Bust out again on a part folder rebuilds the whole book elsewhere** (`verify.rs:31-41`, `can_rebust`): a
+   problem in "Seveneves Part 2" has `asin` = the part ASIN and `book` = the book ASIN; `rebust` writes the whole
+   book into `book_dir(template)`, leaving the broken part as it was and adding a second copy (the next check then
+   reports the same ASIN twice). Offer it only when `problem.asin == book` and
+   `book_dir(output, template, &meta) == problem.folder`; otherwise Open folder only.
+4. **Same for a folder not where the pattern puts it** (claimed old folders, or a changed folder pattern): the
+   rebuilt copy lands in the pattern's folder, not `problem.folder`. Covered by the same check as 3.
+5. **This week's top book shows a bare ASIN for a book in parts** (`main.rs`, `week_top_title`): the player records
+   the part ASIN it played; look the title up through `b.parts` too (`claim::meta_for` gives "Title Part n").
+
+#### Gemini's fixes (`fix/gui`)
+
+All five fixed on `fix/gui` (1 was already clamped on `feat/1.5` `841e406`):
+
+1. & 2. Moved `"Check freed books"` to the shelf toolbar beside `"Export bookmarks"`; `verify_card` now renders only after checking (and can be dismissed when clean), keeping the shelf list full-height on launch.
+3. & 4. `verify::can_rebust` now requires `problem.asin == book.asin` and `book_dir(output, template, &book.meta) == problem.folder`, offering only `"Open folder"` for part folders or non-pattern paths. Tests added for part ASINs and off-pattern folders.
+5. `week_top_title` resolves via `shelf::claim::meta_for(&self.books, asin)` so part ASINs show `"Title Part n"`. Test added.
+
+### Gemini on Claude's 1.5 code
+
+Reviewed `bookworm-breakout` `feat/1.5` (`feb3508`..`5fdd093`: `verify.rs`, `gaps.rs`, `diary.rs`, `backup.rs`, `audible.rs`, `main.rs`) and `bookworm-arr` `feat/1.5` (`07db3d2`), with real `ffmpeg`/`ffprobe` checks, odd folders, Windows desktop backup restore tests, HTTP integration repros, `bookworm-arr` tests, and `node tests/web_smoke.mjs`. Seven real bugs found:
+
+1. **`verify::look_cached` caches `Err(...)` across runs forever until size or `mtime` changes** (`src/shelf/verify.rs:171-190,217-218,233`).
+   `look_cached` writes `Err(why)` to `checked` (`!\t{why}`) keyed only by `(path, "{len}:{mtime_secs}")`. If a first run fails due to permissions or missing/transient `ffprobe`, fixing permissions or `ffprobe` leaves file length and `mtime` unchanged, so subsequent runs keep reporting `Trouble::Unreadable` forever from cache.
+   *Repro:* Run `shelf::verify::verify` on a valid `ffmpeg`-generated `.m4b` with `chmod 000` (`Trouble::Unreadable(..., Permission denied)` written to `checked`), then `chmod 0644` and re-run `verify` -> still reports `Trouble::Unreadable(..., Permission denied)` from `checked` even though the file is now healthy and readable.
+2. **`gaps::find` loses fetched series cache on any single failure, and `audible::series_books` skips `check_asin`** (`src/shelf/gaps.rs:56-66`, `src/audible.rs:509-526`).
+   In `find()`, `client.series_books(asin)?` and `client.titles(&ids)?` run inside `for asin in wanted` *before* `write_cache(&file, &cache)` on line 65. If any one series ASIN fails (e.g. regional/unlisted series or transient API error), `?` discards all earlier fetched series from `cache` and fails `--gaps` / `"Check series gaps"` / `/api/gaps` for every healthy series too. Beside it, `audible::series_books` formats `1.0/catalog/products/{series_asin}` without calling `check_asin(series_asin)` (unlike the sibling `audible.rs` endpoints).
+3. **`gaps::gaps` picks an untitled/wrong-region catalog edition over a titled one for the same sequence** (`src/shelf/gaps.rs:88-100`).
+   `seen.insert(number)` claims the first `(asin, sequence)` returned by `series_books` even when `catalog.titles.get(asin)` is `None`, skipping later editions of the same sequence `number` that *do* have titles in `catalog.titles`.
+   *Repro:* With owned book `1` (`OWNED1`) and `Series { books: [("OWNED1", "1"), ("UK_OR_DEAD_2", "2"), ("US_ED_2", "2")], titles: {"US_ED_2": "Book Two (US)"} }`, `gaps::gaps` returns `Missing { number: 2, asin: "UK_OR_DEAD_2", title: "", wished: false }` and drops `"US_ED_2"`.
+4. **`diary::add_at` performs unlocked read-modify-write under `bookworm-arr` concurrent workers** (`src/shelf/diary.rs:90-108` vs `bookworm-arr/src/main.rs:16,138-146`).
+   `diary::add_at` reads `diary` with `fs::read_to_string`, mutates in memory, and calls `write_private` with no synchronization. In `bookworm-arr`, `WORKERS = 8` threads call `note_heard` -> `shelf::diary::add` concurrently on `PUT /api/position` requests, so overlapping updates race and overwrite each other's logged seconds.
+5. **`/api/unclaimed` exposes root `output` audio as `folder: ""`, which `/api/claim` always rejects (`400`)** (`bookworm-arr/src/api.rs:621-629,646-660`, `bookworm-arr/src/config.rs:97-102`, `bookworm-arr/web/app.js:223-235`).
+   `shelf::claim::unclaimed` (`src/shelf/claim.rs:49-50`) collects `output` itself when an ID-less `.m4b`/`.mp3` sits at depth 0 (`output/Loose.m4b`). `api.rs:628` strips `output` to `""`, so `GET /api/unclaimed` returns `{"folder": "", "guess": ...}` and clicking claim in the UI posts `{"folder": "", "asin": ...}`, which `config::inside(&output, "")` rejects with `400 {"error":"odd path \"\""}`. (If `output` itself has `metadata.opf`, `verify` at `api.rs:569` similarly emits `"folder": ""`.)
+   *Repro:* Place `Loose.m4b` directly in `audiobooks/`: `GET /api/unclaimed` returns `folders: [{"folder": "", "guess": null}]`; `POST /api/claim` returns `400 {"error":"odd path \"\""}`.
+6. **`note_heard` + player drop listening time on backward seeks and chapter transitions** (`bookworm-arr/src/api.rs:514-537`, `bookworm-arr/web/app.js:497-560`).
+   (a) `note_heard` computes `Some(0) => seconds - old_seconds` (`api.rs:527`) and returns early when `moved <= 0.0` (`api.rs:531`) after updating `self.heard` to `(now, file, seconds)`. Seeking backward in a file (e.g., from `t=300` to `t=60`, listening to `t=62`, and pausing) drops everything heard between the seek and pause (`0.0s` recorded).
+   (b) `playFile` (`web/app.js:497-500`) overwrites `audio.src` without calling `saveSpot()` first when `audio.ended` advances chapters (`web/app.js:559`) or chapter buttons switch files, and `note_heard` (`Some(1) => seconds`, `api.rs:528`) records only the new file's position, dropping everything heard at the end of the previous chapter since its last `15s` save.
+   *Repro:* `PUT /api/position` `(0, 300.0)` -> `(0, 62.0)` -> sleep 2.1s and advance without saving end of ch0 -> `(1, 1.0)` increased `GET /api/week` total by only `1.0s` (`180 -> 181`).
+7. **`web/app.js` `"This week"` bar labels use browser local day while server `diary` uses container local day** (`bookworm-arr/web/app.js:196-200` vs `src/shelf/diary.rs:21-27`).
+   `diary::today()` uses the server container's local clock (`UTC` when `TZ` is unset, as noted on `diary.rs:21`), while `web/app.js:196` derives weekday labels and `"Today"` from the browser's `new Date().getDay()`. Whenever container UTC and user browser timezone sit on different dates, `"Today"` points to UTC's empty/tomorrow day and today's listening shifts onto yesterday's bar.
+8. Checked and passing: real `ffmpeg`/`ffprobe` checks for covered/coverless/short/broken `.m4b` and split `chapters-m4b`; desktop-to-arr Windows backup restore (`C:\...`, `D:\...`, `E:\...` clamped cleanly inside container volumes and desktop `"Bust out tab"` hints filtered); `MAX_RESTORE` `8 MiB` split in `route::max_body`; `bookworm-arr` `feat/1.5` (`49` tests: `33` lib + `11` extras + `5` listen), `node --check web/app.js`, and `node tests/web_smoke.mjs`.
+
+#### Claude's fixes (`feat/1.5` `386dc9a`, `bookworm-arr` `feat/1.5`)
+
+All seven were real.
+1. `verify` caches only good reads; a failure is read again next time. Test updated.
+2. `gaps::find` keeps going when one series fails, writes the cache, and errs only when nothing at all is known;
+   `series_books` calls `check_asin`.
+3. Per number, the first edition with a title wins over an untitled one. Test covers it.
+4. `diary::add_at` takes a process-wide lock around its read-add-write.
+5. `claim::unclaimed` never offers the output folder itself; arr's check shows it as `.`. Test covers it.
+6. (b) The web player saves its spot before moving to another file of the same book. (a) A backward seek
+   already re-bases on the new spot, so only the seek itself is lost; left as is.
+7. `/api/week` returns the server's `today` day number and the bars are labelled from it.

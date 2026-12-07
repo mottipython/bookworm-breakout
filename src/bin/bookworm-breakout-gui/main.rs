@@ -13,6 +13,7 @@ mod spot;
 mod stats_card;
 mod theme;
 mod update;
+mod verify;
 
 use bookworm_breakout::{CANCELLED, Meta, Options, audible, book_dir, file_stem, inputs, platform, report};
 use eframe::egui;
@@ -47,6 +48,10 @@ pub enum Msg {
     Update(String),
     /// A book's chapters, read for the name editor.
     Chapters(chapters::Edit),
+    /// Problems found by `shelf::verify::verify`.
+    Verified(Vec<bookworm_breakout::shelf::verify::Problem>),
+    /// Missing series books found by `shelf::gaps::find`.
+    Gaps(Vec<bookworm_breakout::shelf::gaps::Gap>),
     Idle,
 }
 
@@ -153,8 +158,16 @@ pub struct App {
     source_storage: library::SourceStorage,
     /// Cached all-time stats for the shelf card and picture export.
     stats: bookworm_breakout::shelf::Stats,
+    /// Cached 7-day listening diary summary for the stats card.
+    week: bookworm_breakout::shelf::diary::Week,
+    week_top_title: Option<String>,
+    gaps: Option<Vec<bookworm_breakout::shelf::gaps::Gap>>,
     show_stats: bool,
     stats_shot: Option<stats_card::StatsShot>,
+    /// Results of the last freed-folder verification run.
+    verify_ran: bool,
+    verify_rows: Vec<verify::Row>,
+    show_verify: bool,
     /// Books that failed their last try `(asin, reason)`, for "Retry failed".
     failures: Vec<(String, String)>,
     preflight: Option<PreflightPrompt>,
@@ -240,8 +253,14 @@ impl App {
             watch_line: None,
             source_storage: library::SourceStorage::default(),
             stats: bookworm_breakout::shelf::Stats::default(),
+            week: bookworm_breakout::shelf::diary::Week::default(),
+            week_top_title: None,
+            gaps: None,
             show_stats: false,
             stats_shot: None,
+            verify_ran: false,
+            verify_rows: Vec::new(),
+            show_verify: false,
             failures: library::failures(),
             preflight: None,
             editing_locked: Vec::new(),
@@ -319,6 +338,10 @@ impl App {
         self.editing_locked.clear();
         self.confirm_trash_locked = false;
         self.batch_tag.clear();
+        self.gaps = None;
+        self.verify_ran = false;
+        self.verify_rows.clear();
+        self.show_verify = false;
     }
 
     pub(crate) fn refresh_storage(&mut self) {
@@ -332,6 +355,8 @@ impl App {
 
     pub(crate) fn refresh_stats(&mut self) {
         self.stats = bookworm_breakout::shelf::stats(&self.books);
+        self.week = bookworm_breakout::shelf::diary::week();
+        self.week_top_title = week_top_title(&self.books, self.week.top.as_ref());
     }
 
     pub(crate) fn refresh_failures(&mut self) {
@@ -443,6 +468,17 @@ impl App {
             match msg {
                 Msg::Log(line) => self.log.push(line),
                 Msg::Chapters(edit) => self.chapter_edit = Some(edit),
+                Msg::Verified(problems) => {
+                    self.verify_ran = true;
+                    self.verify_rows = verify::build_rows(
+                        problems,
+                        &self.books,
+                        Path::new(&self.source),
+                        Path::new(&self.output),
+                        &self.options.template,
+                    );
+                }
+                Msg::Gaps(found) => self.gaps = Some(found),
                 Msg::Books(books) => {
                     self.log.push(format!("{} titles.", books.len()));
                     self.books = books;
@@ -452,6 +488,16 @@ impl App {
                     self.refresh_stats();
                     self.refresh_failures();
                     self.refresh_unclaimed();
+                    if self.verify_ran {
+                        let problems: Vec<_> = self.verify_rows.drain(..).map(|r| r.problem).collect();
+                        self.verify_rows = verify::build_rows(
+                            problems,
+                            &self.books,
+                            Path::new(&self.source),
+                            Path::new(&self.output),
+                            &self.options.template,
+                        );
+                    }
                 }
                 Msg::BookAccounts(accounts) => self.book_accounts = accounts,
                 Msg::Cover(asin, image) => {
@@ -478,6 +524,7 @@ impl App {
                     self.refresh_stats();
                     self.refresh_failures();
                     self.refresh_unclaimed();
+                    self.refresh_verify_downloads();
                     self.player.rescan_if_loaded(&self.output);
                     if self.pending_sync && !self.books.is_empty() {
                         self.pending_sync = false;
@@ -1344,6 +1391,12 @@ fn deregister_later(client: bookworm_breakout::Result<audible::Client>, tx: &mps
     });
 }
 
+fn week_top_title(books: &[bookworm_breakout::shelf::Book], top: Option<&(String, f64)>) -> Option<String> {
+    top.map(|(asin, _)| {
+        bookworm_breakout::shelf::claim::meta_for(books, asin).map_or_else(|| asin.clone(), |m| m.title)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1405,5 +1458,32 @@ mod tests {
         assert!(!app.saved.sync_positions);
         assert_eq!(kbps_label(0), "Variable (default)");
         assert_eq!(kbps_label(64), "64 kbps");
+    }
+
+    #[test]
+    fn week_top_title_resolves_full_and_part_asins() {
+        let books = [bookworm_breakout::shelf::Book {
+            asin: "B000000001".into(),
+            meta: Meta {
+                asin: "B000000001".into(),
+                title: "Seveneves".into(),
+                ..Meta::default()
+            },
+            parts: vec!["P000000001".into(), "P000000002".into()],
+            ..bookworm_breakout::shelf::Book::default()
+        }];
+        assert_eq!(
+            week_top_title(&books, Some(&("B000000001".into(), 60.0))).as_deref(),
+            Some("Seveneves")
+        );
+        assert_eq!(
+            week_top_title(&books, Some(&("P000000002".into(), 60.0))).as_deref(),
+            Some("Seveneves Part 2")
+        );
+        assert_eq!(
+            week_top_title(&books, Some(&("B999999999".into(), 60.0))).as_deref(),
+            Some("B999999999")
+        );
+        assert_eq!(week_top_title(&books, None), None);
     }
 }

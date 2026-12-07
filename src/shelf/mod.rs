@@ -5,10 +5,12 @@ pub mod backup;
 pub mod claim;
 pub mod diary;
 pub mod export;
+pub mod gaps;
 pub mod marks;
 pub mod preflight;
 pub mod settings;
 pub mod stats;
+pub mod verify;
 
 pub use stats::{CompleteSeries, LongestBook, PodcastStats, Rank, Stats, stats};
 
@@ -378,13 +380,23 @@ pub fn freed_asin<'a>(book: &'a Book, folders: &HashMap<String, PathBuf>) -> Opt
 /// parts has a folder per part; the first one found, in name order, is kept.
 pub fn freed_folders(output: &Path) -> HashMap<String, PathBuf> {
     let mut found = HashMap::new();
+    for (asin, dir) in all_freed(output) {
+        found.entry(asin).or_insert(dir);
+    }
+    found
+}
+
+/// Every folder under `output`, four deep and in name order, whose metadata.opf names an ASIN,
+/// with that ASIN. Unlike [`freed_folders`] it keeps a second folder with the same ASIN.
+pub fn all_freed(output: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
     collect_freed(output, 4, &mut found);
     found
 }
 
-fn collect_freed(dir: &Path, depth: usize, found: &mut HashMap<String, PathBuf>) {
+fn collect_freed(dir: &Path, depth: usize, found: &mut Vec<(String, PathBuf)>) {
     if let Some(asin) = crate::read_asin(dir) {
-        found.entry(asin).or_insert_with(|| dir.to_path_buf());
+        found.push((asin, dir.to_path_buf()));
     }
     if depth == 0 {
         return;

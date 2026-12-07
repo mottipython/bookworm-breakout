@@ -25,6 +25,7 @@ rodio = { version = "0.23", default-features = false, features = ["playback"], o
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"], optional = true }
 fs4 = "1"
+jiff = "1"
 
 [features]
 default = ["gui", "keyring"]
