@@ -53,16 +53,30 @@ pub fn find(client: &Client, books: &[Book]) -> Result<Vec<Gap>> {
         .filter(|b| !b.wished && !b.series_asin.is_empty())
         .map(|b| b.series_asin.as_str())
         .collect();
+    let mut failed = None;
     for asin in wanted {
         if cache.get(asin).is_some_and(|(at, _)| now.saturating_sub(*at) < WEEK) {
             continue;
         }
-        let list = client.series_books(asin)?;
-        let ids: Vec<String> = list.iter().map(|(a, _)| a.clone()).collect();
-        let titles = client.titles(&ids)?;
-        cache.insert(asin.to_owned(), (now, Series { books: list, titles }));
+        // One series the catalog won't answer for leaves the others, and the cache, standing.
+        let fetched = client.series_books(asin).and_then(|list| {
+            let ids: Vec<String> = list.iter().map(|(a, _)| a.clone()).collect();
+            Ok(Series {
+                titles: client.titles(&ids)?,
+                books: list,
+            })
+        });
+        match fetched {
+            Ok(series) => {
+                cache.insert(asin.to_owned(), (now, series));
+            }
+            Err(e) => failed = Some(e),
+        }
     }
     write_cache(&file, &cache);
+    if let Some(e) = failed.filter(|_| cache.is_empty()) {
+        return Err(e);
+    }
     let series: HashMap<String, Series> = cache.into_iter().map(|(k, (_, s))| (k, s)).collect();
     Ok(gaps(books, &series))
 }
@@ -85,21 +99,32 @@ pub fn gaps(books: &[Book], series: &HashMap<String, Series>) -> Vec<Gap> {
                 .filter(|b| b.wished)
                 .filter_map(|b| whole(&b.meta.sequence))
                 .collect();
-            let mut seen = BTreeSet::new();
-            let mut missing: Vec<Missing> = catalog
-                .books
-                .iter()
-                .filter_map(|(asin, sequence)| {
-                    let number = whole(sequence)?;
-                    (!owned.contains(&number) && seen.insert(number)).then(|| Missing {
+            // One edition per number: the first with a title, as an untitled one is usually
+            // another market's.
+            let mut picked: std::collections::BTreeMap<u32, Missing> = std::collections::BTreeMap::new();
+            for (asin, sequence) in &catalog.books {
+                let Some(number) = whole(sequence).filter(|n| !owned.contains(n)) else {
+                    continue;
+                };
+                let title = catalog.titles.get(asin).cloned().unwrap_or_default();
+                if picked
+                    .get(&number)
+                    .is_some_and(|m| !m.title.is_empty() || title.is_empty())
+                {
+                    continue;
+                }
+                let wished = wished.contains(&number);
+                picked.insert(
+                    number,
+                    Missing {
                         number,
                         asin: asin.clone(),
-                        title: catalog.titles.get(asin).cloned().unwrap_or_default(),
-                        wished: wished.contains(&number),
-                    })
-                })
-                .collect();
-            missing.sort_by_key(|m| m.number);
+                        title,
+                        wished,
+                    },
+                );
+            }
+            let missing: Vec<Missing> = picked.into_values().collect();
             let name = mine()
                 .map(|b| b.meta.series.clone())
                 .find(|s| !s.is_empty())
@@ -194,6 +219,7 @@ mod tests {
         let catalog = Series {
             books: vec![
                 child("C1", "1"),
+                child("C2UK", "2"),
                 child("C2", "2"),
                 child("C2B", "2"),
                 child("C3", "3"),

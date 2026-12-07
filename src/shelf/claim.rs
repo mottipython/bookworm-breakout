@@ -21,6 +21,8 @@ pub struct Unclaimed {
 pub fn unclaimed(books: &[Book], output: &Path, template: &str) -> Vec<Unclaimed> {
     let mut folders = Vec::new();
     collect(output, 4, &mut folders);
+    // A book loose in the output folder has no folder of its own to hold its ID.
+    folders.retain(|f| f != output);
     folders.sort();
     folders
         .into_iter()
@@ -135,6 +137,7 @@ mod tests {
         fs::write(out.join("Neal Stephenson/Anathem/x.m4b"), "").unwrap();
         fs::write(out.join("Neal Stephenson/Anathem/metadata.opf"), opf(&books[1].meta)).unwrap();
         fs::create_dir_all(out.join("Neal Stephenson/Seveneves Partial")).unwrap();
+        fs::write(out.join("Loose.m4b"), "").unwrap();
 
         let found = unclaimed(&books, &out, "{author}/{title}");
         let pairs: Vec<(PathBuf, Option<&str>)> = found
@@ -154,7 +157,7 @@ mod tests {
                 (at("Seveneves Part 1"), Some("P000000001")),
                 (at("Seveneves Part 2"), Some("P000000002")),
             ],
-            "the Anathem folder has its ID; the empty one has no audio"
+            "the Anathem folder has its ID; the empty one has no audio; the output folder is no book's"
         );
 
         let part = meta_for(&books, "P000000001").unwrap();

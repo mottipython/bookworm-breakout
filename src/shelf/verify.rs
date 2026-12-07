@@ -182,10 +182,13 @@ fn look_cached(file: &Path, cache: &Mutex<HashMap<String, (String, Look)>>) -> L
         return look.clone();
     }
     let look = look(file);
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, (stamp, look.clone()));
+    // A failure may be passing (a permission, a missing ffprobe), so only a good read is kept.
+    if look.is_ok() {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (stamp, look.clone()));
+    }
     look
 }
 
@@ -316,7 +319,11 @@ mod tests {
                 want("B/Copy", "SameAsinAs"),
             ]
         );
-        assert_eq!(cache.lock().unwrap().len(), 4, "each audio file read once");
+        assert_eq!(
+            cache.lock().unwrap().len(),
+            3,
+            "each readable file read once; the broken one is read again next time"
+        );
         let cache_file = out.join("checked");
         write_cache(&cache_file, &cache.lock().unwrap());
         assert_eq!(read_cache(&cache_file), *cache.lock().unwrap());

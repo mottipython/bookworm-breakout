@@ -91,6 +91,9 @@ fn add_at(file: &Path, day: u64, asin: &str, seconds: f64) {
     if asin.is_empty() || asin.contains(['\t', '\n']) || !seconds.is_finite() || seconds <= 0.0 {
         return;
     }
+    // A server saves spots from several threads; each read-add-write must finish before the next.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut entries = read_at(file);
     match entries.iter_mut().find(|e| e.day == day && e.asin == asin) {
         Some(e) => e.seconds += seconds,

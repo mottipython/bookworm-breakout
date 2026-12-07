@@ -507,6 +507,7 @@ impl Client {
     /// The books of a series from the catalog, as (ASIN, sequence) in the catalog's order. The
     /// sequence is Audible's text: "3", "0.5" for a novella, or empty for another market's edition.
     pub fn series_books(&self, series_asin: &str) -> Result<Vec<(String, String)>> {
+        check_asin(series_asin)?;
         let reply = self.get(
             &format!("1.0/catalog/products/{series_asin}"),
             &[("response_groups", "relationships")],
