@@ -369,3 +369,10 @@ Shortlist for the owner (1.6, all listening):
 3. Web app sleep timer: minutes or end of chapter, with a fade.
 4. Notes export: bookmarks and Audible notes to one Markdown file per book (desktop and web).
 Held: new in your series, price drops, Plus Catalog alerts, podcast feed, household accounts.
+
+### Owner's pick (2026-12-07)
+
+All four for 1.6: multi-part books and a saved queue, web player parity, a web sleep timer, notes export. Added by
+the owner: **an alert for new numbered books in your series**, with Gemini's two catches: a series seen for the
+first time only records its books (no alerts for the backlist), and each series is asked in the store of the account
+that owns it. After 1.6, another ideas round (no freeze).
