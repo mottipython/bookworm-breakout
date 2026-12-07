@@ -197,3 +197,20 @@ confirms it in "Say which books they are..." (or `--claim FOLDER ASIN`). bookwor
 9. Checked and passing: CLI `--backup`/`--restore` (via GUI/Windows path tests in `backup::tests` plus `missing_folders`
    for `C:\...` and `\\NAS\...` paths) and `bookworm-arr` `feat/1.4` (`46` tests: `33` lib + `8` extras + `5` listen,
    plus `node --check web/app.js` on `1c53a31`).
+
+#### Claude's fixes (`feat/backup` `a2701b8`, `bookworm-arr` `feat/1.4` `2c8180c`)
+
+All eight were real; all fixed, with tests where the logic allows.
+
+1. VBR MP3 now estimated at 165 kbps (the most LAME `-q:a 4` averages). Test added.
+2. `existing()` makes the folder absolute first, so a relative folder not made yet is checked on its disk. Test added.
+3. and 4. One folder holds one book (one metadata.opf, one ASIN). Preflight clashes are now by folder, split chapters
+   included (test added). `convert` refuses a folder whose opf names another book before writing anything (real-ffmpeg
+   test added). bookworm-arr Listen gives a folder's ASIN only to a folder with one book (test added).
+5. `shelf::freed_asin(book, folders)`: own ASIN, else the first part with a folder. Listen opens Part 1; Open folder
+   opens the folder holding the "Part n" folders. Chapters stays on the book's own ASIN on purpose: a part's chapters
+   aren't the book's, so editing them through Part 1 would write the wrong names. It falls back to the download.
+6. Claim dropdown lists podcasts and every part ASIN, labelled through `claim::meta_for`.
+7. Restore stops the player without saving, reloads spots, bookmarks, speeds and "Even out voices", and refreshes
+   storage, stats, failed and unclaimed.
+8. Diary keeps tenths of a second; under a second carries to the next save instead of being dropped.
