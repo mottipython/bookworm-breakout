@@ -175,7 +175,7 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
         }
         "--gaps" => {
             let books = shelf_now(&s)?;
-            let found = shelf::gaps::find(&audible::Client::stored()?, &books)?;
+            let found = shelf::gaps::find(&books)?;
             if found.is_empty() {
                 println!("No gaps in the series you own.");
             }

@@ -356,7 +356,7 @@ impl App {
         let books = self.books.clone();
         self.job(ctx, move |send| {
             send.log("Checking Audible's catalog for series gaps...");
-            let res = audible::Client::stored().and_then(|client| gaps::find(&client, &books));
+            let res = gaps::find(&books);
             match res {
                 Ok(found) => {
                     if found.is_empty() {

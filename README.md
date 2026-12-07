@@ -152,6 +152,29 @@ On a Raspberry Pi or other 64-bit ARM Linux, take the `aarch64` (or `arm64`) fil
 
 It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and takes the graphics, audio and D-Bus libraries from your system. No FUSE is needed.
 
+### 💻 Chromebook
+
+Bookworm Breakout runs as a regular Linux app in ChromeOS's built-in Linux (Debian 12).
+
+1. Turn on Linux: **Settings → About ChromeOS → Developers → Linux development environment → Set up**. Give it room for
+   your books: 20 GB or more. If Linux was set up before 2023, run `cat /etc/debian_version` in the **Terminal** app; under 12,
+   accept the upgrade ChromeOS offers in the same Settings page.
+2. In **Terminal**, see which file you need: `dpkg --print-architecture` says `amd64` (Intel or AMD) or `arm64` (ARM).
+3. Download `bookworm-breakout_<version>-1_amd64.deb` (or `_arm64.deb`) from the
+   [latest release](https://github.com/mottipython/bookworm-breakout/releases/latest), then in **Terminal**:
+
+   ```bash
+   sudo apt install /mnt/chromeos/MyFiles/Downloads/bookworm-breakout_*_$(dpkg --print-architecture).deb
+   ```
+
+   (Right-click the file in **Files → Install with Linux** works too.)
+4. Open the Launcher: **Bookworm Breakout** is in the **Linux apps** folder. Pin it to the shelf if you like.
+
+Linux only sees its own **Linux files** and the folders you share with it. Keep the downloads folder in Linux files, and for
+the freed books right-click a folder in **Files → Share with Linux**: it shows up as `/mnt/chromeos/MyFiles/<folder>`, so pick
+that as the output folder and the books are in Files too. Sign-in opens in Chrome; sound plays through the Chromebook.
+ChromeOS has no tray for Linux apps, so the tray icon doesn't show there.
+
 ### 🪟 Windows
 
 1. Download `bookworm-breakout-setup-x86_64.exe` and run it. No admin needed; it installs for you alone and adds a Start menu entry. The app is unsigned, so SmartScreen may complain: **More info → Run anyway**.
