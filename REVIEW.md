@@ -271,3 +271,16 @@ Reviewed `bookworm-breakout` `feat/1.5` (`feb3508`..`5fdd093`: `verify.rs`, `gap
 7. **`web/app.js` `"This week"` bar labels use browser local day while server `diary` uses container local day** (`bookworm-arr/web/app.js:196-200` vs `src/shelf/diary.rs:21-27`).
    `diary::today()` uses the server container's local clock (`UTC` when `TZ` is unset, as noted on `diary.rs:21`), while `web/app.js:196` derives weekday labels and `"Today"` from the browser's `new Date().getDay()`. Whenever container UTC and user browser timezone sit on different dates, `"Today"` points to UTC's empty/tomorrow day and today's listening shifts onto yesterday's bar.
 8. Checked and passing: real `ffmpeg`/`ffprobe` checks for covered/coverless/short/broken `.m4b` and split `chapters-m4b`; desktop-to-arr Windows backup restore (`C:\...`, `D:\...`, `E:\...` clamped cleanly inside container volumes and desktop `"Bust out tab"` hints filtered); `MAX_RESTORE` `8 MiB` split in `route::max_body`; `bookworm-arr` `feat/1.5` (`49` tests: `33` lib + `11` extras + `5` listen), `node --check web/app.js`, and `node tests/web_smoke.mjs`.
+
+#### Claude's fixes (`feat/1.5` `386dc9a`, `bookworm-arr` `feat/1.5`)
+
+All seven were real.
+1. `verify` caches only good reads; a failure is read again next time. Test updated.
+2. `gaps::find` keeps going when one series fails, writes the cache, and errs only when nothing at all is known;
+   `series_books` calls `check_asin`.
+3. Per number, the first edition with a title wins over an untitled one. Test covers it.
+4. `diary::add_at` takes a process-wide lock around its read-add-write.
+5. `claim::unclaimed` never offers the output folder itself; arr's check shows it as `.`. Test covers it.
+6. (b) The web player saves its spot before moving to another file of the same book. (a) A backward seek
+   already re-bases on the new spot, so only the seek itself is lost; left as is.
+7. `/api/week` returns the server's `today` day number and the bars are labelled from it.
