@@ -141,3 +141,13 @@ Baseline verified at review time:
 
 Claude's own fixes from this pass: `voices` (Gemini's new player file) added to the backup's file list; the web
 page's series label.
+
+### ID audit (owner, 2026-12-06: "IDs, always")
+
+Everything that told things apart by name, title or size, found and fixed on `feat/backup` (34508df, 19fb800):
+preflight disks (now device number), freed-by-folder-name (now ledger or opf ASIN, own or part), Bust out's
+"exists, skip" (now only if the opf has this ASIN), Open folder and the chapter editor (folder by ASIN), the
+player's title-to-ASIN guess and open-by-title (ASIN only), play-next-in-series (read keys that don't exist, so
+it never worked; now series ASIN), stats authors/series and podcast shows (ASIN). Narrators have no ASIN in
+Audible's data: the one thing still counted by name. ID-less folders on disk get an ID only when the owner
+confirms it in "Say which books they are..." (or `--claim FOLDER ASIN`). bookworm-arr had none of these.
