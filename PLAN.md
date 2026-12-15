@@ -275,3 +275,11 @@ check runs the helper with no display and expects exit 2, and checks it finds `l
 - [x] Owner hand-test 2026-12-07: real sign-in in the window on Linux (Nobara, KDE Wayland): smooth, the window closed on its own.
 - [ ] Windows and macOS: window opens in the VMs.
 - [x] 1.7.0 cut 2026-12-07 (owner: "release it"), unsigned; SignPath applied the same day.
+
+## 1.7.1 (fix release)
+
+- AppImage bundles the dlopened X11/xkb/Wayland libraries (the AppImage catalog test, AppImage/appimage.github.io PR 13583,
+  panicked in xkbcommon-dl on v1.7.0) and the release smoke-tests it offline on debian:12 and ubuntu:22.04.
+- `report::scrub` keeps whole words up to 300 characters, so scrubbing twice equals scrubbing once (weekly fuzz crash).
+- Not in the repo: CI's `test (macos-latest)` and the release's arm64 Mac jobs get cancelled when GitHub has no
+  macOS arm64 runner free ("not acquired by Runner"); re-run later.
