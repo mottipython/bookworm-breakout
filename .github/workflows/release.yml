@@ -54,7 +54,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: packaging/fetch-ffmpeg.sh linux target/ffmpeg
       - run: cargo build --release
+      - name: Libraries the AppImage carries (winit and xkbcommon load them at run time)
+        run: sudo apt-get install -y patchelf libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libxcursor1 libxrandr2 libxi6 libxrender1 libxfixes3 libwayland-cursor0 libwayland-egl1
       - run: packaging/linux/appimage.sh target/ffmpeg
+      - name: The AppImage starts offline on bare Debian 12 and Ubuntu 22.04 (as in the AppImage catalog test; ALSA is on the excludelist, so the host brings it)
+        run: |
+          for image in debian:12 ubuntu:22.04; do
+            printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb xauth libgl1 libegl1 libasound2 >/dev/null\n' "$image" |
+              docker build -q -t "smoke-$image" -
+            docker run --rm --network none -v "$PWD/dist:/dist:ro" -v "$PWD/packaging/linux/appimage-smoke.sh:/smoke.sh:ro" \
+              "smoke-$image" sh /smoke.sh "/dist/Bookworm_Breakout-$(uname -m).AppImage"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: appimage-${{ matrix.runner }}

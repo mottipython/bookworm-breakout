@@ -41,15 +41,30 @@ pub fn code_of(line: &str) -> Option<&str> {
 }
 
 /// Removes what is personal from an error text: paths, ASINs, emails, tokens and URL queries.
+/// Keeps whole words up to 300 characters, so scrubbing the result again changes nothing:
+/// a word cut in half could read as a token on the second pass.
 pub fn scrub(text: &str) -> String {
-    let words: Vec<String> = text.split_whitespace().map(scrub_word).collect();
-    words
-        .join(" ")
-        .chars()
-        .take(300)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    const MAX: usize = 300;
+    let mut out = String::new();
+    let mut len = 0;
+    for word in text.split_whitespace().map(scrub_word) {
+        let sep = usize::from(len > 0);
+        let n = word.chars().count();
+        let cut = len + sep + n > MAX;
+        let (word, n) = if cut { ("<cut>".to_owned(), 5) } else { (word, n) };
+        if len + sep + n > MAX {
+            break;
+        }
+        if sep == 1 {
+            out.push(' ');
+        }
+        out.push_str(&word);
+        len += sep + n;
+        if cut {
+            break;
+        }
+    }
+    out
 }
 
 fn scrub_word(word: &str) -> String {
@@ -167,6 +182,19 @@ mod tests {
         assert_eq!(scrub("ISBN 0123456789 and B000000000x"), "ISBN <asin> and B000000000x");
         assert_eq!(scrub(&"word ".repeat(200)).chars().count(), 299);
         assert_eq!(scrub(""), "");
+    }
+
+    #[test]
+    fn scrub_twice_is_scrub_once() {
+        // From the fuzzer: the cut at 300 left half a word that the second pass masked.
+        let crash = "  \r\t\t\t\t\t\t\t\t\t||||||||||||||||||||||mmmmmmmmmmmmmmmmmmmm5mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm|||||||||||||||||||||||||||||||||||||||||||||||||||||||\0\0\0\0\0\0\0\0\0\t\r\t\t|mmmmm5mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm|||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||mmmmmmmmmmmmmmmmmmmm5mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm|||||||||||||||||||||||||||||||||||||||||||||||||||||||\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        let dollar = format!("{}$", "w".repeat(400));
+        for text in [crash, &dollar] {
+            let once = scrub(text);
+            assert!(once.chars().count() <= 300);
+            assert_eq!(scrub(&once), once);
+        }
+        assert_eq!(scrub(&dollar), "<cut>");
     }
 
     #[test]
