@@ -98,7 +98,7 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "asy
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { version = "0.6", optional = true }
 tray-icon = { version = "0.28", default-features = false, optional = true }
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tray-icon = { version = "0.28", default-features = false, optional = true }
