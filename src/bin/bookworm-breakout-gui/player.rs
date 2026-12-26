@@ -179,6 +179,9 @@ enum Sleep {
 
 const SLEEP_FADE_SECS: f32 = 10.0;
 
+/// How often a spot goes to Audible, and how long to wait before asking it again.
+const ASK_EVERY: Duration = Duration::from_secs(120);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PauseReason {
     Manual(Instant),
@@ -274,7 +277,10 @@ pub struct Player {
     /// Share positions with Audible.
     pub sync: bool,
     /// Audible's answer to "where was I?", on its way.
-    remote: Option<mpsc::Receiver<Option<f64>>>,
+    remote: Option<mpsc::Receiver<Result<Option<f64>, String>>>,
+    asked_at: Option<Instant>,
+    /// Audible has answered for this book, so our spot may replace the one it has.
+    answered: bool,
     /// A later spot Audible knows about, offered to the listener.
     offer: Option<f64>,
     pushed: f64,
@@ -614,6 +620,8 @@ impl Player {
             hiccup: Arc::new(AtomicBool::new(false)),
             sync: true,
             remote: None,
+            asked_at: None,
+            answered: false,
             offer: None,
             pushed: -1.0,
             pushed_at: Instant::now(),
@@ -867,18 +875,41 @@ impl Player {
         Some((t.asin.clone()?, t.before(t.file) + self.position()))
     }
 
+    fn may_push(&self, force: bool, spot: f64) -> bool {
+        let due = force || self.pushed_at.elapsed() > ASK_EVERY;
+        let pending = self.remote.is_some() || !self.answered;
+        can_push_spot(self.sync, pending, self.offer.is_some(), due, spot, self.pushed)
+    }
+
+    /// Asks Audible where you were, and again later if it doesn't answer.
+    fn ask_audible(&mut self, ctx: &egui::Context) {
+        let due = self.asked_at.is_none_or(|at| at.elapsed() > ASK_EVERY);
+        if !self.sync || self.answered || self.remote.is_some() || !due {
+            return;
+        }
+        let Some(asin) = self.track.as_ref().and_then(|t| t.asin.clone()) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::spot::fetch(&asin));
+            ctx.request_repaint();
+        });
+        (self.remote, self.asked_at) = (Some(rx), Some(Instant::now()));
+    }
+
+    fn take_answer(&mut self, answer: Result<Option<f64>, String>) {
+        let Ok(remote) = answer else { return };
+        self.answered = true;
+        let here = self.book_spot().map_or(0.0, |(_, s)| s);
+        self.offer = remote.filter(|remote| *remote > here + 30.0);
+    }
+
     /// Sends the spot to Audible in the background: now if `force`, else at most every two minutes.
     fn push(&mut self, force: bool) -> Option<std::thread::JoinHandle<()>> {
         let (asin, spot) = self.book_spot()?;
-        let due = force || self.pushed_at.elapsed() > Duration::from_secs(120);
-        if !can_push_spot(
-            self.sync,
-            self.remote.is_some(),
-            self.offer.is_some(),
-            due,
-            spot,
-            self.pushed,
-        ) {
+        if !self.may_push(force, spot) {
             return None;
         }
         (self.pushed, self.pushed_at) = (spot, Instant::now());
@@ -970,7 +1001,6 @@ impl Player {
         let cover = loaded
             .cover
             .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
-        let asin = loaded.asin;
         self.track = Some(Track {
             entry,
             file: loaded.file,
@@ -979,18 +1009,10 @@ impl Player {
             lengths: loaded.lengths,
             chapters: loaded.chapters,
             cover,
-            asin: asin.clone(),
+            asin: loaded.asin,
         });
-        self.offer = None;
-        self.remote = asin.filter(|_| self.sync).map(|asin| {
-            let (tx, rx) = mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::spot::fetch(&asin).ok().flatten());
-                ctx.request_repaint();
-            });
-            rx
-        });
+        (self.offer, self.remote) = (None, None);
+        (self.answered, self.asked_at) = (false, None);
         self.list = List::Chapters;
         self.chapter_filter.clear();
         self.bookmark_filter.clear();
@@ -1321,9 +1343,9 @@ impl Player {
         self.handle_media(ctx, log);
         if let Some(Ok(answer)) = self.remote.as_ref().map(mpsc::Receiver::try_recv) {
             self.remote = None;
-            let here = self.book_spot().map_or(0.0, |(_, s)| s);
-            self.offer = answer.filter(|remote| *remote > here + 30.0);
+            self.take_answer(answer);
         }
+        self.ask_audible(ctx);
         if let Some(Ok((asin, result))) = self.notes_job.as_ref().map(mpsc::Receiver::try_recv) {
             self.notes_job = None;
             match result {
@@ -2526,6 +2548,16 @@ mod tests {
         player.finish_open(&egui::Context::default(), loaded("gone.m4b"), &mut log);
         assert!(log[0].contains("Pick it again"), "{log:?}");
         assert!(player.track.is_none());
+    }
+
+    #[test]
+    fn no_spot_goes_to_audible_before_it_says_where_you_were() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        player.sync = true;
+        player.take_answer(Err("offline".into()));
+        assert!(!player.may_push(true, 600.0), "a later spot there would be lost");
+        player.take_answer(Ok(None));
+        assert!(player.may_push(true, 600.0));
     }
 
     #[test]
