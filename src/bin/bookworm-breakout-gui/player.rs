@@ -287,24 +287,35 @@ pub struct Player {
     media: Option<media::Media>,
 }
 
+/// A file in the settings folder; tests get a folder of their own.
+fn saved_file(name: &str) -> PathBuf {
+    let dir = if cfg!(test) {
+        let id = (std::process::id(), std::thread::current().id());
+        std::env::temp_dir().join(format!("bookworm-player-{id:?}"))
+    } else {
+        crate::config_dir()
+    };
+    dir.join(name)
+}
+
 fn bookmarks_file() -> PathBuf {
-    crate::config_dir().join("bookmarks")
+    saved_file("bookmarks")
 }
 
 fn positions_file() -> PathBuf {
-    crate::config_dir().join("positions")
+    saved_file("positions")
 }
 
 fn speeds_file() -> PathBuf {
-    crate::config_dir().join("speeds")
+    saved_file("speeds")
 }
 
 fn queue_file() -> PathBuf {
-    crate::config_dir().join("queue")
+    saved_file("queue")
 }
 
 fn voices_file() -> PathBuf {
-    crate::config_dir().join("voices")
+    saved_file("voices")
 }
 
 fn load_level_voices() -> bool {
