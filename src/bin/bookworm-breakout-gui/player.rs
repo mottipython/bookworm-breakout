@@ -1273,8 +1273,19 @@ impl Player {
     /// ffmpeg has no more sound to give.
     fn ran_dry(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
-        let length = t.lengths[t.file];
-        if !end_of_file_reached(t.active, true, self.position(), length) {
+        if !t.active {
+            return;
+        }
+        let spot = self.position();
+        if !end_of_file_reached(true, true, spot, t.lengths[t.file]) {
+            self.save();
+            if let Some(t) = &mut self.track {
+                (t.offset, t.active) = (spot, false);
+            }
+            log.push(format!(
+                "The sound broke off at {}; ffmpeg couldn't read on. Hit play to try again.",
+                clock(spot)
+            ));
             return;
         }
         let (entry, next, files) = (t.entry, t.file + 1, t.lengths.len());
@@ -2804,6 +2815,19 @@ mod tests {
         assert_eq!(tick_at(200.0), Some(300.0));
         assert_eq!(tick_at(301.0), None);
         player.sync = false;
+    }
+
+    #[test]
+    fn sound_that_breaks_off_is_said_once_and_keeps_the_spot() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.track.as_mut().unwrap().offset = 20.0;
+        let mut log = Vec::new();
+        for _ in 0..2 {
+            player.ran_dry(&egui::Context::default(), &mut log);
+        }
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(player.position(), 20.0);
+        assert_eq!(player.positions["asin:B000000001#0"], 20.0);
     }
 
     #[test]
