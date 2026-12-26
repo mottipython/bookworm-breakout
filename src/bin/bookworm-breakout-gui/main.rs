@@ -1372,6 +1372,11 @@ impl eframe::App for App {
                 self.player.ui(ui, &self.output, &mut self.log);
                 return;
             }
+            // The job that waits for the sign-in window keeps the app busy; its two buttons must work.
+            if self.in_window && self.tab == Tab::Setup {
+                self.sign_in(ui);
+                return;
+            }
             ui.add_enabled_ui(!self.busy, |ui| match self.tab {
                 Tab::Setup => self.setup(ui),
                 Tab::Library => self.library_tab(ui),
