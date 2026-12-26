@@ -6,6 +6,7 @@ pub mod claim;
 pub mod diary;
 pub mod export;
 pub mod gaps;
+pub mod lock;
 pub mod marks;
 pub mod notes;
 pub mod preflight;
@@ -259,6 +260,10 @@ pub fn sort(books: &mut [Book], by: Sort) {
             (
                 m.author.to_lowercase(),
                 m.series.clone(),
+                // Hundredths, so book 10 follows 9 and a novella at 2.5 sits between 2 and 3.
+                m.sequence
+                    .parse::<f64>()
+                    .map_or(i64::MAX, |n| (n * 100.0).round() as i64),
                 m.sequence.clone(),
                 m.title.clone(),
             )
@@ -882,7 +887,8 @@ pub struct SourceStorage {
     pub locked_bytes: u64,
     pub freed_locked_files: usize,
     pub freed_locked_bytes: u64,
-    pub freed_inputs: Vec<PathBuf>,
+    /// Each locked download that can go, with the folder holding its freed copy.
+    pub freed_inputs: Vec<(PathBuf, PathBuf)>,
     pub part_files: usize,
     pub part_bytes: u64,
     pub parts: Vec<PathBuf>,
@@ -898,14 +904,27 @@ impl SourceStorage {
     }
 }
 
+/// A `.part` untouched for this long is no longer being downloaded.
+const STALE: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// Scans `source` for locked `.aax`/`.aaxc` downloads (+ sidecars) and stale `.part` files,
-/// splitting out locked downloads whose book is in `output` right now. The "freed" ledger is
+/// splitting out locked downloads whose audio is in `output` right now. The "freed" ledger is
 /// not enough: a book deleted from `output` since would lose its only copy.
 pub fn source_storage(source: &Path, output: &Path) -> SourceStorage {
-    source_storage_from(source, &freed_folders(output).into_keys().collect())
+    let mut freed = freed_folders(output);
+    freed.retain(|_, folder| !crate::freed_audio(folder).is_empty());
+    source_storage_from(source, &freed)
 }
 
-fn source_storage_from(source: &Path, freed_asins: &HashSet<String>) -> SourceStorage {
+fn is_stale_part(path: &Path) -> bool {
+    has_extension(path, "part")
+        && asin_of(path).is_some()
+        && fs::metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE))
+}
+
+fn source_storage_from(source: &Path, freed: &HashMap<String, PathBuf>) -> SourceStorage {
     let mut storage = SourceStorage::default();
     let mut counted_all = HashSet::new();
     let mut counted_freed = HashSet::new();
@@ -930,7 +949,7 @@ fn source_storage_from(source: &Path, freed_asins: &HashSet<String>) -> SourceSt
                 .sum();
             storage.locked_files += 1;
             storage.locked_bytes = storage.locked_bytes.saturating_add(group_bytes);
-            if asin_of(&path).is_some_and(|a| freed_asins.contains(&a)) {
+            if let Some(folder) = asin_of(&path).and_then(|a| freed.get(&a)) {
                 let freed_bytes: u64 = group
                     .iter()
                     .filter(|p| counted_freed.insert((*p).clone()))
@@ -939,9 +958,9 @@ fn source_storage_from(source: &Path, freed_asins: &HashSet<String>) -> SourceSt
                     .sum();
                 storage.freed_locked_files += 1;
                 storage.freed_locked_bytes = storage.freed_locked_bytes.saturating_add(freed_bytes);
-                storage.freed_inputs.push(path);
+                storage.freed_inputs.push((path, folder.clone()));
             }
-        } else if has_extension(&path, "part") {
+        } else if is_stale_part(&path) {
             let len = fs::metadata(&path).map_or(0, |m| m.len());
             storage.part_files += 1;
             storage.part_bytes = storage.part_bytes.saturating_add(len);
@@ -976,32 +995,49 @@ pub fn locked_for_asin(dir: &Path, asin: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Moves already-freed locked copies (+ sidecars) and stale `.part` files to the OS trash.
+/// Moves already-freed locked copies (+ sidecars) and stale `.part` files to the OS trash. A
+/// locked copy whose freed one is shorter, or can't be read, stays and is listed as an error.
 /// Returns `(trashed_names, errors)`.
 pub fn clean_locked_storage(storage: &SourceStorage) -> (Vec<String>, Vec<String>) {
-    clean_locked_storage_with(storage, trash_locked, |p| {
-        trash::delete(p).map_err(|e| e.to_string())?;
-        Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
-    })
+    clean_locked_storage_with(
+        storage,
+        |p, freed| trash_locked(whole(p, freed)?),
+        |p| {
+            trash::delete(p).map_err(|e| e.to_string())?;
+            Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        },
+    )
 }
 
 /// Like [`clean_locked_storage`], but deletes for good, for a server with no trash.
 pub fn delete_locked_storage(storage: &SourceStorage) -> (Vec<String>, Vec<String>) {
-    clean_locked_storage_with(storage, crate::delete_locked, |p| {
-        fs::remove_file(p).map_err(|e| e.to_string())?;
-        Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
-    })
+    clean_locked_storage_with(
+        storage,
+        |p, freed| crate::delete_locked(whole(p, freed)?),
+        |p| {
+            fs::remove_file(p).map_err(|e| e.to_string())?;
+            Ok(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        },
+    )
+}
+
+fn whole<'a>(locked: &'a Path, freed: &Path) -> Result<&'a Path> {
+    match crate::holds_whole_copy(freed, locked) {
+        Ok(true) => Ok(locked),
+        Ok(false) => Err(format!("kept, no freed copy as long as it in {}", freed.display())),
+        Err(e) => Err(format!("kept: {e}")),
+    }
 }
 
 fn clean_locked_storage_with(
     storage: &SourceStorage,
-    mut trash_book: impl FnMut(&Path) -> Result<Vec<String>>,
+    mut trash_book: impl FnMut(&Path, &Path) -> Result<Vec<String>>,
     mut trash_part: impl FnMut(&Path) -> Result<String>,
 ) -> (Vec<String>, Vec<String>) {
     let mut trashed = Vec::new();
     let mut errors = Vec::new();
-    for path in &storage.freed_inputs {
-        match trash_book(path) {
+    for (path, freed) in &storage.freed_inputs {
+        match trash_book(path, freed) {
             Ok(names) => trashed.extend(names),
             Err(e) => errors.push(format!("{}: {e}", file_name(path))),
         }
@@ -1035,6 +1071,22 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_sort_by_number() {
+        let mut books: Vec<Book> = ["10", "", "2.5", "1", "2", "1-3"]
+            .map(|n| Book {
+                meta: Meta {
+                    sequence: n.into(),
+                    ..Meta::default()
+                },
+                ..Book::default()
+            })
+            .into();
+        sort(&mut books, Sort::Author);
+        let order: Vec<_> = books.iter().map(|b| b.meta.sequence.as_str()).collect();
+        assert_eq!(order, ["1", "2", "2.5", "10", "", "1-3"]);
+    }
 
     #[test]
     fn spots_freed_books_under_other_names() {
@@ -1168,6 +1220,56 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_needs_a_whole_freed_copy() {
+        let dir = std::env::temp_dir().join(format!("bookworm-proof-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (source, book) = (dir.join("in"), dir.join("out/A/T"));
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&book).unwrap();
+        let (locked, freed) = (source.join("B001111111_T.aax"), book.join("T.m4b"));
+        if !crate::merge_tests::tone(&locked, 60) {
+            return;
+        }
+        fs::write(book.join("metadata.opf"), r#"<x opf:scheme="ASIN">B001111111</x>"#).unwrap();
+        let clean = || delete_locked_storage(&source_storage(&source, &dir.join("out")));
+        clean();
+        assert!(locked.exists(), "only an ID");
+        fs::write(&freed, "").unwrap();
+        clean();
+        assert!(locked.exists(), "an empty file");
+        assert!(crate::merge_tests::tone(&freed, 20));
+        let (_, errors) = clean();
+        assert!(locked.exists() && errors.len() == 1, "a short copy: {errors:?}");
+        assert!(crate::merge_tests::tone(&freed, 60));
+        clean();
+        assert!(!locked.exists(), "a whole copy");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_old_partial_books_are_stale() {
+        let dir = std::env::temp_dir().join(format!("bookworm-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        for (name, old) in [
+            ("B003333333_Old.part", true),
+            ("B003333333_Now.part", false),
+            ("video.mp4.part", true),
+        ] {
+            let file = fs::File::create(dir.join(name)).unwrap();
+            if old {
+                file.set_modified(day_ago).unwrap();
+            }
+        }
+        assert_eq!(
+            source_storage(&dir, &dir.join("out")).parts,
+            [dir.join("B003333333_Old.part")]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn source_storage_and_cleanup_distinguish_freed_unfreed_and_parts() {
         let dir = std::env::temp_dir().join(format!("bookworm-storage-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1184,14 +1286,20 @@ mod tests {
         fs::write(&part, vec![b'p'; 50]).unwrap();
         fs::write(&plain, vec![b'm'; 300]).unwrap();
 
-        let mut freed = HashSet::new();
-        freed.insert("B001111111".into());
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+        let freed = HashMap::from([("B001111111".to_owned(), dir.join("out"))]);
         let st = source_storage_from(&dir, &freed);
         assert_eq!(st.locked_files, 2);
         assert_eq!(st.locked_bytes, 325);
         assert_eq!(st.freed_locked_files, 1);
         assert_eq!(st.freed_locked_bytes, 125);
-        assert_eq!(st.freed_inputs, vec![freed_aaxc.clone()]);
+        assert_eq!(st.freed_inputs, vec![(freed_aaxc.clone(), dir.join("out"))]);
         assert_eq!(st.part_files, 1);
         assert_eq!(st.part_bytes, 50);
         assert_eq!(st.cleanable_files(), 2);
@@ -1201,7 +1309,7 @@ mod tests {
 
         let (trashed, errs) = clean_locked_storage_with(
             &st,
-            |p| {
+            |p, _| {
                 fs::remove_file(p).map_err(|e| e.to_string())?;
                 fs::remove_file(p.with_extension("voucher")).map_err(|e| e.to_string())?;
                 Ok(vec!["B001111111_Freed.aaxc".into(), "B001111111_Freed.voucher".into()])
