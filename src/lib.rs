@@ -538,7 +538,8 @@ fn tags(meta: &Meta) -> Vec<String> {
 }
 
 /// Cover and text files that Audiobookshelf picks up from the book's folder.
-/// Returns the cover, if the book has one.
+/// Returns the cover, if the book has one. The metadata.opf comes last, in [`convert`]: its
+/// ASIN marks the book as freed.
 fn sidecars(dir: &Path, input: &Path, source: &str, key: &[String], meta: &Meta) -> Option<PathBuf> {
     for (i, pdf) in companion_pdfs(input).iter().enumerate() {
         let name = if i == 0 {
@@ -548,7 +549,6 @@ fn sidecars(dir: &Path, input: &Path, source: &str, key: &[String], meta: &Meta)
         };
         let _ = fs::copy(pdf, dir.join(name));
     }
-    let _ = fs::write(dir.join("metadata.opf"), opf(meta));
     for (name, text) in [("desc.txt", &meta.description), ("reader.txt", &meta.narrator)] {
         if !text.is_empty() {
             let _ = fs::write(dir.join(name), text);
@@ -840,7 +840,10 @@ pub fn convert(
             result
         }
     };
-    let done = done.and_then(|()| fs::rename(&part, &target).map_err(|e| e.to_string()));
+    let done = done.and_then(|()| {
+        let _ = fs::write(dir.join("metadata.opf"), opf(&meta));
+        fs::rename(&part, &target).map_err(|e| e.to_string())
+    });
     if done.is_err() {
         let _ = if split {
             fs::remove_dir_all(&part)
@@ -852,7 +855,7 @@ pub fn convert(
     done?;
     let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
     if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
-        return Ok(match missing_audio(&target, split, info.seconds) {
+        return Ok(match missing_audio(&target, info.seconds) {
             Ok(None) => with_trash(line, input, options.delete_locked),
             Ok(Some(gap)) => format!("{line}; kept locked copy: the new one is {gap:.0} s shorter"),
             Err(e) => format!("{line}; kept locked copy: {e}"),
@@ -891,19 +894,54 @@ fn verified_output(target: &Path, split: bool, ext: &str) -> bool {
 
 /// How many seconds a conversion lacks against its source, if more than rounding explains:
 /// ffmpeg still succeeds on a download that was cut short.
-fn missing_audio(target: &Path, split: bool, seconds: f64) -> Result<Option<f64>> {
-    let files = if split {
-        let entries = fs::read_dir(target).map_err(|e| e.to_string())?;
-        entries.flatten().map(|e| e.path()).collect()
+fn missing_audio(target: &Path, seconds: f64) -> Result<Option<f64>> {
+    let gap = seconds - audio_seconds(target)?;
+    let files = if target.is_dir() {
+        fs::read_dir(target).map_or(0, Iterator::count)
     } else {
-        vec![target.to_path_buf()]
+        1
     };
-    let mut found = 0.0;
-    for file in &files {
-        found += probe(file)?.seconds;
+    Ok((gap > 5.0 + 0.1 * files as f64).then_some(gap))
+}
+
+/// The length of a freed copy: one file, or a folder of chapters.
+fn audio_seconds(target: &Path) -> Result<f64> {
+    if !target.is_dir() {
+        return Ok(probe(target)?.seconds);
     }
-    let gap = seconds - found;
-    Ok((gap > 5.0 + 0.1 * files.len() as f64).then_some(gap))
+    fs::read_dir(target)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| Ok(probe(&e.path())?.seconds))
+        .sum()
+}
+
+/// Whether `folder` holds a complete freed copy of `locked`: one audio file, or one folder of
+/// chapters, as long as the original.
+pub(crate) fn holds_whole_copy(folder: &Path, locked: &Path) -> Result<bool> {
+    let seconds = probe(locked)?.seconds;
+    if seconds <= 0.0 {
+        return Err("its length can't be read".into());
+    }
+    Ok(freed_audio(folder)
+        .iter()
+        .any(|target| matches!(missing_audio(target, seconds), Ok(None))))
+}
+
+/// The freed copies in a book's folder: audio files, and `chapters-*` folders with audio in them.
+pub(crate) fn freed_audio(folder: &Path) -> Vec<PathBuf> {
+    ["m4b", "mp3"]
+        .iter()
+        .flat_map(|ext| {
+            fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(move |p| has_extension(p, ext) && verified_output(p, false, ext))
+                .chain(Some(folder.join(format!("chapters-{ext}"))).filter(|p| verified_output(p, true, ext)))
+        })
+        .collect()
 }
 
 /// `line` with the outcome of the second copy, if one is set up.
@@ -964,7 +1002,7 @@ fn mirror(from: &Path, to: &Path) -> Result<usize> {
         let (src, dest) = (entry.path(), to.join(&name));
         // Unfinished work and our own temporary files stay behind.
         let text = name.to_string_lossy();
-        if text.starts_with('.') || text.ends_with(".part") || text.ends_with(".ffmeta") {
+        if text.starts_with('.') || text.ends_with(".part") || text.ends_with(".old") || text.ends_with(".ffmeta") {
             continue;
         }
         if kind.is_dir() {
@@ -986,7 +1024,8 @@ fn mirror(from: &Path, to: &Path) -> Result<usize> {
 }
 
 /// Converts a book again over its freed copy: after fixing its details, to change format or
-/// to pick up chapter fixes. The old copy is set aside and only removed once the new one is done.
+/// to pick up chapter fixes. The old copy is set aside and only removed once the new one is done
+/// and isn't cut short beside it.
 pub fn rebust(
     input: &Path,
     out: &Path,
@@ -995,14 +1034,16 @@ pub fn rebust(
     known: &Meta,
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<String> {
-    let meta = known.clone().or(&probe(input)?.meta);
+    let info = probe(input)?;
+    let meta = known.clone().or(&info.meta);
     let dir = book_dir(out, &options.template, &meta);
     let ext = if options.mp3 { "mp3" } else { "m4b" };
     let mut moved = Vec::new();
-    for old in [
+    let targets = [
         dir.join(format!("{}.{ext}", file_stem(options, &meta))),
         dir.join(format!("chapters-{ext}")),
-    ] {
+    ];
+    for old in targets.clone() {
         if old.exists() {
             let mut aside = old.clone().into_os_string();
             aside.push(".old");
@@ -1012,7 +1053,20 @@ pub fn rebust(
             moved.push((old, aside));
         }
     }
-    let result = convert(input, out, activation, options, known, progress);
+    let had = moved
+        .iter()
+        .filter_map(|(_, aside)| audio_seconds(aside).ok())
+        .fold(0.0, f64::max);
+    let mut result = convert(input, out, activation, options, known, progress);
+    if result.is_ok()
+        && let Some(new) = targets.iter().find(|t| t.exists())
+        && let Some(gap) = missing_audio(new, had.min(info.seconds)).unwrap_or(Some(had))
+    {
+        let _ = fs::remove_dir_all(new).or_else(|_| fs::remove_file(new));
+        result = Err(format!(
+            "the new copy came out {gap:.0} s shorter, so the old one stays; the locked file may be cut short"
+        ));
+    }
     for (old, aside) in moved {
         let _ = if result.is_ok() {
             fs::remove_dir_all(&aside).or_else(|_| fs::remove_file(&aside))
@@ -1890,6 +1944,88 @@ mod merge_tests {
                 assert_eq!(!input.exists(), deleted, "split {split}: {line:?}");
             }
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A tone of `seconds` with its index at the front, so a cut-short copy still opens.
+    pub(crate) fn tone(path: &Path, seconds: u32) -> bool {
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("sine=duration={seconds}"))
+            .args(["-c:a", "aac", "-movflags", "+faststart", "-metadata", "title=T"])
+            .args(["-metadata", "artist=A", "-f", "mp4"])
+            .arg(path)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn a_shorter_redo_keeps_the_old_copy() {
+        let dir = std::env::temp_dir().join(format!("bookworm-redo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (input, out, copies) = (dir.join("Book.aax"), dir.join("out"), dir.join("copies"));
+        if !tone(&input, 60) {
+            return;
+        }
+        let options = Options {
+            copy_to: copies.display().to_string(),
+            ..Options::default()
+        };
+        let known = Meta {
+            asin: "B000000001".into(),
+            ..Meta::default()
+        };
+        convert(&input, &out, Some("00000000"), &options, &known, &|_| true).unwrap();
+        let book = book_dir(&out, &options.template, &known.clone().or(&probe(&input).unwrap().meta));
+        let target = book.join("T.m4b");
+        rebust(&input, &out, Some("00000000"), &options, &known, &|_| true).unwrap();
+        assert!(probe(&target).unwrap().seconds > 59.0);
+
+        let whole = fs::read(&input).unwrap();
+        fs::write(&input, &whole[..whole.len() / 2]).unwrap();
+        let redo = rebust(&input, &out, Some("00000000"), &options, &known, &|_| true);
+        assert!(redo.is_err(), "{redo:?}");
+        assert!(probe(&target).unwrap().seconds > 59.0);
+        let left = |d: &Path| {
+            all_names(d)
+                .into_iter()
+                .filter(|n| n.ends_with(".old"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((left(&out), left(&copies)), (vec![], vec![]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn all_names(dir: &Path) -> Vec<String> {
+        let mut names = Vec::new();
+        for path in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            names.push(path.display().to_string());
+            if path.is_dir() {
+                names.extend(all_names(&path));
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn a_failed_run_leaves_no_id_behind() {
+        let dir = std::env::temp_dir().join(format!("bookworm-noid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (input, out) = (dir.join("Book.aax"), dir.join("out"));
+        if !tone(&input, 30) {
+            return;
+        }
+        let options = Options::default();
+        let known = Meta {
+            asin: "B000000001".into(),
+            ..Meta::default()
+        };
+        let book = book_dir(&out, &options.template, &known.clone().or(&probe(&input).unwrap().meta));
+        fs::create_dir_all(&book).unwrap();
+        assert!(convert(&input, &out, Some("00000000"), &options, &known, &|_| false).is_err());
+        assert_eq!(read_asin(&book), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
