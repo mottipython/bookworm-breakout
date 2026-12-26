@@ -1014,6 +1014,16 @@ impl Player {
             .and_then(|k| self.positions.get(&k).copied())
             .unwrap_or(0.0);
         self.restart(start.unwrap_or(resume))?;
+        if let Some(t) = &self.track
+            && let Some(entry) = self.entries.get(t.entry)
+        {
+            for other in (0..entry.files.len()).filter(|f| *f != t.file) {
+                self.positions.remove(&entry.key(other));
+            }
+            if t.file < entry.files.len() {
+                self.positions.insert(entry.key(t.file), t.offset);
+            }
+        }
         self.sync_chapter_sleep();
         if let Some((_, player)) = &self.device {
             player.play();
@@ -2103,7 +2113,15 @@ fn probe_book(
 }
 
 fn entry_saved_spot(positions: &HashMap<String, f64>, entry: &Entry) -> Option<(usize, f64)> {
-    let file = (0..entry.files.len()).rposition(|f| positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0))?;
+    let files = 0..entry.files.len();
+    let file = files
+        .clone()
+        .rposition(|f| positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0))
+        .or_else(|| {
+            files
+                .clone()
+                .rposition(|f| f > 0 && positions.contains_key(&entry.key(f)))
+        })?;
     let secs = *positions.get(&entry.key(file))?;
     Some((file, secs))
 }
@@ -2463,6 +2481,21 @@ mod tests {
         let loading = player.loading.take().unwrap();
         let loaded = loading.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
         assert_eq!((loaded.file, loaded.start), (1, None));
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn jumping_back_to_an_earlier_file_moves_the_saved_spot() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let book = entry("B000000001", &["1.m4b", "2.m4b", "3.m4b"]);
+        let mut player = playing(vec![book], &[100.0; 3]);
+        player.positions.insert("asin:B000000001#2".into(), 50.0);
+        player.open_file(0, Some(30.0)).unwrap();
+        assert_eq!(entry_saved_spot(&player.positions, &player.entries[0]), Some((0, 30.0)));
+        player.open_file(1, Some(0.0)).unwrap();
+        assert_eq!(entry_saved_spot(&player.positions, &player.entries[0]), Some((1, 0.0)));
     }
 
     #[test]
