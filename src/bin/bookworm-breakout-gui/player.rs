@@ -285,6 +285,8 @@ pub struct Player {
     offer: Option<f64>,
     pushed: f64,
     pushed_at: Instant,
+    /// The last spot on its way to Audible; true once it got there.
+    sending: Option<std::thread::JoinHandle<bool>>,
     /// Background ffprobe/cover load for a newly clicked book.
     loading: Option<mpsc::Receiver<Result<LoadedTrack, String>>>,
     /// Scroll the chapter list to the playing chapter on the next frame.
@@ -625,6 +627,7 @@ impl Player {
             offer: None,
             pushed: -1.0,
             pushed_at: Instant::now(),
+            sending: None,
             loading: None,
             media: None,
         }
@@ -914,15 +917,17 @@ impl Player {
     }
 
     /// Sends the spot to Audible in the background: now if `force`, else at most every two minutes.
-    fn push(&mut self, force: bool) -> Option<std::thread::JoinHandle<()>> {
-        let (asin, spot) = self.book_spot()?;
+    fn push(&mut self, force: bool) {
+        let done = self.sending.take_if(|job| job.is_finished());
+        if done.is_some_and(|job| !job.join().unwrap_or(false)) {
+            self.pushed = -1.0;
+        }
+        let Some((asin, spot)) = self.book_spot() else { return };
         if !self.may_push(force, spot) {
-            return None;
+            return;
         }
         (self.pushed, self.pushed_at) = (spot, Instant::now());
-        Some(std::thread::spawn(move || {
-            let _ = crate::spot::send(&asin, spot);
-        }))
+        self.sending = Some(std::thread::spawn(move || crate::spot::send(&asin, spot).is_ok()));
     }
 
     fn save_bookmarks(&self) {
@@ -2127,7 +2132,8 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.save();
-        if let Some(job) = self.push(true) {
+        self.push(true);
+        if let Some(job) = self.sending.take() {
             let _ = job.join();
         }
     }
@@ -2661,6 +2667,34 @@ mod tests {
         assert_eq!(player.track.as_ref().unwrap().file, 1);
         assert_eq!(player.paused, Some(PauseReason::Sleep));
         assert!(player.sleep == Sleep::Off);
+    }
+
+    #[test]
+    fn closing_waits_for_the_spot_on_its_way_to_audible() {
+        let sent = Arc::new(AtomicBool::new(false));
+        let flag = sent.clone();
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        player.sending = Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+            true
+        }));
+        drop(player);
+        assert!(sent.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_spot_that_did_not_reach_audible_is_sent_again() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        player.pushed = 600.0;
+        let job = std::thread::spawn(|| false);
+        while !job.is_finished() {
+            std::thread::yield_now();
+        }
+        player.sending = Some(job);
+        player.push(true);
+        (player.sync, player.answered) = (true, true);
+        assert!(player.may_push(true, 600.0));
     }
 
     #[test]
