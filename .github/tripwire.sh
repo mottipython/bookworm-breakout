@@ -14,13 +14,17 @@ files=(
   src/audible/activation_bytes.py
 )
 current() {
+  local f hash
   for f in "${files[@]}"; do
-    hash=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/mkb79/audible/contents/$f" | sha256sum | cut -d' ' -f1)
+    hash=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/mkb79/audible/contents/$f" | sha256sum | cut -d' ' -f1) || return 1
     echo "$hash  $f"
   done
 }
 case "${1:-}" in
   update) current >tripwire.sha256 ;;
-  check) diff <(current) tripwire.sha256 | sed -n 's/^< [0-9a-f]*  //p' ;;
+  check)
+    now=$(current)
+    # diff exits 1 when something changed, which is the news and not a failure.
+    { diff <(echo "$now") tripwire.sha256 || [ $? = 1 ]; } | sed -n 's/^< [0-9a-f]*  //p' ;;
   *) echo "usage: $0 update|check" >&2; exit 2 ;;
 esac
