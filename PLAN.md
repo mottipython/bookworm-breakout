@@ -282,4 +282,5 @@ check runs the helper with no display and expects exit 2, and checks it finds `l
   panicked in xkbcommon-dl on v1.7.0) and the release smoke-tests it offline on debian:12 and ubuntu:22.04.
 - `report::scrub` keeps whole words up to 300 characters, so scrubbing twice equals scrubbing once (weekly fuzz crash).
 - Not in the repo: CI's `test (macos-latest)` and the release's arm64 Mac jobs get cancelled when GitHub has no
-  macOS arm64 runner free ("not acquired by Runner"); re-run later.
+  macOS arm64 runner free ("not acquired by Runner"). A tagged release no longer waits on them: `release.yml` publishes
+  without the Mac files, and running it by hand with the tag adds them later.
