@@ -1170,7 +1170,6 @@ impl Player {
             return Ok(());
         };
         let paused = player.is_paused() && !player.empty();
-        player.clear();
         *player = rodio::Player::connect_new(sink.mixer());
         if paused {
             player.pause();
