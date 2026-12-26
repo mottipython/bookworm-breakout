@@ -51,6 +51,7 @@ jobs:
           ls /tmp/rpms/*.rpm
       - name: Build the metadata
         run: |
+          mkdir -p /tmp/out
           createrepo_c --general-compress-type=gz \
             --baseurl "https://github.com/$GH_REPO/releases/download/$TAG/" -o /tmp/out /tmp/rpms
           rm -rf docs/rpm/repodata
