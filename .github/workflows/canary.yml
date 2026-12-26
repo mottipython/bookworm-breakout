@@ -35,23 +35,25 @@ jobs:
       issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      AUDIBLE_CANARY_AUTH: ${{ secrets.AUDIBLE_CANARY_AUTH }}
+      HAS_AUTH: ${{ secrets.AUDIBLE_CANARY_AUTH != '' }}
       CANARY_ASIN: ${{ vars.CANARY_ASIN }}
     steps:
       - name: Skip without the secret
-        if: env.AUDIBLE_CANARY_AUTH == ''
+        if: env.HAS_AUTH != 'true'
         run: 'echo "::notice::canary skipped, no AUDIBLE_CANARY_AUTH secret"'
       - uses: actions/checkout@v7
-        if: env.AUDIBLE_CANARY_AUTH != ''
+        if: env.HAS_AUTH == 'true'
       - name: System libraries
-        if: env.AUDIBLE_CANARY_AUTH != ''
+        if: env.HAS_AUTH == 'true'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libwebkit2gtk-4.1-dev libasound2-dev ffmpeg
       - uses: dtolnay/rust-toolchain@stable
-        if: env.AUDIBLE_CANARY_AUTH != ''
+        if: env.HAS_AUTH == 'true'
       - uses: Swatinem/rust-cache@v2
-        if: env.AUDIBLE_CANARY_AUTH != ''
+        if: env.HAS_AUTH == 'true'
       - name: Run the canary
-        if: env.AUDIBLE_CANARY_AUTH != ''
+        if: env.HAS_AUTH == 'true'
+        env:
+          AUDIBLE_CANARY_AUTH: ${{ secrets.AUDIBLE_CANARY_AUTH }}
         run: |
           umask 077
           auth=$(mktemp)
@@ -64,7 +66,7 @@ jobs:
           grep -E '^(canary|test )' canary.log || true
           exit $status
       - name: Open, update or close the canary issue
-        if: always() && env.AUDIBLE_CANARY_AUTH != ''
+        if: always() && env.HAS_AUTH == 'true'
         run: |
           existing=$(gh issue list --label canary --state open --json number --jq '.[0].number // empty')
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -81,7 +83,7 @@ jobs:
             gh issue create --title "Audible canary failed" --label canary --body "$body"
           fi
       - name: Push the alert to the owner's phone
-        if: failure() && env.AUDIBLE_CANARY_AUTH != ''
+        if: failure() && env.HAS_AUTH == 'true'
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |

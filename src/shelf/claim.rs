@@ -48,7 +48,11 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     let audio = entries
         .iter()
         .any(|p| p.is_file() && (has_extension(p, "m4b") || has_extension(p, "mp3")));
-    if audio && read_asin(dir).is_none() {
+    // The chapters of a split book belong to the folder above.
+    let chapters = dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("chapters-"));
+    if audio && read_asin(dir).is_none() && !(chapters && dir.parent().and_then(read_asin).is_some()) {
         found.push(dir.to_path_buf());
     }
     if depth > 0 {
@@ -99,7 +103,13 @@ pub fn claim(folder: &Path, meta: &Meta) -> Result<()> {
     if let Some(asin) = read_asin(folder) {
         return Err(format!("{} already belongs to {asin}", folder.display()));
     }
-    fs::write(folder.join("metadata.opf"), opf(meta)).map_err(|e| format!("{}: {e}", folder.display()))
+    let file = folder.join("metadata.opf");
+    let failed = |e| format!("{}: {e}", folder.display());
+    if file.exists() {
+        // Another program's, such as Calibre's.
+        fs::rename(&file, crate::audible::free_name(&folder.join("metadata.opf.bak"))).map_err(failed)?;
+    }
+    fs::write(file, opf(meta)).map_err(failed)
 }
 
 #[cfg(test)]
@@ -137,6 +147,9 @@ mod tests {
         fs::write(out.join("Neal Stephenson/Anathem/x.m4b"), "").unwrap();
         fs::write(out.join("Neal Stephenson/Anathem/metadata.opf"), opf(&books[1].meta)).unwrap();
         fs::create_dir_all(out.join("Neal Stephenson/Seveneves Partial")).unwrap();
+        fs::create_dir_all(out.join("Neal Stephenson/Anathem/chapters-m4b")).unwrap();
+        fs::write(out.join("Neal Stephenson/Anathem/chapters-m4b/001.m4b"), "").unwrap();
+        fs::write(out.join("Neal Stephenson/Seveneves Part 1/metadata.opf"), "Calibre's").unwrap();
         fs::write(out.join("Loose.m4b"), "").unwrap();
 
         let found = unclaimed(&books, &out, "{author}/{title}");
@@ -164,6 +177,8 @@ mod tests {
         assert_eq!(part.title, "Seveneves Part 1");
         claim(&found[1].folder, &part).unwrap();
         assert_eq!(read_asin(&found[1].folder).as_deref(), Some("P000000001"));
+        let kept = fs::read_to_string(found[1].folder.join("metadata.opf.bak")).unwrap();
+        assert_eq!(kept, "Calibre's");
         assert!(
             claim(&found[1].folder, &books[1].meta).is_err(),
             "never overwrites an ID"

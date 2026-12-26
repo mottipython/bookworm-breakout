@@ -1553,6 +1553,31 @@ fn open(key: &[u8; 32], file: &[u8]) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 
+/// Reads a JSON file of the user's. `None` if there is none; one that can't be parsed is copied to
+/// `.bad` beside it first, as the next save replaces it.
+pub(crate) fn read_saved<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) => {
+            eprintln!("{}: {e}; kept as .bad", path.display());
+            write_private(&free_name(&path.with_extension("bad")), &bytes).map_err(std::io::Error::other)?;
+            Ok(None)
+        }
+    }
+}
+
+/// The path, or a numbered one beside it if something is already there.
+pub(crate) fn free_name(path: &Path) -> PathBuf {
+    let numbered = (2..).map(|n| PathBuf::from(format!("{}{n}", path.display())));
+    let mut names = std::iter::once(path.to_owned()).chain(numbered);
+    names.find(|p| !p.exists()).unwrap_or_else(|| path.to_owned())
+}
+
 /// Writes through a `.part` made owner-only from the start, so the file is never half written or readable by others.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
@@ -1567,6 +1592,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&part).map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     fs::rename(&part, path).map_err(|e| e.to_string())
 }
@@ -1580,6 +1606,22 @@ mod tests {
     fn refreshes_the_access_token() {
         let token = Client::stored().unwrap().access_token().unwrap();
         assert!(token.starts_with("Atna|"), "unexpected token shape");
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("bookworm-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("marks.json");
+        assert_eq!(read_saved::<Vec<u8>>(&file).unwrap(), None);
+        fs::write(&file, "[1, 2").unwrap();
+        assert_eq!(read_saved::<Vec<u8>>(&file).unwrap(), None);
+        write_private(&file, b"[3]").unwrap();
+        assert_eq!(read_saved::<Vec<u8>>(&file).unwrap(), Some(vec![3]));
+        assert_eq!(fs::read_to_string(dir.join("marks.bad")).unwrap(), "[1, 2");
+        // A file that is there but can't be read is an error, not an empty one.
+        assert!(read_saved::<Vec<u8>>(&dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

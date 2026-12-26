@@ -57,9 +57,8 @@ impl App {
                 && let Some(book) = self.books.iter().find(|b| b.freed)
             {
                 let (asin, title) = (book.asin.clone(), book.meta.title.clone());
-                self.player.sync = false;
+                (self.player.sync, self.player.hold) = (false, true);
                 self.player.open_book(ctx, &self.output, &asin, &title, &mut self.log);
-                self.player.pause();
             }
         }
         // Covers and the player load in the background; give them time to land.

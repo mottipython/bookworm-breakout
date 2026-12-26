@@ -314,7 +314,7 @@ impl App {
     /// Runs one job at a time off the UI thread, guarding shelf/download state against the tray watcher.
     pub fn locked_job(&mut self, ctx: &egui::Context, work: impl FnOnce(&Send) + std::marker::Send + 'static) {
         self.job(ctx, move |send| {
-            let Some(_lock) = background::WorkerLock::acquire() else {
+            let Some(_lock) = bookworm_breakout::shelf::lock::WorkerLock::acquire() else {
                 send.log("The background watcher is busy right now. Try again in a moment.");
                 return;
             };
@@ -1331,6 +1331,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs before every `ui`, and on its own while the window is minimized or covered. A texture
+    /// loaded then never reaches the screen, so messages wait for `ui`.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.player.tick(ctx, &mut self.log);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.receive(ui.ctx());
         if !self.started {
@@ -1360,7 +1366,6 @@ impl eframe::App for App {
         egui::Panel::bottom("status")
             .frame(bar)
             .show_inside(ui, |ui| self.status(ui));
-        self.player.tick(ui.ctx(), &mut self.log);
         let audio_changed = self.player.speed() != self.saved.speed
             || self.player.volume() != self.saved.volume
             || self.player.sync != self.saved.sync_positions;
@@ -1370,6 +1375,11 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(bar).show_inside(ui, |ui| {
             if self.tab == Tab::Listen {
                 self.player.ui(ui, &self.output, &mut self.log);
+                return;
+            }
+            // The job that waits for the sign-in window keeps the app busy; its two buttons must work.
+            if self.in_window && self.tab == Tab::Setup {
+                self.sign_in(ui);
                 return;
             }
             ui.add_enabled_ui(!self.busy, |ui| match self.tab {

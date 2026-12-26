@@ -4,12 +4,18 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Only build the Mac files and add them to this existing release, such as v1.7.1"
+        type: string
+        required: false
 
 permissions:
   contents: write
 
 jobs:
   linux:
+    if: ${{ !inputs.tag }}
     strategy:
       matrix:
         runner: [ubuntu-22.04, ubuntu-22.04-arm]
@@ -43,6 +49,7 @@ jobs:
           path: dist/*
 
   appimage:
+    if: ${{ !inputs.tag }}
     strategy:
       matrix:
         runner: [ubuntu-22.04, ubuntu-22.04-arm]
@@ -54,13 +61,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: packaging/fetch-ffmpeg.sh linux target/ffmpeg
       - run: cargo build --release
+      - name: Libraries the AppImage carries (winit and xkbcommon load them at run time)
+        run: sudo apt-get install -y patchelf libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libxcursor1 libxrandr2 libxi6 libxrender1 libxfixes3 libwayland-cursor0 libwayland-egl1
       - run: packaging/linux/appimage.sh target/ffmpeg
+      - name: The AppImage starts offline on bare Debian 12 and Ubuntu 22.04 (as in the AppImage catalog test; ALSA is on the excludelist, so the host brings it)
+        run: |
+          for image in debian:12 ubuntu:22.04; do
+            printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb xauth libgl1 libegl1 libasound2 >/dev/null\n' "$image" |
+              docker build -q -t "smoke-$image" -
+            docker run --rm --network none -v "$PWD/dist:/dist:ro" -v "$PWD/packaging/linux/appimage-smoke.sh:/smoke.sh:ro" \
+              "smoke-$image" sh /smoke.sh "/dist/Bookworm_Breakout-$(uname -m).AppImage"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: appimage-${{ matrix.runner }}
           path: dist/*.AppImage
 
   windows:
+    if: ${{ !inputs.tag }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -100,6 +118,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -124,9 +144,19 @@ jobs:
         with:
           name: macos-${{ matrix.target }}
           path: dist/*
+      - name: Add to the existing release
+        if: inputs.tag
+        run: gh release upload "$TAG" dist/*.dmg dist/*.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
+    # GitHub sometimes has no Mac to spare. The release goes out without the Mac files then;
+    # run this workflow with the tag to add them later.
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/') && needs.linux.result == 'success' &&
+      needs.appimage.result == 'success' && needs.windows.result == 'success'
     needs: [linux, appimage, windows, macos]
     runs-on: ubuntu-latest
     steps:
@@ -139,6 +169,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   dnf-repo:
+    # Without always(), a failed Mac job further up would skip this too.
+    if: always() && needs.publish.result == 'success'
     needs: publish
     uses: ./.github/workflows/dnf-repo.yml
     with:

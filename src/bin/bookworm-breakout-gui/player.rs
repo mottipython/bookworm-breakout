@@ -136,6 +136,8 @@ struct Track {
     lengths: Vec<f64>,
     chapters: Vec<Mark>,
     cover: Option<egui::TextureHandle>,
+    /// The cover until the window is on screen to take it.
+    new_cover: Option<egui::ColorImage>,
     /// Audible's id for the book, if we know it.
     asin: Option<String>,
 }
@@ -157,7 +159,7 @@ impl Track {
 }
 
 struct LoadedTrack {
-    entry: usize,
+    files: Vec<PathBuf>,
     file: usize,
     start: Option<f64>,
     lengths: Vec<f64>,
@@ -178,6 +180,9 @@ enum Sleep {
 }
 
 const SLEEP_FADE_SECS: f32 = 10.0;
+
+/// How often a spot goes to Audible, and how long to wait before asking it again.
+const ASK_EVERY: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PauseReason {
@@ -258,8 +263,8 @@ pub struct Player {
     bookmarks: HashMap<String, Vec<Bookmark>>,
     /// Draft note entered beside the Bookmark button.
     bookmark_note: String,
-    /// Currently edited bookmark note: `(file_key, index, text)`.
-    editing_mark: Option<(String, usize, String)>,
+    /// Currently edited bookmark note: `(file_key, bookmark, text)`.
+    editing_mark: Option<(String, Bookmark, String)>,
     /// Cloud Audible annotations fetch in flight for `(asin, ...)`.
     notes_job: Option<NotesRx>,
     /// Per-book preferred speed.
@@ -273,12 +278,19 @@ pub struct Player {
     hiccup: Arc<AtomicBool>,
     /// Share positions with Audible.
     pub sync: bool,
+    /// Opens books paused and saves no spots, for the screenshot run.
+    pub hold: bool,
     /// Audible's answer to "where was I?", on its way.
-    remote: Option<mpsc::Receiver<Option<f64>>>,
+    remote: Option<mpsc::Receiver<Result<Option<f64>, String>>>,
+    asked_at: Option<Instant>,
+    /// Audible has answered for this book, so our spot may replace the one it has.
+    answered: bool,
     /// A later spot Audible knows about, offered to the listener.
     offer: Option<f64>,
     pushed: f64,
     pushed_at: Instant,
+    /// The last spot on its way to Audible; true once it got there.
+    sending: Option<std::thread::JoinHandle<bool>>,
     /// Background ffprobe/cover load for a newly clicked book.
     loading: Option<mpsc::Receiver<Result<LoadedTrack, String>>>,
     /// Scroll the chapter list to the playing chapter on the next frame.
@@ -287,24 +299,35 @@ pub struct Player {
     media: Option<media::Media>,
 }
 
+/// A file in the settings folder; tests get a folder of their own.
+fn saved_file(name: &str) -> PathBuf {
+    let dir = if cfg!(test) {
+        let id = (std::process::id(), std::thread::current().id());
+        std::env::temp_dir().join(format!("bookworm-player-{id:?}"))
+    } else {
+        crate::config_dir()
+    };
+    dir.join(name)
+}
+
 fn bookmarks_file() -> PathBuf {
-    crate::config_dir().join("bookmarks")
+    saved_file("bookmarks")
 }
 
 fn positions_file() -> PathBuf {
-    crate::config_dir().join("positions")
+    saved_file("positions")
 }
 
 fn speeds_file() -> PathBuf {
-    crate::config_dir().join("speeds")
+    saved_file("speeds")
 }
 
 fn queue_file() -> PathBuf {
-    crate::config_dir().join("queue")
+    saved_file("queue")
 }
 
 fn voices_file() -> PathBuf {
-    crate::config_dir().join("voices")
+    saved_file("voices")
 }
 
 fn load_level_voices() -> bool {
@@ -553,11 +576,21 @@ fn prune_queue_items(queue: &mut Vec<QueueItem>, output: &Path) -> bool {
         .into_iter()
         .map(|(asin, _)| asin)
         .collect();
-    let before = queue.len();
-    queue.retain(|item| match &item.asin {
+    let there = |item: &QueueItem| match &item.asin {
         Some(asin) => freed.contains(asin),
         None => item.path.as_ref().is_some_and(|p| p.is_file()),
-    });
+    };
+    if queue.iter().all(there) {
+        return false;
+    }
+    let mut shelf = Vec::new();
+    scan(output, 5, &mut shelf);
+    // Nothing at all is more likely a drive that isn't mounted than a shelf thrown away.
+    if freed.is_empty() && shelf.is_empty() {
+        return false;
+    }
+    let before = queue.len();
+    queue.retain(|item| there(item) || shelf.iter().any(|e| item.matches(e)));
     queue.len() != before
 }
 
@@ -602,10 +635,14 @@ impl Player {
             find_current: false,
             hiccup: Arc::new(AtomicBool::new(false)),
             sync: true,
+            hold: false,
             remote: None,
+            asked_at: None,
+            answered: false,
             offer: None,
             pushed: -1.0,
             pushed_at: Instant::now(),
+            sending: None,
             loading: None,
             media: None,
         }
@@ -675,19 +712,29 @@ impl Player {
                 })
             })
             .flatten();
+        if self.track.is_some() {
+            self.save();
+        }
         self.entries.clear();
         scan(root, 5, &mut self.entries);
         self.scanned_from = Some(root.to_path_buf());
         if let Some((asin, first_file)) = active_id {
-            let matched = self.entries.iter().position(|e| {
-                asin.as_ref().is_some_and(|a| e.asin.as_ref() == Some(a))
-                    || first_file.as_ref().is_some_and(|f| e.files.first() == Some(f))
-            });
+            // The file first: a whole and a split copy of one book share an ASIN.
+            let by_file = self
+                .entries
+                .iter()
+                .position(|e| first_file.is_some() && e.files.first() == first_file.as_ref());
+            let matched = by_file
+                .or_else(|| self.entries.iter().position(|e| asin.is_some() && e.asin == asin))
+                .filter(|&i| {
+                    let files = self.entries[i].files.len();
+                    self.track.as_ref().is_some_and(|t| t.lengths.len() == files)
+                });
             if let Some(idx) = matched
                 && let Some(t) = &mut self.track
             {
                 t.entry = idx;
-            } else if matched.is_none() {
+            } else {
                 self.track = None;
                 self.loading = None;
                 if let Some((sink, player)) = &mut self.device {
@@ -822,6 +869,9 @@ impl Player {
     }
 
     fn write_positions(&mut self) {
+        if self.hold {
+            return;
+        }
         let text: String = self
             .positions
             .iter()
@@ -833,6 +883,9 @@ impl Player {
 
     /// Writes the current spot to disk.
     fn save(&mut self) {
+        if self.hold {
+            return;
+        }
         if let Some(t) = &self.track
             && t.active
             && let Some(key) = self.file_key()
@@ -856,24 +909,49 @@ impl Player {
         Some((t.asin.clone()?, t.before(t.file) + self.position()))
     }
 
+    fn may_push(&self, force: bool, spot: f64) -> bool {
+        let due = force || self.pushed_at.elapsed() > ASK_EVERY;
+        let pending = self.remote.is_some() || !self.answered;
+        can_push_spot(self.sync, pending, self.offer.is_some(), due, spot, self.pushed)
+    }
+
+    /// Asks Audible where you were, and again later if it doesn't answer.
+    fn ask_audible(&mut self, ctx: &egui::Context) {
+        let due = self.asked_at.is_none_or(|at| at.elapsed() > ASK_EVERY);
+        if !self.sync || self.answered || self.remote.is_some() || !due {
+            return;
+        }
+        let Some(asin) = self.track.as_ref().and_then(|t| t.asin.clone()) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::spot::fetch(&asin));
+            ctx.request_repaint();
+        });
+        (self.remote, self.asked_at) = (Some(rx), Some(Instant::now()));
+    }
+
+    fn take_answer(&mut self, answer: Result<Option<f64>, String>) {
+        let Ok(remote) = answer else { return };
+        self.answered = true;
+        let here = self.book_spot().map_or(0.0, |(_, s)| s);
+        self.offer = remote.filter(|remote| *remote > here + 30.0);
+    }
+
     /// Sends the spot to Audible in the background: now if `force`, else at most every two minutes.
-    fn push(&mut self, force: bool) -> Option<std::thread::JoinHandle<()>> {
-        let (asin, spot) = self.book_spot()?;
-        let due = force || self.pushed_at.elapsed() > Duration::from_secs(120);
-        if !can_push_spot(
-            self.sync,
-            self.remote.is_some(),
-            self.offer.is_some(),
-            due,
-            spot,
-            self.pushed,
-        ) {
-            return None;
+    fn push(&mut self, force: bool) {
+        let done = self.sending.take_if(|job| job.is_finished());
+        if done.is_some_and(|job| !job.join().unwrap_or(false)) {
+            self.pushed = -1.0;
+        }
+        let Some((asin, spot)) = self.book_spot() else { return };
+        if !self.may_push(force, spot) {
+            return;
         }
         (self.pushed, self.pushed_at) = (spot, Instant::now());
-        Some(std::thread::spawn(move || {
-            let _ = crate::spot::send(&asin, spot);
-        }))
+        self.sending = Some(std::thread::spawn(move || crate::spot::send(&asin, spot).is_ok()));
     }
 
     fn save_bookmarks(&self) {
@@ -884,6 +962,17 @@ impl Player {
             }
         }
         write_atomic(&bookmarks_file(), &text);
+    }
+
+    fn save_note(&mut self) {
+        let Some((key, edited, text)) = self.editing_mark.take() else {
+            return;
+        };
+        let list = self.bookmarks.get_mut(&key);
+        if let Some(bm) = list.and_then(|l| l.iter_mut().find(|b| **b == edited)) {
+            bm.note = clean_field(&text);
+            self.save_bookmarks();
+        }
     }
 
     fn save_speeds(&self) {
@@ -934,7 +1023,7 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = probe_book(entry, file, start, &files, entry_asin);
+            let result = probe_book(files, file, start, entry_asin);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -942,42 +1031,40 @@ impl Player {
         Ok(())
     }
 
-    fn finish_open(&mut self, ctx: &egui::Context, loaded: LoadedTrack, log: &mut Vec<String>) {
+    /// Where a loaded book is on the shelf now; a rescan may have moved it meanwhile.
+    fn shelf_index(&self, loaded: &LoadedTrack) -> Option<usize> {
+        self.entries.iter().position(|e| e.files == loaded.files)
+    }
+
+    fn finish_open(&mut self, loaded: LoadedTrack, log: &mut Vec<String>) {
+        let Some(entry) = self.shelf_index(&loaded) else {
+            log.push("That book changed on disk while it was opening. Pick it again.".into());
+            return;
+        };
         if let Err(e) = self.connect() {
             log.push(e);
             return;
         }
-        let cover = loaded
-            .cover
-            .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
-        let asin = loaded.asin;
         self.track = Some(Track {
-            entry: loaded.entry,
+            entry,
             file: loaded.file,
             offset: 0.0,
             active: false,
             lengths: loaded.lengths,
             chapters: loaded.chapters,
-            cover,
-            asin: asin.clone(),
+            cover: None,
+            new_cover: loaded.cover,
+            asin: loaded.asin,
         });
-        self.offer = None;
-        self.remote = asin.filter(|_| self.sync).map(|asin| {
-            let (tx, rx) = mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::spot::fetch(&asin).ok().flatten());
-                ctx.request_repaint();
-            });
-            rx
-        });
+        (self.offer, self.remote) = (None, None);
+        (self.answered, self.asked_at) = (false, None);
         self.list = List::Chapters;
         self.chapter_filter.clear();
         self.bookmark_filter.clear();
         self.find_current = true;
         if let Some(book_speed) = self
             .entries
-            .get(loaded.entry)
+            .get(entry)
             .and_then(|e| self.speeds.get(&e.book_key()).copied())
         {
             self.speed = clamp_speed(book_speed);
@@ -986,10 +1073,9 @@ impl Player {
             log.push(e);
             return;
         }
-        if let (Some(t), Some((_, player))) = (&self.track, &self.device) {
+        if let Some(t) = &self.track {
             self.pushed = t.before(t.file) + t.offset;
             self.pushed_at = Instant::now();
-            player.play();
         }
     }
 
@@ -1002,10 +1088,32 @@ impl Player {
             .file_key()
             .and_then(|k| self.positions.get(&k).copied())
             .unwrap_or(0.0);
-        self.restart(start.unwrap_or(resume))?;
+        let mut spot = start.unwrap_or(resume);
+        // Past the end of the first file: saved in a copy that was one whole file.
+        if let Some(t) = &mut self.track
+            && file == 0
+            && spot > t.lengths[0] + 1.0
+        {
+            (t.file, spot) = book_to_file_offset(&t.lengths, spot);
+        }
+        self.restart(spot)?;
+        if let Some(t) = &self.track
+            && let Some(entry) = self.entries.get(t.entry)
+        {
+            for other in (0..entry.files.len()).filter(|f| *f != t.file) {
+                self.positions.remove(&entry.key(other));
+            }
+            if t.file < entry.files.len() {
+                self.positions.insert(entry.key(t.file), t.offset);
+            }
+        }
         self.sync_chapter_sleep();
         if let Some((_, player)) = &self.device {
-            player.play();
+            if self.hold {
+                player.pause();
+            } else {
+                player.play();
+            }
         }
         Ok(())
     }
@@ -1018,20 +1126,18 @@ impl Player {
         let flag = self.hiccup.clone();
         let mut sink = rodio::DeviceSinkBuilder::from_default_device()
             .and_then(|b| {
-                b.with_error_callback(move |_| flag.store(true, Ordering::Relaxed))
-                    .open_stream()
+                b.with_error_callback(move |e| {
+                    if output_lost(e.kind()) {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                })
+                .open_stream()
             })
             .map_err(|e| format!("no sound device: {e}"))?;
         sink.log_on_drop(false);
         let player = rodio::Player::connect_new(sink.mixer());
         self.device = Some((sink, player));
         Ok(())
-    }
-
-    pub fn pause(&self) {
-        if let Some((_, p)) = &self.device {
-            p.pause();
-        }
     }
 
     /// Play or pause; reconnects the sound output if it went away, rewinding 5–15 s after a pause.
@@ -1094,7 +1200,6 @@ impl Player {
             return Ok(());
         };
         let paused = player.is_paused() && !player.empty();
-        player.clear();
         *player = rodio::Player::connect_new(sink.mixer());
         if paused {
             player.pause();
@@ -1169,19 +1274,41 @@ impl Player {
 
     /// Moves on to the next file when one ends.
     fn advance(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        if self.device.as_ref().is_some_and(|(_, p)| p.empty()) {
+            self.ran_dry(ctx, log);
+        }
+    }
+
+    /// ffmpeg has no more sound to give.
+    fn ran_dry(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
-        let length = t.lengths[t.file];
-        let empty = self.device.as_ref().is_some_and(|(_, p)| p.empty());
-        if !end_of_file_reached(t.active, empty, self.position(), length) {
+        if !t.active {
+            return;
+        }
+        let spot = self.position();
+        if !end_of_file_reached(true, true, spot, t.lengths[t.file]) {
+            self.save();
+            if let Some(t) = &mut self.track {
+                (t.offset, t.active) = (spot, false);
+            }
+            log.push(format!(
+                "The sound broke off at {}; ffmpeg couldn't read on. Hit play to try again.",
+                clock(spot)
+            ));
             return;
         }
         let (entry, next, files) = (t.entry, t.file + 1, t.lengths.len());
+        // Whichever chapter it waits for ends with this file at the latest.
+        let asleep = matches!(self.sleep, Sleep::ChapterEnd { .. });
         if let Some(key) = self.file_key() {
             self.positions.remove(&key);
         }
         if next < files {
-            if let Err(e) = self.open(ctx, entry, next, Some(0.0)) {
+            if let Err(e) = self.open_file(next, Some(0.0)) {
                 log.push(e);
+            }
+            if asleep {
+                self.fall_asleep(log);
             }
         } else {
             if let Some(entry_ref) = self.entries.get(entry) {
@@ -1189,18 +1316,12 @@ impl Player {
                     self.positions.remove(&entry_ref.key(f));
                 }
             }
-            let upcoming = next_part_entry(&self.entries, entry, &library::cache_file()).or_else(|| {
-                let q_before = self.queue.len();
-                let picked = next_queued_entry(&mut self.queue, &self.entries);
-                if self.queue.len() != q_before {
-                    self.save_queue();
-                }
-                picked.or_else(|| {
-                    self.auto_next
-                        .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
-                        .flatten()
-                })
-            });
+            let upcoming = if asleep {
+                self.sleep = Sleep::Off;
+                None
+            } else {
+                self.up_next(entry)
+            };
             if let Some(t) = &mut self.track {
                 t.active = false;
                 t.file = 0;
@@ -1212,8 +1333,9 @@ impl Player {
             self.write_positions();
             if let Some(next_entry) = upcoming {
                 let next_name = self.entries[next_entry].name.clone();
+                let file = entry_saved_spot(&self.positions, &self.entries[next_entry]).map_or(0, |(f, _)| f);
                 self.track = None;
-                if let Err(e) = self.open(ctx, next_entry, 0, Some(0.0)) {
+                if let Err(e) = self.open(ctx, next_entry, file, None) {
                     log.push(e);
                 } else {
                     log.push(format!("Up next: {next_name}"));
@@ -1224,22 +1346,46 @@ impl Player {
         }
     }
 
+    /// The book to play after `entry`: its next part, then the queue, then the series.
+    fn up_next(&mut self, entry: usize) -> Option<usize> {
+        next_part_entry(&self.entries, entry, &library::cache_file()).or_else(|| {
+            let q_before = self.queue.len();
+            let picked = next_queued_entry(&mut self.queue, &self.entries);
+            if self.queue.len() != q_before {
+                self.save_queue();
+            }
+            picked.or_else(|| {
+                self.auto_next
+                    .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
+                    .flatten()
+            })
+        })
+    }
+
+    fn fall_asleep(&mut self, log: &mut Vec<String>) {
+        self.sleep = Sleep::Off;
+        if let Some((_, p)) = &self.device {
+            p.pause();
+            p.set_volume(self.volume);
+        }
+        self.paused = Some(PauseReason::Sleep);
+        self.save();
+        log.push("Sleep timer: nighty night. Paused right there.".into());
+    }
+
     /// Fades out over the last 10 s and pauses when the sleep timer runs out.
     fn check_sleep(&mut self, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
+        let now = Instant::now();
         if !self.playing() {
+            // Run out while paused, it would stop the next Play at once.
+            if matches!(self.sleep, Sleep::At(when) if now >= when) {
+                self.sleep = Sleep::Off;
+            }
             return;
         }
-        let now = Instant::now();
         if chapter_sleep_due(self.sleep, t.file, self.position(), now) {
-            self.sleep = Sleep::Off;
-            if let Some((_, p)) = &self.device {
-                p.pause();
-                p.set_volume(self.volume);
-            }
-            self.paused = Some(PauseReason::Sleep);
-            self.save();
-            log.push("Sleep timer: nighty night. Paused right there.".into());
+            self.fall_asleep(log);
         } else if self.sleep != Sleep::Off {
             self.apply_volume(now);
         }
@@ -1257,7 +1403,7 @@ impl Player {
             self.loading = None;
             match result {
                 Ok(loaded) => {
-                    self.finish_open(ctx, loaded, log);
+                    self.finish_open(loaded, log);
                     if let Some(m) = &mut self.media {
                         m.mark_dirty();
                     }
@@ -1284,8 +1430,11 @@ impl Player {
         self.handle_media(ctx, log);
         if let Some(Ok(answer)) = self.remote.as_ref().map(mpsc::Receiver::try_recv) {
             self.remote = None;
-            let here = self.book_spot().map_or(0.0, |(_, s)| s);
-            self.offer = answer.filter(|remote| *remote > here + 30.0);
+            self.take_answer(answer);
+        }
+        self.ask_audible(ctx);
+        if let Some((_, here)) = self.book_spot() {
+            self.offer = self.offer.filter(|remote| *remote > here);
         }
         if let Some(Ok((asin, result))) = self.notes_job.as_ref().map(mpsc::Receiver::try_recv) {
             self.notes_job = None;
@@ -1473,6 +1622,14 @@ impl Player {
     }
 
     fn now_playing(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
+        if let Some(t) = &mut self.track
+            && let Some(image) = t.new_cover.take()
+        {
+            let texture = ui
+                .ctx()
+                .load_texture("now-playing", image, egui::TextureOptions::LINEAR);
+            t.cover = Some(texture);
+        }
         if let Some(remote) = self.offer {
             let (mut jump, mut dismiss) = (false, false);
             ui.horizontal(|ui| {
@@ -1834,7 +1991,7 @@ impl Player {
             ui.colored_label(MUTED, "No matching bookmarks.");
             return;
         }
-        let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, None, false);
+        let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, false, false);
         egui::ScrollArea::vertical()
             .id_salt("marks")
             .auto_shrink(false)
@@ -1844,7 +2001,7 @@ impl Player {
                     let is_editing = self
                         .editing_mark
                         .as_ref()
-                        .is_some_and(|(k, idx, _)| k == &key && *idx == i);
+                        .is_some_and(|(k, edited, _)| k == &key && edited == bm);
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(clock(bm.secs)).clicked() {
                             jump = Some(bm.secs);
@@ -1854,7 +2011,7 @@ impl Player {
                             if let Some((_, _, buf)) = &mut self.editing_mark {
                                 ui.add(egui::TextEdit::singleline(buf).desired_width(180.0));
                                 if ui.small_button("save").clicked() {
-                                    save_edit = Some((i, buf.clone()));
+                                    save_edit = true;
                                 }
                                 if ui.small_button("cancel").clicked() {
                                     cancel_edit = true;
@@ -1868,7 +2025,7 @@ impl Player {
                                 .small_button(if bm.note.is_empty() { "note" } else { "edit" })
                                 .clicked()
                             {
-                                start_edit = Some((i, bm.note.clone()));
+                                start_edit = Some(bm.clone());
                             }
                         }
                         if ui.small_button("toss").clicked() {
@@ -1884,19 +2041,15 @@ impl Player {
                 self.sync_chapter_sleep();
             }
         }
-        if let Some((i, buf)) = start_edit {
-            self.editing_mark = Some((key.clone(), i, buf));
+        if let Some(bm) = start_edit {
+            let note = bm.note.clone();
+            self.editing_mark = Some((key.clone(), bm, note));
         }
         if cancel_edit {
             self.editing_mark = None;
         }
-        if let Some((i, text)) = save_edit
-            && let Some(list) = self.bookmarks.get_mut(&key)
-            && let Some(bm) = list.get_mut(i)
-        {
-            bm.note = clean_field(&text);
-            self.editing_mark = None;
-            self.save_bookmarks();
+        if save_edit {
+            self.save_note();
         }
         if let Some(i) = remove
             && let Some(list) = self.bookmarks.get_mut(&key)
@@ -2034,17 +2187,17 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.save();
-        if let Some(job) = self.push(true) {
+        self.push(true);
+        if let Some(job) = self.sending.take() {
             let _ = job.join();
         }
     }
 }
 
 fn probe_book(
-    entry: usize,
+    files: Vec<PathBuf>,
     file: usize,
     start: Option<f64>,
-    files: &[PathBuf],
     known_asin: Option<String>,
 ) -> Result<LoadedTrack, String> {
     let mut lengths = Vec::new();
@@ -2074,7 +2227,7 @@ fn probe_book(
     // Only the ASIN the book itself carries; a title that matches proves nothing.
     let asin = known_asin;
     Ok(LoadedTrack {
-        entry,
+        files,
         file,
         start,
         lengths,
@@ -2085,13 +2238,27 @@ fn probe_book(
 }
 
 fn entry_saved_spot(positions: &HashMap<String, f64>, entry: &Entry) -> Option<(usize, f64)> {
-    let file = (0..entry.files.len()).rposition(|f| positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0))?;
+    let files = 0..entry.files.len();
+    let file = files
+        .clone()
+        .rposition(|f| positions.get(&entry.key(f)).is_some_and(|s| *s > 1.0))
+        .or_else(|| {
+            files
+                .clone()
+                .rposition(|f| f > 0 && positions.contains_key(&entry.key(f)))
+        })?;
     let secs = *positions.get(&entry.key(file))?;
     Some((file, secs))
 }
 
 fn end_of_file_reached(active: bool, empty: bool, pos: f64, length: f64) -> bool {
     active && empty && pos >= (length - 2.0).max(length * 0.5)
+}
+
+/// Whether the sound output needs reopening. After these two cpal carries on by itself.
+fn output_lost(error: rodio::CpalErrorKind) -> bool {
+    use rodio::CpalErrorKind::{RealtimeDenied, Xrun};
+    !matches!(error, Xrun | RealtimeDenied)
 }
 
 fn can_push_spot(sync: bool, remote_pending: bool, offer_pending: bool, due: bool, spot: f64, pushed: f64) -> bool {
@@ -2369,6 +2536,338 @@ fn next_in_series(entries: &[Entry], current_idx: usize, cache_path: &Path) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(asin: &str, files: &[&str]) -> Entry {
+        Entry {
+            name: asin.into(),
+            author: "A".into(),
+            files: files.iter().map(PathBuf::from).collect(),
+            asin: Some(asin.into()),
+        }
+    }
+
+    /// A player with `entries` on its shelf and the first one open; no sound device, no Audible.
+    fn playing(entries: Vec<Entry>, lengths: &[f64]) -> Player {
+        let mut player = Player::new();
+        player.track = Some(Track {
+            entry: 0,
+            file: 0,
+            offset: 0.0,
+            active: true,
+            lengths: lengths.to_vec(),
+            chapters: Vec::new(),
+            cover: None,
+            new_cover: None,
+            asin: entries[0].asin.clone(),
+        });
+        player.entries = entries;
+        player.sync = false;
+        player
+    }
+
+    #[test]
+    fn a_hidden_window_still_runs_the_player() {
+        let mut app = crate::App::new();
+        app.player.track = None;
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("player ran".to_owned())).unwrap();
+        app.player.loading = Some(rx);
+        eframe::App::logic(&mut app, &egui::Context::default(), &mut eframe::Frame::_new_kittest());
+        assert_eq!(app.log, ["player ran"]);
+    }
+
+    fn has_ffmpeg() -> bool {
+        platform::command("ffmpeg").arg("-version").output().is_ok()
+    }
+
+    /// Ten seconds of silence that ffprobe can read.
+    fn silence(path: &Path) {
+        let mut wav = b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".to_vec();
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(b"\x01\x00\x08\x00data");
+        wav.extend(80_000u32.to_le_bytes());
+        wav.extend([128; 80_000]);
+        let riff = (wav.len() as u32 - 8).to_le_bytes();
+        wav[4..8].copy_from_slice(&riff);
+        fs::write(path, wav).unwrap();
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn a_queued_book_carries_on_where_it_was_left() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let dir = saved_file("queued");
+        fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("1.m4b"), dir.join("2.m4b")];
+        files.iter().for_each(|f| silence(f));
+        let mut next = entry("B000000002", &[]);
+        next.files = files.to_vec();
+        let mut player = playing(vec![entry("B000000001", &["a.m4b"]), next], &[100.0]);
+        player.positions.insert("asin:B000000002#1".into(), 5.0);
+        player.queue = QueueItem::from_entry(&player.entries[1]).into_iter().collect();
+        player.track.as_mut().unwrap().offset = 99.0;
+        player.ran_dry(&egui::Context::default(), &mut Vec::new());
+        let loading = player.loading.take().unwrap();
+        let loaded = loading.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+        assert_eq!((loaded.file, loaded.start), (1, None));
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn jumping_back_to_an_earlier_file_moves_the_saved_spot() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let book = entry("B000000001", &["1.m4b", "2.m4b", "3.m4b"]);
+        let mut player = playing(vec![book], &[100.0; 3]);
+        player.positions.insert("asin:B000000001#2".into(), 50.0);
+        player.open_file(0, Some(30.0)).unwrap();
+        assert_eq!(entry_saved_spot(&player.positions, &player.entries[0]), Some((0, 30.0)));
+        player.open_file(1, Some(0.0)).unwrap();
+        assert_eq!(entry_saved_spot(&player.positions, &player.entries[0]), Some((1, 0.0)));
+    }
+
+    #[test]
+    fn a_rescan_while_a_book_loads_does_not_open_another() {
+        let mut player = Player::new();
+        player.entries = vec![entry("B000000001", &["1.m4b"]), entry("B000000002", &["2.m4b"])];
+        let loaded = |file: &str| LoadedTrack {
+            files: vec![file.into()],
+            file: 0,
+            start: None,
+            lengths: vec![100.0],
+            chapters: Vec::new(),
+            cover: None,
+            asin: None,
+        };
+        player.entries.insert(0, entry("B000000003", &["0.m4b"]));
+        assert_eq!(player.shelf_index(&loaded("2.m4b")), Some(2));
+
+        let mut log = Vec::new();
+        player.finish_open(loaded("gone.m4b"), &mut log);
+        assert!(log[0].contains("Pick it again"), "{log:?}");
+        assert!(player.track.is_none());
+    }
+
+    #[test]
+    fn no_spot_goes_to_audible_before_it_says_where_you_were() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        player.sync = true;
+        player.take_answer(Err("offline".into()));
+        assert!(!player.may_push(true, 600.0), "a later spot there would be lost");
+        player.take_answer(Ok(None));
+        assert!(player.may_push(true, 600.0));
+    }
+
+    #[test]
+    fn a_rescan_keeps_to_the_copy_that_is_playing() {
+        let root = saved_file("copies");
+        let book = root.join("Book");
+        let split = book.join("chapters-m4b");
+        fs::create_dir_all(&split).unwrap();
+        fs::write(
+            book.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000001</dc:identifier>"#,
+        )
+        .unwrap();
+        for file in [book.join("Book.m4b"), split.join("1.m4b"), split.join("2.m4b")] {
+            fs::write(file, b"").unwrap();
+        }
+        let mut entries = Vec::new();
+        scan(&root, 5, &mut entries);
+        entries.retain(|e| e.files.len() == 2);
+        let mut player = playing(entries, &[100.0, 100.0]);
+        player.scan_into_entries(&root, true);
+        let playing = player.track.as_ref().unwrap().entry;
+        assert_eq!(player.entries[playing].files.len(), 2);
+
+        fs::remove_dir_all(&split).unwrap();
+        player.scan_into_entries(&root, true);
+        assert!(player.track.is_none(), "the whole copy has other files and lengths");
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn a_whole_file_spot_lands_in_the_right_split_file() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let book = entry("B000000001", &["1.m4b", "2.m4b", "3.m4b"]);
+        let mut player = playing(vec![book], &[100.0; 3]);
+        player.positions.insert("asin:B000000001#0".into(), 250.0);
+        player.open_file(0, None).unwrap();
+        let track = player.track.as_ref().unwrap();
+        assert_eq!((track.file, track.offset), (2, 50.0));
+    }
+
+    #[test]
+    fn chapter_sleep_stops_the_next_book() {
+        let entries = vec![entry("B000000001", &["1.m4b"]), entry("B000000002", &["2.m4b"])];
+        let mut player = playing(entries, &[100.0]);
+        player.queue = QueueItem::from_entry(&player.entries[1]).into_iter().collect();
+        player.sleep = Sleep::ChapterEnd { file: 0, end: 100.0 };
+        player.track.as_mut().unwrap().offset = 99.5;
+        player.ran_dry(&egui::Context::default(), &mut Vec::new());
+        assert!(player.loading.is_none());
+        assert_eq!(player.queue.len(), 1, "still up next in the morning");
+        assert!(player.sleep == Sleep::Off);
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn chapter_sleep_stops_at_the_next_file() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let mut player = playing(vec![entry("B000000001", &["1.m4b", "2.m4b"])], &[100.0; 2]);
+        player.sleep = Sleep::ChapterEnd { file: 0, end: 100.0 };
+        player.track.as_mut().unwrap().offset = 99.5;
+        player.ran_dry(&egui::Context::default(), &mut Vec::new());
+        assert_eq!(player.track.as_ref().unwrap().file, 1);
+        assert_eq!(player.paused, Some(PauseReason::Sleep));
+        assert!(player.sleep == Sleep::Off);
+    }
+
+    #[test]
+    fn closing_waits_for_the_spot_on_its_way_to_audible() {
+        let sent = Arc::new(AtomicBool::new(false));
+        let flag = sent.clone();
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        player.sending = Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+            true
+        }));
+        drop(player);
+        assert!(sent.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_spot_that_did_not_reach_audible_is_sent_again() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        player.pushed = 600.0;
+        let job = std::thread::spawn(|| false);
+        while !job.is_finished() {
+            std::thread::yield_now();
+        }
+        player.sending = Some(job);
+        player.push(true);
+        (player.sync, player.answered) = (true, true);
+        assert!(player.may_push(true, 600.0));
+    }
+
+    #[test]
+    fn a_short_gap_in_the_sound_is_not_a_lost_output() {
+        use rodio::CpalErrorKind;
+        assert!(!output_lost(CpalErrorKind::Xrun));
+        assert!(!output_lost(CpalErrorKind::RealtimeDenied));
+        assert!(output_lost(CpalErrorKind::DeviceNotAvailable));
+        assert!(output_lost(CpalErrorKind::StreamInvalidated));
+    }
+
+    #[test]
+    fn a_sleep_timer_that_runs_out_while_paused_is_over() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.sleep = Sleep::At(Instant::now() + Duration::from_secs(60));
+        player.check_sleep(&mut Vec::new());
+        assert!(player.sleep != Sleep::Off);
+        player.sleep = Sleep::At(Instant::now());
+        player.check_sleep(&mut Vec::new());
+        assert!(player.sleep == Sleep::Off);
+    }
+
+    #[test]
+    fn the_queue_survives_an_unmounted_drive_and_deep_folders() {
+        let out = saved_file("shelf");
+        fs::create_dir_all(&out).unwrap();
+        let item = |asin: &str| QueueItem {
+            asin: Some(asin.into()),
+            path: None,
+        };
+        let mut queue = vec![item("B000000001"), item("B000000002")];
+        assert!(!prune_queue_items(&mut queue, &out));
+        assert_eq!(queue.len(), 2);
+
+        let deep = out.join("Author/Series/2020/1/Book");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("Book.m4b"), b"").unwrap();
+        fs::write(
+            deep.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000001</dc:identifier>"#,
+        )
+        .unwrap();
+        assert!(prune_queue_items(&mut queue, &out));
+        assert_eq!(queue, [item("B000000001")]);
+    }
+
+    #[test]
+    fn an_edited_note_stays_with_its_bookmark() {
+        let mark = |secs: f64, note: &str| Bookmark {
+            secs,
+            label: "One".into(),
+            note: note.into(),
+        };
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        let key = player.file_key().unwrap();
+        player.editing_mark = Some((key.clone(), mark(50.0, "old"), "new".into()));
+        player
+            .bookmarks
+            .insert(key.clone(), vec![mark(10.0, "added since"), mark(50.0, "old")]);
+        player.save_note();
+        assert_eq!(player.bookmarks[&key], [mark(10.0, "added since"), mark(50.0, "new")]);
+    }
+
+    #[test]
+    fn an_offer_ends_once_you_are_past_it() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        (player.sync, player.answered) = (true, true);
+        player.offer = Some(300.0);
+        let mut tick_at = |spot: f64| {
+            player.track.as_mut().unwrap().offset = spot;
+            player.tick(&egui::Context::default(), &mut Vec::new());
+            player.offer
+        };
+        assert_eq!(tick_at(200.0), Some(300.0));
+        assert_eq!(tick_at(301.0), None);
+        player.sync = false;
+    }
+
+    #[test]
+    fn sound_that_breaks_off_is_said_once_and_keeps_the_spot() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.track.as_mut().unwrap().offset = 20.0;
+        let mut log = Vec::new();
+        for _ in 0..2 {
+            player.ran_dry(&egui::Context::default(), &mut log);
+        }
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(player.position(), 20.0);
+        assert_eq!(player.positions["asin:B000000001#0"], 20.0);
+    }
+
+    #[test]
+    fn a_scan_that_closes_the_book_saves_its_spot_first() {
+        let root = saved_file("elsewhere");
+        fs::create_dir_all(&root).unwrap();
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.track.as_mut().unwrap().offset = 42.0;
+        player.scan_into_entries(&root, false);
+        assert!(player.track.is_none());
+        assert_eq!(player.positions["asin:B000000001#0"], 42.0);
+    }
+
+    #[test]
+    fn a_screenshot_run_saves_no_spot() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.hold = true;
+        player.track.as_mut().unwrap().offset = 42.0;
+        player.save();
+        drop(player);
+        assert!(!positions_file().exists());
+    }
 
     #[test]
     fn end_of_file_requires_active_track_and_handles_short_files() {

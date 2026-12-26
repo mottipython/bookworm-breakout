@@ -1,6 +1,6 @@
 //! Watching for new books from the tray, with or without the window open.
 use crate::{Msg, Send, library, settings};
-use bookworm_breakout::platform;
+use bookworm_breakout::{platform, shelf::lock::WorkerLock};
 use eframe::egui;
 use std::{
     fs,
@@ -18,33 +18,6 @@ use std::{
 
 /// The watcher listens here. Holding the port also keeps it to one copy.
 const PORT: u16 = 47_211;
-
-/// Holds an exclusive advisory lock so the window and `--tray` watcher don't race on
-/// downloads, conversions, `library.json`, or ledgers.
-pub struct WorkerLock {
-    #[allow(dead_code)]
-    file: fs::File,
-}
-
-impl WorkerLock {
-    pub fn acquire() -> Option<Self> {
-        Self::acquire_at(&crate::config_dir().join("worker.lock"))
-    }
-
-    fn acquire_at(path: &Path) -> Option<Self> {
-        if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .ok()?;
-        file.try_lock().ok().map(|()| Self { file })
-    }
-}
 
 pub enum Order {
     Check,
@@ -849,19 +822,6 @@ mod icon {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn worker_lock_blocks_concurrent_acquisition() {
-        let dir = std::env::temp_dir().join(format!("bookworm-lock-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("worker.lock");
-        let first = WorkerLock::acquire_at(&path);
-        assert!(first.is_some());
-        assert!(WorkerLock::acquire_at(&path).is_none());
-        drop(first);
-        assert!(WorkerLock::acquire_at(&path).is_some());
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn valid_ntfy_url_requires_http_or_https() {
