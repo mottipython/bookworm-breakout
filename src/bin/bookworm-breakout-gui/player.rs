@@ -2381,6 +2381,44 @@ fn next_in_series(entries: &[Entry], current_idx: usize, cache_path: &Path) -> O
 mod tests {
     use super::*;
 
+    fn entry(asin: &str, files: &[&str]) -> Entry {
+        Entry {
+            name: asin.into(),
+            author: "A".into(),
+            files: files.iter().map(PathBuf::from).collect(),
+            asin: Some(asin.into()),
+        }
+    }
+
+    /// A player with `entries` on its shelf and the first one open; no sound device, no Audible.
+    fn playing(entries: Vec<Entry>, lengths: &[f64]) -> Player {
+        let mut player = Player::new();
+        player.track = Some(Track {
+            entry: 0,
+            file: 0,
+            offset: 0.0,
+            active: true,
+            lengths: lengths.to_vec(),
+            chapters: Vec::new(),
+            cover: None,
+            asin: entries[0].asin.clone(),
+        });
+        player.entries = entries;
+        player.sync = false;
+        player
+    }
+
+    #[test]
+    fn a_hidden_window_still_runs_the_player() {
+        let mut app = crate::App::new();
+        app.player.track = None;
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("player ran".to_owned())).unwrap();
+        app.player.loading = Some(rx);
+        eframe::App::logic(&mut app, &egui::Context::default(), &mut eframe::Frame::_new_kittest());
+        assert_eq!(app.log, ["player ran"]);
+    }
+
     #[test]
     fn end_of_file_requires_active_track_and_handles_short_files() {
         assert!(!end_of_file_reached(false, true, 0.0, 1.0));
