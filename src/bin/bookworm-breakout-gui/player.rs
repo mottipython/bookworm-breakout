@@ -136,6 +136,8 @@ struct Track {
     lengths: Vec<f64>,
     chapters: Vec<Mark>,
     cover: Option<egui::TextureHandle>,
+    /// The cover until the window is on screen to take it.
+    new_cover: Option<egui::ColorImage>,
     /// Audible's id for the book, if we know it.
     asin: Option<String>,
 }
@@ -1034,7 +1036,7 @@ impl Player {
         self.entries.iter().position(|e| e.files == loaded.files)
     }
 
-    fn finish_open(&mut self, ctx: &egui::Context, loaded: LoadedTrack, log: &mut Vec<String>) {
+    fn finish_open(&mut self, loaded: LoadedTrack, log: &mut Vec<String>) {
         let Some(entry) = self.shelf_index(&loaded) else {
             log.push("That book changed on disk while it was opening. Pick it again.".into());
             return;
@@ -1043,9 +1045,6 @@ impl Player {
             log.push(e);
             return;
         }
-        let cover = loaded
-            .cover
-            .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
         self.track = Some(Track {
             entry,
             file: loaded.file,
@@ -1053,7 +1052,8 @@ impl Player {
             active: false,
             lengths: loaded.lengths,
             chapters: loaded.chapters,
-            cover,
+            cover: None,
+            new_cover: loaded.cover,
             asin: loaded.asin,
         });
         (self.offer, self.remote) = (None, None);
@@ -1403,7 +1403,7 @@ impl Player {
             self.loading = None;
             match result {
                 Ok(loaded) => {
-                    self.finish_open(ctx, loaded, log);
+                    self.finish_open(loaded, log);
                     if let Some(m) = &mut self.media {
                         m.mark_dirty();
                     }
@@ -1622,6 +1622,14 @@ impl Player {
     }
 
     fn now_playing(&mut self, ui: &mut egui::Ui, log: &mut Vec<String>) {
+        if let Some(t) = &mut self.track
+            && let Some(image) = t.new_cover.take()
+        {
+            let texture = ui
+                .ctx()
+                .load_texture("now-playing", image, egui::TextureOptions::LINEAR);
+            t.cover = Some(texture);
+        }
         if let Some(remote) = self.offer {
             let (mut jump, mut dismiss) = (false, false);
             ui.horizontal(|ui| {
@@ -2549,6 +2557,7 @@ mod tests {
             lengths: lengths.to_vec(),
             chapters: Vec::new(),
             cover: None,
+            new_cover: None,
             asin: entries[0].asin.clone(),
         });
         player.entries = entries;
@@ -2638,7 +2647,7 @@ mod tests {
         assert_eq!(player.shelf_index(&loaded("2.m4b")), Some(2));
 
         let mut log = Vec::new();
-        player.finish_open(&egui::Context::default(), loaded("gone.m4b"), &mut log);
+        player.finish_open(loaded("gone.m4b"), &mut log);
         assert!(log[0].contains("Pick it again"), "{log:?}");
         assert!(player.track.is_none());
     }
