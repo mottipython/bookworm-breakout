@@ -172,12 +172,18 @@ pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
                 (false, true) => prefix.to_owned(),
                 (false, false) => format!("{prefix}: {title}"),
             };
+            let ms = |node: &Value, key: &str| node[key].as_f64().map_or(-1, |v| v.round() as i64);
+            let start = ms(node, "start_offset_ms");
             let children = &node["chapters"];
             if children.as_array().is_some_and(|c| !c.is_empty()) && depth < MAX_DEPTH {
+                // A part often has audio of its own, such as its title, before its first chapter.
+                let own = ms(&children[0], "start_offset_ms").saturating_sub(start);
+                if own > 0 {
+                    out.push((start, own, title.clone()));
+                }
                 walk(children, &title, depth + 1, out);
             } else {
-                let ms = |key: &str| node[key].as_f64().map_or(-1, |v| v.round() as i64);
-                out.push((ms("start_offset_ms"), ms("length_ms"), title));
+                out.push((start, ms(node, "length_ms"), title));
             }
         }
     }
@@ -1242,6 +1248,15 @@ mod tests {
             ["Opening Credits", "Part One: Chapter 1", "Part One: Chapter 2"]
         );
         assert_eq!((found[2].start, found[2].end), (30.0, 60.0));
+    }
+
+    #[test]
+    fn a_parts_own_audio_is_kept() {
+        let json = r#"{"chapters":[{"title":"Part One","start_offset_ms":0,"length_ms":15000,"chapters":[
+            {"title":"Chapter 1","start_offset_ms":15000,"length_ms":45000}]}]}"#;
+        let found = parse_chapters(json, 60.0);
+        let got: Vec<_> = found.iter().map(|c| (c.start, c.end, c.title.as_str())).collect();
+        assert_eq!(got, [(0.0, 15.0, "Part One"), (15.0, 60.0, "Part One: Chapter 1")]);
     }
 
     #[test]
