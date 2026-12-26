@@ -1180,10 +1180,16 @@ impl Player {
 
     /// Moves on to the next file when one ends.
     fn advance(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
+        if self.device.as_ref().is_some_and(|(_, p)| p.empty()) {
+            self.ran_dry(ctx, log);
+        }
+    }
+
+    /// ffmpeg has no more sound to give.
+    fn ran_dry(&mut self, ctx: &egui::Context, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
         let length = t.lengths[t.file];
-        let empty = self.device.as_ref().is_some_and(|(_, p)| p.empty());
-        if !end_of_file_reached(t.active, empty, self.position(), length) {
+        if !end_of_file_reached(t.active, true, self.position(), length) {
             return;
         }
         let (entry, next, files) = (t.entry, t.file + 1, t.lengths.len());
@@ -1223,8 +1229,9 @@ impl Player {
             self.write_positions();
             if let Some(next_entry) = upcoming {
                 let next_name = self.entries[next_entry].name.clone();
+                let file = entry_saved_spot(&self.positions, &self.entries[next_entry]).map_or(0, |(f, _)| f);
                 self.track = None;
-                if let Err(e) = self.open(ctx, next_entry, 0, Some(0.0)) {
+                if let Err(e) = self.open(ctx, next_entry, file, None) {
                     log.push(e);
                 } else {
                     log.push(format!("Up next: {next_name}"));
@@ -2417,6 +2424,45 @@ mod tests {
         app.player.loading = Some(rx);
         eframe::App::logic(&mut app, &egui::Context::default(), &mut eframe::Frame::_new_kittest());
         assert_eq!(app.log, ["player ran"]);
+    }
+
+    fn has_ffmpeg() -> bool {
+        platform::command("ffmpeg").arg("-version").output().is_ok()
+    }
+
+    /// Ten seconds of silence that ffprobe can read.
+    fn silence(path: &Path) {
+        let mut wav = b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".to_vec();
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(b"\x01\x00\x08\x00data");
+        wav.extend(80_000u32.to_le_bytes());
+        wav.extend([128; 80_000]);
+        let riff = (wav.len() as u32 - 8).to_le_bytes();
+        wav[4..8].copy_from_slice(&riff);
+        fs::write(path, wav).unwrap();
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn a_queued_book_carries_on_where_it_was_left() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let dir = saved_file("queued");
+        fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("1.m4b"), dir.join("2.m4b")];
+        files.iter().for_each(|f| silence(f));
+        let mut next = entry("B000000002", &[]);
+        next.files = files.to_vec();
+        let mut player = playing(vec![entry("B000000001", &["a.m4b"]), next], &[100.0]);
+        player.positions.insert("asin:B000000002#1".into(), 5.0);
+        player.queue = QueueItem::from_entry(&player.entries[1]).into_iter().collect();
+        player.track.as_mut().unwrap().offset = 99.0;
+        player.ran_dry(&egui::Context::default(), &mut Vec::new());
+        let loading = player.loading.take().unwrap();
+        let loaded = loading.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+        assert_eq!((loaded.file, loaded.start), (1, None));
     }
 
     #[test]
