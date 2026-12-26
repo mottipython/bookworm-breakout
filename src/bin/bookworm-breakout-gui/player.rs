@@ -1335,10 +1335,14 @@ impl Player {
     /// Fades out over the last 10 s and pauses when the sleep timer runs out.
     fn check_sleep(&mut self, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
+        let now = Instant::now();
         if !self.playing() {
+            // Run out while paused, it would stop the next Play at once.
+            if matches!(self.sleep, Sleep::At(when) if now >= when) {
+                self.sleep = Sleep::Off;
+            }
             return;
         }
-        let now = Instant::now();
         if chapter_sleep_due(self.sleep, t.file, self.position(), now) {
             self.fall_asleep(log);
         } else if self.sleep != Sleep::Off {
@@ -2713,6 +2717,17 @@ mod tests {
         assert!(!output_lost(CpalErrorKind::RealtimeDenied));
         assert!(output_lost(CpalErrorKind::DeviceNotAvailable));
         assert!(output_lost(CpalErrorKind::StreamInvalidated));
+    }
+
+    #[test]
+    fn a_sleep_timer_that_runs_out_while_paused_is_over() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.sleep = Sleep::At(Instant::now() + Duration::from_secs(60));
+        player.check_sleep(&mut Vec::new());
+        assert!(player.sleep != Sleep::Off);
+        player.sleep = Sleep::At(Instant::now());
+        player.check_sleep(&mut Vec::new());
+        assert!(player.sleep == Sleep::Off);
     }
 
     #[test]
