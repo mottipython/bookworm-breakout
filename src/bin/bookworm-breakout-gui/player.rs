@@ -1413,6 +1413,9 @@ impl Player {
             self.take_answer(answer);
         }
         self.ask_audible(ctx);
+        if let Some((_, here)) = self.book_spot() {
+            self.offer = self.offer.filter(|remote| *remote > here);
+        }
         if let Some(Ok((asin, result))) = self.notes_job.as_ref().map(mpsc::Receiver::try_recv) {
             self.notes_job = None;
             match result {
@@ -2786,6 +2789,21 @@ mod tests {
             .insert(key.clone(), vec![mark(10.0, "added since"), mark(50.0, "old")]);
         player.save_note();
         assert_eq!(player.bookmarks[&key], [mark(10.0, "added since"), mark(50.0, "new")]);
+    }
+
+    #[test]
+    fn an_offer_ends_once_you_are_past_it() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[9000.0]);
+        (player.sync, player.answered) = (true, true);
+        player.offer = Some(300.0);
+        let mut tick_at = |spot: f64| {
+            player.track.as_mut().unwrap().offset = spot;
+            player.tick(&egui::Context::default(), &mut Vec::new());
+            player.offer
+        };
+        assert_eq!(tick_at(200.0), Some(300.0));
+        assert_eq!(tick_at(301.0), None);
+        player.sync = false;
     }
 
     #[test]
