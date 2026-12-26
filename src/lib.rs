@@ -852,7 +852,11 @@ pub fn convert(
     done?;
     let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
     if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
-        return Ok(with_trash(line, input, options.delete_locked));
+        return Ok(match missing_audio(&target, split, info.seconds) {
+            Ok(None) => with_trash(line, input, options.delete_locked),
+            Ok(Some(gap)) => format!("{line}; kept locked copy: the new one is {gap:.0} s shorter"),
+            Err(e) => format!("{line}; kept locked copy: {e}"),
+        });
     }
     Ok(line)
 }
@@ -883,6 +887,23 @@ fn verified_output(target: &Path, split: bool, ext: &str) -> bool {
     } else {
         target.is_file() && fs::metadata(target).is_ok_and(|m| m.len() > 0)
     }
+}
+
+/// How many seconds a conversion lacks against its source, if more than rounding explains:
+/// ffmpeg still succeeds on a download that was cut short.
+fn missing_audio(target: &Path, split: bool, seconds: f64) -> Result<Option<f64>> {
+    let files = if split {
+        let entries = fs::read_dir(target).map_err(|e| e.to_string())?;
+        entries.flatten().map(|e| e.path()).collect()
+    } else {
+        vec![target.to_path_buf()]
+    };
+    let mut found = 0.0;
+    for file in &files {
+        found += probe(file)?.seconds;
+    }
+    let gap = seconds - found;
+    Ok((gap > 5.0 + 0.1 * files.len() as f64).then_some(gap))
 }
 
 /// `line` with the outcome of the second copy, if one is set up.
@@ -1823,6 +1844,52 @@ mod merge_tests {
         assert!(!verified_output(&split_dir, true, "mp3"));
         fs::write(split_dir.join("002.mp3"), b"mp3data").unwrap();
         assert!(verified_output(&split_dir, true, "mp3"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn a_cut_short_download_is_never_deleted() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bookworm-short-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let whole = dir.join("whole.mp4");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=60", "-c:a", "aac"])
+            .args([
+                "-movflags",
+                "+faststart",
+                "-metadata",
+                "title=T",
+                "-metadata",
+                "artist=A",
+            ])
+            .arg(&whole)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let bytes = fs::read(&whole).unwrap();
+        let chapters = r#"{"chapters":[{"title":"1","start_offset_ms":0,"length_ms":30000},
+            {"title":"2","start_offset_ms":30000,"length_ms":30000}]}"#;
+        let input = dir.join("Book.aax");
+        for split in [false, true] {
+            let options = Options {
+                split,
+                trash_locked: true,
+                delete_locked: true,
+                ..Options::default()
+            };
+            for (size, deleted) in [(bytes.len() / 2, false), (bytes.len(), true)] {
+                fs::write(&input, &bytes[..size]).unwrap();
+                fs::write(chapters_file(&input), chapters).unwrap();
+                let out = dir.join(format!("out-{split}-{deleted}"));
+                let line = convert(&input, &out, Some("00000000"), &options, &Meta::default(), &|_| true);
+                assert_eq!(!input.exists(), deleted, "split {split}: {line:?}");
+            }
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
