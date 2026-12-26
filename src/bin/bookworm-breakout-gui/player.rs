@@ -698,15 +698,22 @@ impl Player {
         scan(root, 5, &mut self.entries);
         self.scanned_from = Some(root.to_path_buf());
         if let Some((asin, first_file)) = active_id {
-            let matched = self.entries.iter().position(|e| {
-                asin.as_ref().is_some_and(|a| e.asin.as_ref() == Some(a))
-                    || first_file.as_ref().is_some_and(|f| e.files.first() == Some(f))
-            });
+            // The file first: a whole and a split copy of one book share an ASIN.
+            let by_file = self
+                .entries
+                .iter()
+                .position(|e| first_file.is_some() && e.files.first() == first_file.as_ref());
+            let matched = by_file
+                .or_else(|| self.entries.iter().position(|e| asin.is_some() && e.asin == asin))
+                .filter(|&i| {
+                    let files = self.entries[i].files.len();
+                    self.track.as_ref().is_some_and(|t| t.lengths.len() == files)
+                });
             if let Some(idx) = matched
                 && let Some(t) = &mut self.track
             {
                 t.entry = idx;
-            } else if matched.is_none() {
+            } else {
                 self.track = None;
                 self.loading = None;
                 if let Some((sink, player)) = &mut self.device {
@@ -1044,7 +1051,15 @@ impl Player {
             .file_key()
             .and_then(|k| self.positions.get(&k).copied())
             .unwrap_or(0.0);
-        self.restart(start.unwrap_or(resume))?;
+        let mut spot = start.unwrap_or(resume);
+        // Past the end of the first file: saved in a copy that was one whole file.
+        if let Some(t) = &mut self.track
+            && file == 0
+            && spot > t.lengths[0] + 1.0
+        {
+            (t.file, spot) = book_to_file_offset(&t.lengths, spot);
+        }
+        self.restart(spot)?;
         if let Some(t) = &self.track
             && let Some(entry) = self.entries.get(t.entry)
         {
@@ -2558,6 +2573,47 @@ mod tests {
         assert!(!player.may_push(true, 600.0), "a later spot there would be lost");
         player.take_answer(Ok(None));
         assert!(player.may_push(true, 600.0));
+    }
+
+    #[test]
+    fn a_rescan_keeps_to_the_copy_that_is_playing() {
+        let root = saved_file("copies");
+        let book = root.join("Book");
+        let split = book.join("chapters-m4b");
+        fs::create_dir_all(&split).unwrap();
+        fs::write(
+            book.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000001</dc:identifier>"#,
+        )
+        .unwrap();
+        for file in [book.join("Book.m4b"), split.join("1.m4b"), split.join("2.m4b")] {
+            fs::write(file, b"").unwrap();
+        }
+        let mut entries = Vec::new();
+        scan(&root, 5, &mut entries);
+        entries.retain(|e| e.files.len() == 2);
+        let mut player = playing(entries, &[100.0, 100.0]);
+        player.scan_into_entries(&root, true);
+        let playing = player.track.as_ref().unwrap().entry;
+        assert_eq!(player.entries[playing].files.len(), 2);
+
+        fs::remove_dir_all(&split).unwrap();
+        player.scan_into_entries(&root, true);
+        assert!(player.track.is_none(), "the whole copy has other files and lengths");
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn a_whole_file_spot_lands_in_the_right_split_file() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let book = entry("B000000001", &["1.m4b", "2.m4b", "3.m4b"]);
+        let mut player = playing(vec![book], &[100.0; 3]);
+        player.positions.insert("asin:B000000001#0".into(), 250.0);
+        player.open_file(0, None).unwrap();
+        let track = player.track.as_ref().unwrap();
+        assert_eq!((track.file, track.offset), (2, 50.0));
     }
 
     #[test]
