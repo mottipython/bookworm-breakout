@@ -261,7 +261,11 @@ fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
         }
         "--check" => {
             let mut ok = true;
-            for (step, result) in shelf::self_check() {
+            let tools = ["ffmpeg", "ffprobe"].map(|t| {
+                let found = bookworm_breakout::platform::find(t);
+                (t, found.map(drop).ok_or("not found".to_owned()))
+            });
+            for (step, result) in tools.into_iter().chain(shelf::self_check()) {
                 match result {
                     Ok(()) => println!("ok    {step}"),
                     Err(e) => {
@@ -291,6 +295,12 @@ fn main_inner() -> Result<bool> {
     if env::args_os().nth(1).is_some_and(|a| a == "--glue") {
         let mut files: Vec<PathBuf> = args.skip(1).map(PathBuf::from).collect();
         let output = files.pop().filter(|_| files.len() >= 2).ok_or(USAGE)?;
+        if output.exists() {
+            return Err(format!(
+                "{} is already there; the last name is the new file",
+                output.display()
+            ));
+        }
         println!("{}", glue(&files, &output, &|_| true)?);
         return Ok(true);
     }
