@@ -1090,8 +1090,12 @@ impl Player {
         let flag = self.hiccup.clone();
         let mut sink = rodio::DeviceSinkBuilder::from_default_device()
             .and_then(|b| {
-                b.with_error_callback(move |_| flag.store(true, Ordering::Relaxed))
-                    .open_stream()
+                b.with_error_callback(move |e| {
+                    if output_lost(e.kind()) {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                })
+                .open_stream()
             })
             .map_err(|e| format!("no sound device: {e}"))?;
         sink.log_on_drop(false);
@@ -2200,6 +2204,12 @@ fn end_of_file_reached(active: bool, empty: bool, pos: f64, length: f64) -> bool
     active && empty && pos >= (length - 2.0).max(length * 0.5)
 }
 
+/// Whether the sound output needs reopening. After these two cpal carries on by itself.
+fn output_lost(error: rodio::CpalErrorKind) -> bool {
+    use rodio::CpalErrorKind::{RealtimeDenied, Xrun};
+    !matches!(error, Xrun | RealtimeDenied)
+}
+
 fn can_push_spot(sync: bool, remote_pending: bool, offer_pending: bool, due: bool, spot: f64, pushed: f64) -> bool {
     sync && !remote_pending && !offer_pending && due && (spot - pushed).abs() >= 5.0 && spot >= 5.0
 }
@@ -2695,6 +2705,15 @@ mod tests {
         player.push(true);
         (player.sync, player.answered) = (true, true);
         assert!(player.may_push(true, 600.0));
+    }
+
+    #[test]
+    fn a_short_gap_in_the_sound_is_not_a_lost_output() {
+        use rodio::CpalErrorKind;
+        assert!(!output_lost(CpalErrorKind::Xrun));
+        assert!(!output_lost(CpalErrorKind::RealtimeDenied));
+        assert!(output_lost(CpalErrorKind::DeviceNotAvailable));
+        assert!(output_lost(CpalErrorKind::StreamInvalidated));
     }
 
     #[test]
