@@ -1249,12 +1249,17 @@ impl Player {
             return;
         }
         let (entry, next, files) = (t.entry, t.file + 1, t.lengths.len());
+        // Whichever chapter it waits for ends with this file at the latest.
+        let asleep = matches!(self.sleep, Sleep::ChapterEnd { .. });
         if let Some(key) = self.file_key() {
             self.positions.remove(&key);
         }
         if next < files {
-            if let Err(e) = self.open(ctx, entry, next, Some(0.0)) {
+            if let Err(e) = self.open_file(next, Some(0.0)) {
                 log.push(e);
+            }
+            if asleep {
+                self.fall_asleep(log);
             }
         } else {
             if let Some(entry_ref) = self.entries.get(entry) {
@@ -1262,18 +1267,12 @@ impl Player {
                     self.positions.remove(&entry_ref.key(f));
                 }
             }
-            let upcoming = next_part_entry(&self.entries, entry, &library::cache_file()).or_else(|| {
-                let q_before = self.queue.len();
-                let picked = next_queued_entry(&mut self.queue, &self.entries);
-                if self.queue.len() != q_before {
-                    self.save_queue();
-                }
-                picked.or_else(|| {
-                    self.auto_next
-                        .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
-                        .flatten()
-                })
-            });
+            let upcoming = if asleep {
+                self.sleep = Sleep::Off;
+                None
+            } else {
+                self.up_next(entry)
+            };
             if let Some(t) = &mut self.track {
                 t.active = false;
                 t.file = 0;
@@ -1298,6 +1297,33 @@ impl Player {
         }
     }
 
+    /// The book to play after `entry`: its next part, then the queue, then the series.
+    fn up_next(&mut self, entry: usize) -> Option<usize> {
+        next_part_entry(&self.entries, entry, &library::cache_file()).or_else(|| {
+            let q_before = self.queue.len();
+            let picked = next_queued_entry(&mut self.queue, &self.entries);
+            if self.queue.len() != q_before {
+                self.save_queue();
+            }
+            picked.or_else(|| {
+                self.auto_next
+                    .then(|| next_in_series(&self.entries, entry, &library::cache_file()))
+                    .flatten()
+            })
+        })
+    }
+
+    fn fall_asleep(&mut self, log: &mut Vec<String>) {
+        self.sleep = Sleep::Off;
+        if let Some((_, p)) = &self.device {
+            p.pause();
+            p.set_volume(self.volume);
+        }
+        self.paused = Some(PauseReason::Sleep);
+        self.save();
+        log.push("Sleep timer: nighty night. Paused right there.".into());
+    }
+
     /// Fades out over the last 10 s and pauses when the sleep timer runs out.
     fn check_sleep(&mut self, log: &mut Vec<String>) {
         let Some(t) = &self.track else { return };
@@ -1306,14 +1332,7 @@ impl Player {
         }
         let now = Instant::now();
         if chapter_sleep_due(self.sleep, t.file, self.position(), now) {
-            self.sleep = Sleep::Off;
-            if let Some((_, p)) = &self.device {
-                p.pause();
-                p.set_volume(self.volume);
-            }
-            self.paused = Some(PauseReason::Sleep);
-            self.save();
-            log.push("Sleep timer: nighty night. Paused right there.".into());
+            self.fall_asleep(log);
         } else if self.sleep != Sleep::Off {
             self.apply_volume(now);
         }
@@ -2614,6 +2633,34 @@ mod tests {
         player.open_file(0, None).unwrap();
         let track = player.track.as_ref().unwrap();
         assert_eq!((track.file, track.offset), (2, 50.0));
+    }
+
+    #[test]
+    fn chapter_sleep_stops_the_next_book() {
+        let entries = vec![entry("B000000001", &["1.m4b"]), entry("B000000002", &["2.m4b"])];
+        let mut player = playing(entries, &[100.0]);
+        player.queue = QueueItem::from_entry(&player.entries[1]).into_iter().collect();
+        player.sleep = Sleep::ChapterEnd { file: 0, end: 100.0 };
+        player.track.as_mut().unwrap().offset = 99.5;
+        player.ran_dry(&egui::Context::default(), &mut Vec::new());
+        assert!(player.loading.is_none());
+        assert_eq!(player.queue.len(), 1, "still up next in the morning");
+        assert!(player.sleep == Sleep::Off);
+    }
+
+    /// Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn chapter_sleep_stops_at_the_next_file() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let mut player = playing(vec![entry("B000000001", &["1.m4b", "2.m4b"])], &[100.0; 2]);
+        player.sleep = Sleep::ChapterEnd { file: 0, end: 100.0 };
+        player.track.as_mut().unwrap().offset = 99.5;
+        player.ran_dry(&egui::Context::default(), &mut Vec::new());
+        assert_eq!(player.track.as_ref().unwrap().file, 1);
+        assert_eq!(player.paused, Some(PauseReason::Sleep));
+        assert!(player.sleep == Sleep::Off);
     }
 
     #[test]
