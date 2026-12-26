@@ -572,11 +572,21 @@ fn prune_queue_items(queue: &mut Vec<QueueItem>, output: &Path) -> bool {
         .into_iter()
         .map(|(asin, _)| asin)
         .collect();
-    let before = queue.len();
-    queue.retain(|item| match &item.asin {
+    let there = |item: &QueueItem| match &item.asin {
         Some(asin) => freed.contains(asin),
         None => item.path.as_ref().is_some_and(|p| p.is_file()),
-    });
+    };
+    if queue.iter().all(there) {
+        return false;
+    }
+    let mut shelf = Vec::new();
+    scan(output, 5, &mut shelf);
+    // Nothing at all is more likely a drive that isn't mounted than a shelf thrown away.
+    if freed.is_empty() && shelf.is_empty() {
+        return false;
+    }
+    let before = queue.len();
+    queue.retain(|item| there(item) || shelf.iter().any(|e| item.matches(e)));
     queue.len() != before
 }
 
@@ -2728,6 +2738,30 @@ mod tests {
         player.sleep = Sleep::At(Instant::now());
         player.check_sleep(&mut Vec::new());
         assert!(player.sleep == Sleep::Off);
+    }
+
+    #[test]
+    fn the_queue_survives_an_unmounted_drive_and_deep_folders() {
+        let out = saved_file("shelf");
+        fs::create_dir_all(&out).unwrap();
+        let item = |asin: &str| QueueItem {
+            asin: Some(asin.into()),
+            path: None,
+        };
+        let mut queue = vec![item("B000000001"), item("B000000002")];
+        assert!(!prune_queue_items(&mut queue, &out));
+        assert_eq!(queue.len(), 2);
+
+        let deep = out.join("Author/Series/2020/1/Book");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("Book.m4b"), b"").unwrap();
+        fs::write(
+            deep.join("metadata.opf"),
+            r#"<dc:identifier opf:scheme="ASIN">B000000001</dc:identifier>"#,
+        )
+        .unwrap();
+        assert!(prune_queue_items(&mut queue, &out));
+        assert_eq!(queue, [item("B000000001")]);
     }
 
     #[test]
