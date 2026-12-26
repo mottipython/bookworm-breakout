@@ -707,6 +707,9 @@ impl Player {
                 })
             })
             .flatten();
+        if self.track.is_some() {
+            self.save();
+        }
         self.entries.clear();
         scan(root, 5, &mut self.entries);
         self.scanned_from = Some(root.to_path_buf());
@@ -2828,6 +2831,17 @@ mod tests {
         assert_eq!(log.len(), 1, "{log:?}");
         assert_eq!(player.position(), 20.0);
         assert_eq!(player.positions["asin:B000000001#0"], 20.0);
+    }
+
+    #[test]
+    fn a_scan_that_closes_the_book_saves_its_spot_first() {
+        let root = saved_file("elsewhere");
+        fs::create_dir_all(&root).unwrap();
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.track.as_mut().unwrap().offset = 42.0;
+        player.scan_into_entries(&root, false);
+        assert!(player.track.is_none());
+        assert_eq!(player.positions["asin:B000000001#0"], 42.0);
     }
 
     #[test]
