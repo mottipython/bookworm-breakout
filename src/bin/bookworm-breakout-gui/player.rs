@@ -261,8 +261,8 @@ pub struct Player {
     bookmarks: HashMap<String, Vec<Bookmark>>,
     /// Draft note entered beside the Bookmark button.
     bookmark_note: String,
-    /// Currently edited bookmark note: `(file_key, index, text)`.
-    editing_mark: Option<(String, usize, String)>,
+    /// Currently edited bookmark note: `(file_key, bookmark, text)`.
+    editing_mark: Option<(String, Bookmark, String)>,
     /// Cloud Audible annotations fetch in flight for `(asin, ...)`.
     notes_job: Option<NotesRx>,
     /// Per-book preferred speed.
@@ -948,6 +948,17 @@ impl Player {
             }
         }
         write_atomic(&bookmarks_file(), &text);
+    }
+
+    fn save_note(&mut self) {
+        let Some((key, edited, text)) = self.editing_mark.take() else {
+            return;
+        };
+        let list = self.bookmarks.get_mut(&key);
+        if let Some(bm) = list.and_then(|l| l.iter_mut().find(|b| **b == edited)) {
+            bm.note = clean_field(&text);
+            self.save_bookmarks();
+        }
     }
 
     fn save_speeds(&self) {
@@ -1949,7 +1960,7 @@ impl Player {
             ui.colored_label(MUTED, "No matching bookmarks.");
             return;
         }
-        let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, None, false);
+        let (mut jump, mut remove, mut start_edit, mut save_edit, mut cancel_edit) = (None, None, None, false, false);
         egui::ScrollArea::vertical()
             .id_salt("marks")
             .auto_shrink(false)
@@ -1959,7 +1970,7 @@ impl Player {
                     let is_editing = self
                         .editing_mark
                         .as_ref()
-                        .is_some_and(|(k, idx, _)| k == &key && *idx == i);
+                        .is_some_and(|(k, edited, _)| k == &key && edited == bm);
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(clock(bm.secs)).clicked() {
                             jump = Some(bm.secs);
@@ -1969,7 +1980,7 @@ impl Player {
                             if let Some((_, _, buf)) = &mut self.editing_mark {
                                 ui.add(egui::TextEdit::singleline(buf).desired_width(180.0));
                                 if ui.small_button("save").clicked() {
-                                    save_edit = Some((i, buf.clone()));
+                                    save_edit = true;
                                 }
                                 if ui.small_button("cancel").clicked() {
                                     cancel_edit = true;
@@ -1983,7 +1994,7 @@ impl Player {
                                 .small_button(if bm.note.is_empty() { "note" } else { "edit" })
                                 .clicked()
                             {
-                                start_edit = Some((i, bm.note.clone()));
+                                start_edit = Some(bm.clone());
                             }
                         }
                         if ui.small_button("toss").clicked() {
@@ -1999,19 +2010,15 @@ impl Player {
                 self.sync_chapter_sleep();
             }
         }
-        if let Some((i, buf)) = start_edit {
-            self.editing_mark = Some((key.clone(), i, buf));
+        if let Some(bm) = start_edit {
+            let note = bm.note.clone();
+            self.editing_mark = Some((key.clone(), bm, note));
         }
         if cancel_edit {
             self.editing_mark = None;
         }
-        if let Some((i, text)) = save_edit
-            && let Some(list) = self.bookmarks.get_mut(&key)
-            && let Some(bm) = list.get_mut(i)
-        {
-            bm.note = clean_field(&text);
-            self.editing_mark = None;
-            self.save_bookmarks();
+        if save_edit {
+            self.save_note();
         }
         if let Some(i) = remove
             && let Some(list) = self.bookmarks.get_mut(&key)
@@ -2762,6 +2769,23 @@ mod tests {
         .unwrap();
         assert!(prune_queue_items(&mut queue, &out));
         assert_eq!(queue, [item("B000000001")]);
+    }
+
+    #[test]
+    fn an_edited_note_stays_with_its_bookmark() {
+        let mark = |secs: f64, note: &str| Bookmark {
+            secs,
+            label: "One".into(),
+            note: note.into(),
+        };
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        let key = player.file_key().unwrap();
+        player.editing_mark = Some((key.clone(), mark(50.0, "old"), "new".into()));
+        player
+            .bookmarks
+            .insert(key.clone(), vec![mark(10.0, "added since"), mark(50.0, "old")]);
+        player.save_note();
+        assert_eq!(player.bookmarks[&key], [mark(10.0, "added since"), mark(50.0, "new")]);
     }
 
     #[test]
