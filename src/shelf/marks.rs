@@ -59,16 +59,13 @@ fn file() -> PathBuf {
     crate::platform::config_dir().join("marks.json")
 }
 
-fn load() -> HashMap<String, Mark> {
-    fs::read_to_string(file())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+fn load() -> std::io::Result<HashMap<String, Mark>> {
+    Ok(crate::audible::read_saved(&file())?.unwrap_or_default())
 }
 
 /// Puts the saved marks on freshly listed books and applies their fixes.
 pub fn attach(books: &mut [Book]) {
-    let marks = load();
+    let marks = load().unwrap_or_default();
     for book in books {
         book.mark = marks.get(&book.asin).cloned().unwrap_or_default();
         book.meta = book.mark.fix.apply(&book.audible);
@@ -77,7 +74,7 @@ pub fn attach(books: &mut [Book]) {
 
 /// Saves one book's marks, keeping everyone else's.
 pub fn save(asin: &str, mark: &Mark) -> std::io::Result<()> {
-    let mut marks = load();
+    let mut marks = load()?;
     if *mark == Mark::default() {
         marks.remove(asin);
     } else {

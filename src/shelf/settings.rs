@@ -132,9 +132,7 @@ fn legacy() -> Option<Settings> {
 }
 
 pub fn load() -> Settings {
-    let json = fs::read_to_string(file())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
+    let json = crate::audible::read_saved(&file()).ok().flatten();
     json.or_else(legacy).unwrap_or_default()
 }
 
