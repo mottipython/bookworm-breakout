@@ -15,7 +15,7 @@ ureq = "3"
 ring = "0.17"
 base64 = "0.22"
 aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
+cbc = { version = "0.2", features = ["alloc"] }
 trash = "5"
 keyring = { version = "4.2", optional = true }
 # Window only; the server builds with --no-default-features.
