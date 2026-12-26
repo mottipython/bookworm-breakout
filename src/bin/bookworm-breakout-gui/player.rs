@@ -157,7 +157,7 @@ impl Track {
 }
 
 struct LoadedTrack {
-    entry: usize,
+    files: Vec<PathBuf>,
     file: usize,
     start: Option<f64>,
     lengths: Vec<f64>,
@@ -945,7 +945,7 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = probe_book(entry, file, start, &files, entry_asin);
+            let result = probe_book(files, file, start, entry_asin);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -953,7 +953,16 @@ impl Player {
         Ok(())
     }
 
+    /// Where a loaded book is on the shelf now; a rescan may have moved it meanwhile.
+    fn shelf_index(&self, loaded: &LoadedTrack) -> Option<usize> {
+        self.entries.iter().position(|e| e.files == loaded.files)
+    }
+
     fn finish_open(&mut self, ctx: &egui::Context, loaded: LoadedTrack, log: &mut Vec<String>) {
+        let Some(entry) = self.shelf_index(&loaded) else {
+            log.push("That book changed on disk while it was opening. Pick it again.".into());
+            return;
+        };
         if let Err(e) = self.connect() {
             log.push(e);
             return;
@@ -963,7 +972,7 @@ impl Player {
             .map(|image| ctx.load_texture("now-playing", image, egui::TextureOptions::LINEAR));
         let asin = loaded.asin;
         self.track = Some(Track {
-            entry: loaded.entry,
+            entry,
             file: loaded.file,
             offset: 0.0,
             active: false,
@@ -988,7 +997,7 @@ impl Player {
         self.find_current = true;
         if let Some(book_speed) = self
             .entries
-            .get(loaded.entry)
+            .get(entry)
             .and_then(|e| self.speeds.get(&e.book_key()).copied())
         {
             self.speed = clamp_speed(book_speed);
@@ -2069,10 +2078,9 @@ impl Drop for Player {
 }
 
 fn probe_book(
-    entry: usize,
+    files: Vec<PathBuf>,
     file: usize,
     start: Option<f64>,
-    files: &[PathBuf],
     known_asin: Option<String>,
 ) -> Result<LoadedTrack, String> {
     let mut lengths = Vec::new();
@@ -2102,7 +2110,7 @@ fn probe_book(
     // Only the ASIN the book itself carries; a title that matches proves nothing.
     let asin = known_asin;
     Ok(LoadedTrack {
-        entry,
+        files,
         file,
         start,
         lengths,
@@ -2496,6 +2504,28 @@ mod tests {
         assert_eq!(entry_saved_spot(&player.positions, &player.entries[0]), Some((0, 30.0)));
         player.open_file(1, Some(0.0)).unwrap();
         assert_eq!(entry_saved_spot(&player.positions, &player.entries[0]), Some((1, 0.0)));
+    }
+
+    #[test]
+    fn a_rescan_while_a_book_loads_does_not_open_another() {
+        let mut player = Player::new();
+        player.entries = vec![entry("B000000001", &["1.m4b"]), entry("B000000002", &["2.m4b"])];
+        let loaded = |file: &str| LoadedTrack {
+            files: vec![file.into()],
+            file: 0,
+            start: None,
+            lengths: vec![100.0],
+            chapters: Vec::new(),
+            cover: None,
+            asin: None,
+        };
+        player.entries.insert(0, entry("B000000003", &["0.m4b"]));
+        assert_eq!(player.shelf_index(&loaded("2.m4b")), Some(2));
+
+        let mut log = Vec::new();
+        player.finish_open(&egui::Context::default(), loaded("gone.m4b"), &mut log);
+        assert!(log[0].contains("Pick it again"), "{log:?}");
+        assert!(player.track.is_none());
     }
 
     #[test]
