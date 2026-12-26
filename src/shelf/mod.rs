@@ -259,6 +259,10 @@ pub fn sort(books: &mut [Book], by: Sort) {
             (
                 m.author.to_lowercase(),
                 m.series.clone(),
+                // Hundredths, so book 10 follows 9 and a novella at 2.5 sits between 2 and 3.
+                m.sequence
+                    .parse::<f64>()
+                    .map_or(i64::MAX, |n| (n * 100.0).round() as i64),
                 m.sequence.clone(),
                 m.title.clone(),
             )
@@ -1035,6 +1039,22 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_sort_by_number() {
+        let mut books: Vec<Book> = ["10", "", "2.5", "1", "2", "1-3"]
+            .map(|n| Book {
+                meta: Meta {
+                    sequence: n.into(),
+                    ..Meta::default()
+                },
+                ..Book::default()
+            })
+            .into();
+        sort(&mut books, Sort::Author);
+        let order: Vec<_> = books.iter().map(|b| b.meta.sequence.as_str()).collect();
+        assert_eq!(order, ["1", "2", "2.5", "10", "", "1-3"]);
+    }
 
     #[test]
     fn spots_freed_books_under_other_names() {
