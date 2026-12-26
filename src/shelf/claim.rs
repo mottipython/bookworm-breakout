@@ -107,7 +107,7 @@ pub fn claim(folder: &Path, meta: &Meta) -> Result<()> {
     let failed = |e| format!("{}: {e}", folder.display());
     if file.exists() {
         // Another program's, such as Calibre's.
-        fs::rename(&file, folder.join("metadata.opf.bak")).map_err(failed)?;
+        fs::rename(&file, crate::audible::free_name(&folder.join("metadata.opf.bak"))).map_err(failed)?;
     }
     fs::write(file, opf(meta)).map_err(failed)
 }

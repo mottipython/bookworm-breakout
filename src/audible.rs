@@ -1565,10 +1565,17 @@ pub(crate) fn read_saved<T: serde::de::DeserializeOwned>(path: &Path) -> std::io
         Ok(value) => Ok(Some(value)),
         Err(e) => {
             eprintln!("{}: {e}; kept as .bad", path.display());
-            write_private(&path.with_extension("bad"), &bytes).map_err(std::io::Error::other)?;
+            write_private(&free_name(&path.with_extension("bad")), &bytes).map_err(std::io::Error::other)?;
             Ok(None)
         }
     }
+}
+
+/// The path, or a numbered one beside it if something is already there.
+pub(crate) fn free_name(path: &Path) -> PathBuf {
+    let numbered = (2..).map(|n| PathBuf::from(format!("{}{n}", path.display())));
+    let mut names = std::iter::once(path.to_owned()).chain(numbered);
+    names.find(|p| !p.exists()).unwrap_or_else(|| path.to_owned())
 }
 
 /// Writes through a `.part` made owner-only from the start, so the file is never half written or readable by others.

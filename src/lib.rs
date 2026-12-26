@@ -228,8 +228,17 @@ pub fn parse_chapters(text: &str, seconds: f64) -> Vec<Chapter> {
 
 /// Gives `chapters` the names in `names`, by position, skipping empty ones. True if any changed.
 fn rename(chapters: &mut [Chapter], names: &[String]) -> bool {
+    // Names saved before a part's own opening audio was a chapter have none for it.
+    let opens_part: Vec<bool> = (0..chapters.len())
+        .map(|i| {
+            let part = format!("{}: ", chapters[i].title);
+            chapters.get(i + 1).is_some_and(|next| next.title.starts_with(&part))
+        })
+        .collect();
+    let older = names.len() == opens_part.iter().filter(|own| !**own).count();
+    let named = chapters.iter_mut().zip(opens_part).filter(|(_, own)| !(older && *own));
     let mut changed = false;
-    for (chapter, name) in chapters.iter_mut().zip(names) {
+    for ((chapter, _), name) in named.zip(names) {
         let name = name.trim();
         if !name.is_empty() && name != chapter.title {
             name.clone_into(&mut chapter.title);
@@ -733,6 +742,39 @@ pub fn convert(
     known: &Meta,
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<String> {
+    free(input, out, activation, options, known, progress).map(|freed| finish(freed, input, out, options))
+}
+
+struct Freed {
+    line: String,
+    dir: PathBuf,
+    target: PathBuf,
+    /// The download's length, or `None` if the copy was already there.
+    seconds: Option<f64>,
+}
+
+/// The second copy, and the locked file's removal once the freed one is proven whole.
+fn finish(freed: Freed, input: &Path, out: &Path, options: &Options) -> String {
+    let line = with_copy(freed.line, &freed.dir, out, options);
+    let Some(seconds) = freed.seconds.filter(|_| is_locked(input)) else {
+        return line;
+    };
+    match missing_audio(&freed.target, seconds) {
+        Ok(None) if options.trash_locked && seconds > 0.0 => with_trash(line, input, options.delete_locked),
+        Ok(None) => line,
+        Ok(Some(gap)) => format!("{line}; {gap:.0} s shorter than the locked copy, which may be cut short"),
+        Err(e) => format!("{line}; kept locked copy: {e}"),
+    }
+}
+
+fn free(
+    input: &Path,
+    out: &Path,
+    activation: Option<&str>,
+    options: &Options,
+    known: &Meta,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Freed> {
     let info = probe(input)?;
     let mut meta = known.clone().or(&info.meta);
     if meta.asin.is_empty() {
@@ -767,8 +809,12 @@ pub fn convert(
                 if meta.asin.is_empty() { "unknown" } else { &meta.asin }
             ));
         }
-        let line = format!("skip  {} (exists)", target.display());
-        return Ok(with_copy(line, &dir, out, options));
+        return Ok(Freed {
+            line: format!("skip  {} (exists)", target.display()),
+            dir,
+            target,
+            seconds: None,
+        });
     }
     let key = unlock(input, activation)?;
     let source = input.to_str().ok_or("file name is not valid text")?.to_owned();
@@ -853,15 +899,12 @@ pub fn convert(
         forget();
     }
     done?;
-    let line = with_copy(format!("done  {}", target.display()), &dir, out, options);
-    if options.trash_locked && is_locked(input) && verified_output(&target, split, ext) {
-        return Ok(match missing_audio(&target, info.seconds) {
-            Ok(None) => with_trash(line, input, options.delete_locked),
-            Ok(Some(gap)) => format!("{line}; kept locked copy: the new one is {gap:.0} s shorter"),
-            Err(e) => format!("{line}; kept locked copy: {e}"),
-        });
-    }
-    Ok(line)
+    Ok(Freed {
+        line: format!("done  {}", target.display()),
+        dir,
+        target,
+        seconds: Some(info.seconds),
+    })
 }
 
 fn with_trash(line: String, input: &Path, delete: bool) -> String {
@@ -895,25 +938,46 @@ fn verified_output(target: &Path, split: bool, ext: &str) -> bool {
 /// How many seconds a conversion lacks against its source, if more than rounding explains:
 /// ffmpeg still succeeds on a download that was cut short.
 fn missing_audio(target: &Path, seconds: f64) -> Result<Option<f64>> {
-    let gap = seconds - audio_seconds(target)?;
-    let files = if target.is_dir() {
-        fs::read_dir(target).map_or(0, Iterator::count)
-    } else {
-        1
-    };
-    Ok((gap > 5.0 + 0.1 * files as f64).then_some(gap))
+    let files = audio_files(target);
+    let mut found = 0.0;
+    for file in &files {
+        let length = probe(file)?.seconds;
+        if !plays_to_end(file, length)? {
+            return Err(format!("{} is cut short", file.display()));
+        }
+        found += length;
+    }
+    let gap = seconds - found;
+    Ok((gap > 5.0 + 0.1 * files.len() as f64).then_some(gap))
 }
 
-/// The length of a freed copy: one file, or a folder of chapters.
-fn audio_seconds(target: &Path) -> Result<f64> {
+/// The file itself, or the audio files in a `chapters-*` folder.
+fn audio_files(target: &Path) -> Vec<PathBuf> {
     if !target.is_dir() {
-        return Ok(probe(target)?.seconds);
+        return vec![target.to_owned()];
     }
-    fs::read_dir(target)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| Ok(probe(&e.path())?.seconds))
-        .sum()
+    let entries = fs::read_dir(target).into_iter().flatten().flatten().map(|e| e.path());
+    entries
+        .filter(|p| has_extension(p, "m4b") || has_extension(p, "mp3"))
+        .collect()
+}
+
+/// Whether there is audio near the end. A cut-short MP3 still gives its full length in its header.
+fn plays_to_end(file: &Path, seconds: f64) -> Result<bool> {
+    let times = run(command(tool("ffprobe"))
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=pts_time",
+        ])
+        .args(["-of", "csv=p=0", "-read_intervals"])
+        .arg(format!("{}%", (seconds - 10.0).max(0.0)))
+        .arg(file))?;
+    let last = times.lines().filter_map(|l| l.trim_matches(',').parse::<f64>().ok());
+    Ok(last.fold(0.0, f64::max) > seconds - 5.0)
 }
 
 /// Whether `folder` holds a complete freed copy of `locked`: one audio file, or one folder of
@@ -1049,32 +1113,50 @@ pub fn rebust(
             aside.push(".old");
             let aside = PathBuf::from(aside);
             let _ = fs::remove_dir_all(&aside).or_else(|_| fs::remove_file(&aside));
-            fs::rename(&old, &aside).map_err(|e| format!("{}: {e}", old.display()))?;
+            if let Err(e) = fs::rename(&old, &aside) {
+                put_back(&moved);
+                return Err(format!("{}: {e}", old.display()));
+            }
             moved.push((old, aside));
         }
     }
     let had = moved
         .iter()
-        .filter_map(|(_, aside)| audio_seconds(aside).ok())
+        .map(|(_, aside)| {
+            audio_files(aside)
+                .iter()
+                .filter_map(|f| probe(f).ok())
+                .map(|i| i.seconds)
+                .sum()
+        })
         .fold(0.0, f64::max);
-    let mut result = convert(input, out, activation, options, known, progress);
-    if result.is_ok()
-        && let Some(new) = targets.iter().find(|t| t.exists())
-        && let Some(gap) = missing_audio(new, had.min(info.seconds)).unwrap_or(Some(had))
-    {
-        let _ = fs::remove_dir_all(new).or_else(|_| fs::remove_file(new));
-        result = Err(format!(
-            "the new copy came out {gap:.0} s shorter, so the old one stays; the locked file may be cut short"
-        ));
-    }
-    for (old, aside) in moved {
-        let _ = if result.is_ok() {
-            fs::remove_dir_all(&aside).or_else(|_| fs::remove_file(&aside))
-        } else {
-            fs::rename(&aside, &old)
+    let result = free(input, out, activation, options, known, progress).and_then(|freed| {
+        let short = match missing_audio(&freed.target, had) {
+            Ok(None) => return Ok(freed),
+            Ok(Some(gap)) => format!("the new copy came out {gap:.0} s shorter"),
+            Err(e) => e,
         };
+        let _ = fs::remove_dir_all(&freed.target).or_else(|_| fs::remove_file(&freed.target));
+        Err(format!("{short}, so the old one stays; the download may be cut short"))
+    });
+    match result {
+        Ok(freed) => {
+            for (_, aside) in &moved {
+                let _ = fs::remove_dir_all(aside).or_else(|_| fs::remove_file(aside));
+            }
+            Ok(finish(freed, input, out, options))
+        }
+        Err(e) => {
+            put_back(&moved);
+            Err(e)
+        }
     }
-    result
+}
+
+fn put_back(moved: &[(PathBuf, PathBuf)]) {
+    for (old, aside) in moved {
+        let _ = fs::rename(aside, old);
+    }
 }
 
 pub(crate) fn has_extension(path: &Path, wanted: &str) -> bool {
@@ -2090,3 +2172,6 @@ mod merge_tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod keep_tests;

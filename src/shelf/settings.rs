@@ -146,6 +146,10 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        // Settings that couldn't be read were loaded as defaults; don't replace them with those.
+        if std::fs::read(file()).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+            return;
+        }
         let Ok(text) = serde_json::to_string_pretty(self) else {
             return;
         };
