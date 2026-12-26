@@ -314,7 +314,7 @@ impl App {
     /// Runs one job at a time off the UI thread, guarding shelf/download state against the tray watcher.
     pub fn locked_job(&mut self, ctx: &egui::Context, work: impl FnOnce(&Send) + std::marker::Send + 'static) {
         self.job(ctx, move |send| {
-            let Some(_lock) = background::WorkerLock::acquire() else {
+            let Some(_lock) = bookworm_breakout::shelf::lock::WorkerLock::acquire() else {
                 send.log("The background watcher is busy right now. Try again in a moment.");
                 return;
             };

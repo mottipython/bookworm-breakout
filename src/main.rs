@@ -83,6 +83,13 @@ fn grab(s: &settings::Settings, books: &[Book]) -> bool {
 /// Runs a shelf command (the first argument starts with `--` and isn't a conversion flag).
 fn shelf_command(command: &str, rest: &[String]) -> Result<Option<bool>> {
     let s = settings::load();
+    let _lock = match command {
+        "--grab" | "--sync" | "--retry-failed" | "--restore" => Some(
+            shelf::lock::WorkerLock::acquire()
+                .ok_or("the window or the watcher is busy with your books; try again when it's done")?,
+        ),
+        _ => None,
+    };
     match command {
         "--sign-in" => {
             let country = rest.first().map_or("us", String::as_str);
