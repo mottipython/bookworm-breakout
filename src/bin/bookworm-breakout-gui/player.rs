@@ -276,6 +276,8 @@ pub struct Player {
     hiccup: Arc<AtomicBool>,
     /// Share positions with Audible.
     pub sync: bool,
+    /// Opens books paused and saves no spots, for the screenshot run.
+    pub hold: bool,
     /// Audible's answer to "where was I?", on its way.
     remote: Option<mpsc::Receiver<Result<Option<f64>, String>>>,
     asked_at: Option<Instant>,
@@ -631,6 +633,7 @@ impl Player {
             find_current: false,
             hiccup: Arc::new(AtomicBool::new(false)),
             sync: true,
+            hold: false,
             remote: None,
             asked_at: None,
             answered: false,
@@ -864,6 +867,9 @@ impl Player {
     }
 
     fn write_positions(&mut self) {
+        if self.hold {
+            return;
+        }
         let text: String = self
             .positions
             .iter()
@@ -875,6 +881,9 @@ impl Player {
 
     /// Writes the current spot to disk.
     fn save(&mut self) {
+        if self.hold {
+            return;
+        }
         if let Some(t) = &self.track
             && t.active
             && let Some(key) = self.file_key()
@@ -1064,10 +1073,9 @@ impl Player {
             log.push(e);
             return;
         }
-        if let (Some(t), Some((_, player))) = (&self.track, &self.device) {
+        if let Some(t) = &self.track {
             self.pushed = t.before(t.file) + t.offset;
             self.pushed_at = Instant::now();
-            player.play();
         }
     }
 
@@ -1101,7 +1109,11 @@ impl Player {
         }
         self.sync_chapter_sleep();
         if let Some((_, player)) = &self.device {
-            player.play();
+            if self.hold {
+                player.pause();
+            } else {
+                player.play();
+            }
         }
         Ok(())
     }
@@ -1126,12 +1138,6 @@ impl Player {
         let player = rodio::Player::connect_new(sink.mixer());
         self.device = Some((sink, player));
         Ok(())
-    }
-
-    pub fn pause(&self) {
-        if let Some((_, p)) = &self.device {
-            p.pause();
-        }
     }
 
     /// Play or pause; reconnects the sound output if it went away, rewinding 5–15 s after a pause.
@@ -2842,6 +2848,16 @@ mod tests {
         player.scan_into_entries(&root, false);
         assert!(player.track.is_none());
         assert_eq!(player.positions["asin:B000000001#0"], 42.0);
+    }
+
+    #[test]
+    fn a_screenshot_run_saves_no_spot() {
+        let mut player = playing(vec![entry("B000000001", &["1.m4b"])], &[100.0]);
+        player.hold = true;
+        player.track.as_mut().unwrap().offset = 42.0;
+        player.save();
+        drop(player);
+        assert!(!positions_file().exists());
     }
 
     #[test]
