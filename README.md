@@ -14,7 +14,7 @@
 
 Your audiobooks are sitting in a little locked cage. This is the worm with the key.
 
-[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [New in 1.1](#new-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways) · [How it's built](#how-its-built)
+[**Website**](https://mottipython.github.io/bookworm-breakout/) · [**Download**](https://github.com/mottipython/bookworm-breakout/releases/latest) · [Install](#install) · [Great escape in 3 steps](#the-great-escape-in-3-steps) · [New in 1.1](#new-in-11) · [Command line](#for-terminal-goblins) · [Help](#when-things-go-sideways) · [How it's built](#how-its-built) · [**Ko-fi**](https://ko-fi.com/mottipython)
 
 </div>
 
@@ -378,4 +378,4 @@ I wrote this with a lot of help from AI coding tools (Claude and Gemini). I dire
 
 Built on [ffmpeg](https://ffmpeg.org/) (bundled under the LGPL; each package carries `LICENSE-ffmpeg.txt` and `FFMPEG-SOURCE.txt` with the exact version and source) and [egui](https://github.com/emilk/egui). Talks to Audible the way its own iPhone app does; [audible-cli](https://github.com/mkb79/audible-cli) mapped that road first. Hat tip to [Libation](https://github.com/rmcrackan/Libation) and [OpenAudible](https://openaudible.org/), who broke out first.
 
-The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code © 2026 Motti Schleider, under [AGPL-3.0-or-later](LICENSE): use it, change it, share it, and if you share a changed version (even as a web service), share its source too.
+The window uses the Comfortaa font under the [SIL Open Font License](assets/Comfortaa-LICENSE.txt). Code © 2026 Motti Schleider, under [AGPL-3.0-or-later](LICENSE): use it, change it, share it, and if you share a changed version (even as a web service), share its source too. If it saved you some time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/mottipython).
